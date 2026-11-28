@@ -9,7 +9,8 @@ import UIKit
 /// - 「履歴」の節: 見出し + 横スクロールのサムネイルカード。
 ///   見出しのタップで視聴履歴の全画面へ進む。カードのタップで
 ///   そのまま再生する。
-/// - 「ライブラリ」の節: マイリストとオフライン動画の入口の行。
+/// - 「ライブラリ」の節: マイリスト・オフライン動画・キャプチャの
+///   入口の行 (キャプチャは下のメニューのタブから移した)。
 ///
 /// 以前ここにあった App version / Server version / ライセンスの
 /// 行は、設定の分類一覧の下の「アプリに関する情報」の節へ
@@ -50,6 +51,9 @@ final class MyPageViewController: UIViewController {
     /// オフライン動画の行。右側の明細 (件数と合計容量) を
     /// 差し替えるため保持する。
     private var offlineButton: EntryButtonView?
+    /// キャプチャの行。表紙 (最後のキャプチャ画像) を
+    /// 差し替えるため保持する。
+    private var capturesButton: EntryButtonView?
     /// 端末内の控えが変わったら明細を出し直すための観測。
     private var offlineLibraryObserver: NSObjectProtocol?
     /// 進行中の変換・ダウンロードが変わったら行の出し分けを
@@ -152,6 +156,9 @@ final class MyPageViewController: UIViewController {
     /// 中身が無い・取れなかったときは、表紙を外してアイコンの
     /// 表示に戻す。
     private func loadLibraryCovers() {
+        // キャプチャの表紙は端末内の画像で完結するため、先に出し直す
+        // (マイリスト側の早期リターンで飛ばされないように)。
+        refreshCaptureCover()
         libraryCoverGeneration += 1
         let generation = libraryCoverGeneration
         // マイリスト: 追加の時刻が一番新しい録画の項目が表紙。
@@ -170,6 +177,28 @@ final class MyPageViewController: UIViewController {
             // 取りに行っている間に別の出し直しが始まっていたら混ぜない。
             guard generation == self.libraryCoverGeneration else { return }
             self.mylistButton?.updateCover(image)
+        }
+    }
+
+    /// キャプチャの行の表紙を出し直す。最後のキャプチャ画像
+    /// (撮影日時の新しい順の先頭) を表紙にし、1件も無いときは
+    /// 表紙を外してアイコンの表示に戻す (他の行と同じ扱い)。
+    private func refreshCaptureCover() {
+        guard let record = CaptureLibraryStore.shared.allRecords().first,
+              let url = CaptureLibraryStore.shared.fileURL(for: record) else {
+            capturesButton?.updateCover(nil)
+            return
+        }
+        let recordID = record.id
+        Task.detached { [weak self] in
+            let image = UIImage(contentsOfFile: url.path)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                // 届くまでの間に別のキャプチャが最新になっていたら混ぜない。
+                guard CaptureLibraryStore.shared.allRecords().first?.id == recordID
+                else { return }
+                self.capturesButton?.updateCover(image)
+            }
         }
     }
 
@@ -247,6 +276,14 @@ final class MyPageViewController: UIViewController {
             title: "オフライン動画")
         offlineButton.addTarget(self, action: #selector(openOfflineVideos), for: .touchUpInside)
         self.offlineButton = offlineButton
+        // キャプチャの入口 (以前は下のメニューのタブだったもの)。
+        // アイコンはタブだったときと同じ素材にし、表紙は最後の
+        // キャプチャ画像 (出し方は refreshCaptureCover)。
+        let capturesButton = makeEntryButton(
+            iconName: "ic_fluent_image_multiple_24_regular", fallbackSystemName: "photo.on.rectangle.angled",
+            title: "キャプチャ")
+        capturesButton.addTarget(self, action: #selector(openCaptures), for: .touchUpInside)
+        self.capturesButton = capturesButton
 
         // 並び: 歯車の行 → アカウント部 → 履歴の節 → ライブラリの節。
         let stack = UIStackView(arrangedSubviews: [
@@ -256,6 +293,7 @@ final class MyPageViewController: UIViewController {
             libraryHeading,
             mylistButton,
             offlineButton,
+            capturesButton,
         ])
         stack.axis = .vertical
         stack.spacing = 6
@@ -676,6 +714,10 @@ final class MyPageViewController: UIViewController {
 
     @objc private func openOfflineVideos() {
         navigationController?.pushViewController(OfflineVideosViewController(), animated: true)
+    }
+
+    @objc private func openCaptures() {
+        navigationController?.pushViewController(CapturesViewController(), animated: true)
     }
 
 }

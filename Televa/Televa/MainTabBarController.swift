@@ -102,7 +102,7 @@ final class MainTabBarController: UIViewController {
     /// 選択中のタブ番号。代入すると表示する子画面を切り替え、項目の色と
     /// バーの表示状態を追随させる (旧 UITabBarController の selectedIndex
     /// と同じ使い方)。タブ番号の意味は SceneDelegate の並びで決まる
-    /// (テレビをみる = 0、ビデオをみる = 1、録画予約 = 2、キャプチャ = 3、マイページ = 4)。
+    /// (テレビをみる = 0、ビデオをみる = 1、番組表 = 2、録画予約 = 3、マイページ = 4)。
     var selectedIndex: Int = 0 {
         didSet {
             if isViewLoaded, oldValue != selectedIndex {

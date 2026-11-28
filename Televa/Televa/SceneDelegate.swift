@@ -50,10 +50,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // マイページ = person-20-regular (いずれも Web 版の下部ナビと同じもの)。
         // 録画予約 = timer-16-regular (Web 版の下部ナビの録画予約リンクと同じもの。
         // 素材がまだ取り込めていないため、当面は近い形の標準アイコンで受ける)。
-        // キャプチャ = image-multiple-24-regular (Web 版 (開発版) の下部ナビの
-        // キャプチャリンクと同じもの)。
-        // 番組表はタブから外れ、生放送一覧の浮きボタンから重ねて開く画面になった
-        // (番組表・予約の第2段)。
+        // 番組表 = calendar-ltr-20-regular (以前、生放送一覧の浮きボタンで
+        // 使っていたカレンダーの素材を、そのままタブのアイコンに使う)。
         // 素材は template 指定済みで、色はバー側の tint で切り替わる。
         // 表示の大きさ (30px) はバー側 (TabBarItemView) が持つ。
         // 万一素材が読み込めなかった場合だけ、近い形の標準アイコンで受ける。
@@ -63,34 +61,34 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             ?? UIImage(systemName: "film", withConfiguration: iconConfig)
         let liveImage = UIImage(named: "ic_fluent_tv_20_regular")
             ?? UIImage(systemName: "tv", withConfiguration: iconConfig)
+        let timetableImage = UIImage(named: "ic_fluent_calendar_ltr_20_regular")
+            ?? UIImage(systemName: "calendar", withConfiguration: iconConfig)
         let reservationsImage = UIImage(named: "ic_fluent_timer_16_regular")
             ?? UIImage(systemName: "timer", withConfiguration: iconConfig)
-        let capturesImage = UIImage(named: "ic_fluent_image_multiple_24_regular")
-            ?? UIImage(systemName: "photo.on.rectangle.angled", withConfiguration: iconConfig)
-            ?? UIImage(systemName: "photo", withConfiguration: iconConfig)
         let mypageImage = UIImage(named: "ic_fluent_person_20_regular")
             ?? UIImage(systemName: "person", withConfiguration: iconConfig)
 
-        // タブの表示名は Web 版の表現に合わせる:
-        // テレビをみる / ビデオをみる / 録画予約 / キャプチャ / マイページ。
+        // タブの表示名は テレビをみる / ビデオをみる / 番組表 / 録画予約 /
+        // マイページ。
         // マイページの中身はマイページ化の第1回で入口一覧画面
         // (MyPageViewController) になり、
         // 設定画面はその「設定」の入口の先に移った。
-        // Web 版の下部ナビには番組表は無く録画予約があるため、それに合わせた
-        // (本人の指示、2026-11-23)。番組表は生放送一覧から重ねて開く。
-        // キャプチャは当初マイページの中の入口から開いていたが、Web 版
-        // (開発版) の下部ナビと同等に独立したタブへ移した (版0.94)。
+        // キャプチャはタブから外し、マイページの「ライブラリ」の節の
+        // 行へ移した。空いた真ん中には番組表を置く (以前は生放送一覧の
+        // 浮きボタンから重ねて開いていた画面。浮きボタンは廃止)。
         let videos = UINavigationController(rootViewController: makeVideoTabRootViewController())
         let live = UINavigationController(rootViewController: LiveListViewController())
+        let timetable = UINavigationController(rootViewController: TimeTableViewController())
         let reservations = UINavigationController(rootViewController: ReservationListViewController())
-        let captures = UINavigationController(rootViewController: CapturesViewController())
         let mypage = UINavigationController(rootViewController: MyPageViewController())
 
-        // タブの並びは テレビをみる → ビデオをみる → 録画予約 → キャプチャ
-        // → マイページ (Web 版 (開発版) の下部ナビと同じ並び)。
+        // タブの並びは テレビをみる → ビデオをみる → 番組表 → 録画予約
+        // → マイページ。
         // タブ番号はこの並びで テレビをみる = 0、ビデオをみる = 1、
-        // 録画予約 = 2、キャプチャ = 3、マイページ = 4 になる
-        // (各画面の selectedIndex の指定はこの番号に合わせること)。
+        // 番組表 = 2、録画予約 = 3、マイページ = 4 になる
+        // (各画面の selectedIndex の指定はこの番号に合わせること。
+        // 既存の指定は 0 (テレビをみる) と 4 (マイページ) だけのため、
+        // この組み替えでは意味は変わらない)。
         // 起動時に最初に開くタブは、今までと同じ録画タブのままにする
         // (並びだけ変え、起動時の開き方は変えない)。
         // makeRoot は、表示の大きさが変わったときに先頭画面を作り直す
@@ -101,10 +99,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             (controller: videos, title: "ビデオをみる", image: videosImage,
              makeRoot: { makeVideoTabRootViewController() },
              rootSignature: { SettingsStore.shared.showRecordedHome ? 1 : 0 }),
+            (controller: timetable, title: "番組表", image: timetableImage,
+             makeRoot: { TimeTableViewController() }, rootSignature: { 0 }),
             (controller: reservations, title: "録画予約", image: reservationsImage,
              makeRoot: { ReservationListViewController() }, rootSignature: { 0 }),
-            (controller: captures, title: "キャプチャ", image: capturesImage,
-             makeRoot: { CapturesViewController() }, rootSignature: { 0 }),
             (controller: mypage, title: "マイページ", image: mypageImage,
              makeRoot: { MyPageViewController() }, rootSignature: { 0 }),
         ], initialIndex: 1)

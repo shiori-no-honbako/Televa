@@ -59,8 +59,6 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
     private var lastPagerSize: CGSize = .zero
     private let refreshControl = UIRefreshControl()
     private let statusLabel = UILabel()
-    /// 番組表への浮きボタン (Web 版のテレビ画面と同じ置き方)。
-    private let timetableButton = RippleButton()
 
     /// ピン留めの分類を表す種別名 (API の種別とは別の、アプリ内の印)。
     private static let pinnedGroupType = "PINNED"
@@ -164,7 +162,6 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statusLabel)
 
-        setupTimetableButton()
         setupNoticeView()
 
         NSLayoutConstraint.activate([
@@ -349,88 +346,6 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             currentGridView.collectionViewLayout.invalidateLayout()
             neighborGridView?.collectionViewLayout.invalidateLayout()
         }
-    }
-
-    /// 番組表への浮きボタン。Web 版のテレビ画面 (TV/Home.vue) の
-    /// floating-button と同じ置き方: 画面右下、下部バーの上に 16px 浮かせ、
-    /// 右端から 20px。角丸 12px、影つき。
-    /// 地は不透明の panel (データ放送のリモコンの浮きボタンと同じ
-    /// 調子)。以前は半透明の pressed で、下のタイルの文字が透けて
-    /// 読みづらかったため、地と影をリモコンの浮きボタンに揃えた。
-    /// 中身はカレンダーの絵 (26px) +「番組表」(16px)、色は text。
-    /// 押すと番組表が画面の上に重なって開く (番組表・予約の第2段で
-    /// タブから外れたため)。戻る導線は番組表側の「閉じる」ボタンと
-    /// ロゴのタップが担う。
-    private func setupTimetableButton() {
-        timetableButton.setTitle("番組表", for: .normal)
-        timetableButton.setTitleColor(AppPalette.text, for: .normal)
-        timetableButton.titleLabel?.font = .scaledSystemFont(ofSize: 16, weight: .medium)
-        timetableButton.tintColor = AppPalette.text
-        timetableButton.setImage(Self.timetableButtonIcon(), for: .normal)
-        timetableButton.backgroundColor = AppPalette.panel
-        timetableButton.layer.cornerRadius = 12
-        timetableButton.layer.shadowColor = UIColor.black.cgColor
-        timetableButton.layer.shadowOpacity = 0.3
-        timetableButton.layer.shadowRadius = 6
-        timetableButton.layer.shadowOffset = CGSize(width: 0, height: 3)
-        // Web 版の余白は上下 12px・左右 16px、絵と文字の間は 8px
-        // (文字の右にも 2px の余りがあるため、右側は 18px にする)。
-        timetableButton.contentEdgeInsets = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 18)
-        timetableButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -4, bottom: 0, right: 4)
-        timetableButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: -4)
-        timetableButton.accessibilityLabel = "番組表"
-        timetableButton.addTarget(self, action: #selector(timetableButtonTapped), for: .touchUpInside)
-        timetableButton.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(timetableButton)
-        NSLayoutConstraint.activate([
-            timetableButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-            // 下部バーの分 (56px) はセーフエリアに含まれているため、
-            // セーフエリアの下端から 16px 上が Web 版の
-            // 「72px + セーフエリア」と同じ位置になる。
-            timetableButton.bottomAnchor.constraint(
-                equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-        ])
-    }
-
-    /// 浮きボタンの絵。Fluent のカレンダーの素材を
-    /// Web 版の大きさ (26px) に合わせて出す。素材が無いときは
-    /// 標準のカレンダーで受ける。
-    private static func timetableButtonIcon() -> UIImage? {
-        let base = UIImage(named: "ic_fluent_calendar_ltr_20_regular")
-            ?? UIImage(systemName: "calendar",
-                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 24))
-        guard let base else { return nil }
-        let target = CGSize(width: 26, height: 26)
-        let scaled = UIGraphicsImageRenderer(size: target).image { _ in
-            let scale = min(target.width / base.size.width, target.height / base.size.height)
-            let size = CGSize(width: base.size.width * scale, height: base.size.height * scale)
-            let origin = CGPoint(
-                x: (target.width - size.width) / 2, y: (target.height - size.height) / 2)
-            base.draw(in: CGRect(origin: origin, size: size))
-        }
-        return scaled.withRenderingMode(.alwaysTemplate)
-    }
-
-    @objc private func timetableButtonTapped() {
-        // 番組表はタブではなく、この画面の上に重ねて開く。
-        // 閉じる動作は番組表側 (onCloseRequested) が受け持つ。
-        let timetable = TimeTableViewController()
-        timetable.onCloseRequested = { [weak self] in
-            self?.dismiss(animated: true)
-        }
-        // 詳細で「視聴」が押されたら、番組表を閉じてから、この画面の
-        // ナビゲーションへ再生画面を積む (戻ると生放送一覧に戻る)。
-        timetable.onWatchRequested = { [weak self] channel in
-            guard let self else { return }
-            self.dismiss(animated: true) { [weak self] in
-                guard let self else { return }
-                let player = LivePlayerViewController(channel: channel)
-                self.navigationController?.pushViewController(player, animated: true)
-            }
-        }
-        let navigation = UINavigationController(rootViewController: timetable)
-        navigation.modalPresentationStyle = .fullScreen
-        present(navigation, animated: true)
     }
 
     /// 上部のカテゴリ切り替え。見た目は UIKit 標準のセグメント

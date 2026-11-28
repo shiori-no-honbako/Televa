@@ -1027,9 +1027,26 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             self?.load(scrollToNowAfter: false)
         }
         detail.onWatchRequested = { [weak self] channel in
-            self?.onWatchRequested?(channel)
+            self?.handleWatchRequested(channel)
         }
         navigationController?.pushViewController(detail, animated: true)
+    }
+
+    /// 詳細で「視聴」が押されたとき。重ねて開かれている場合は、
+    /// 開いた側の受け口 (onWatchRequested) へ渡す。タブの先頭画面
+    /// として開かれている場合は、生放送タブへ移ってその
+    /// ナビゲーションへ再生画面を積む (重ねて開かれていたときの
+    /// 「閉じてから生放送一覧の上に積む」と同じ行き先になる)。
+    private func handleWatchRequested(_ channel: LiveChannel) {
+        if let onWatchRequested {
+            onWatchRequested(channel)
+            return
+        }
+        guard let main = mainTabBarController else { return }
+        navigationController?.popToRootViewController(animated: false)
+        main.selectedIndex = 0
+        let player = LivePlayerViewController(channel: channel)
+        main.selectedTabViewController?.pushViewController(player, animated: true)
     }
 
     @objc private func closeButtonTapped() {
@@ -1582,4 +1599,17 @@ private final class TimeTableProgramCellView: RippleSurfaceView {
 final class ProgramCellTapGestureRecognizer: UITapGestureRecognizer {
     var program: TimeTableProgram?
     var channel: ChannelInfo?
+}
+
+extension TimeTableViewController: TabRootScrollingToTop {
+    /// タブの再タップで戻る先。番組表の「先頭」は 0 時ではなく
+    /// 今の時刻のため、今日を見ているときは現在時刻の位置へ、
+    /// 別の日を見ているときは格子の一番上へ戻す。
+    func scrollTabContentToTop() {
+        if Self.isToday(selectedDayStart) {
+            scrollToNow(animated: true)
+        } else {
+            gridScrollView.scrollToTopForTabRetap()
+        }
+    }
 }
