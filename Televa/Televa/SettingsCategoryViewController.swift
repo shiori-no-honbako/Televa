@@ -173,15 +173,38 @@ final class SettingsCategoryViewController: UIViewController {
             appVersionRow, serverVersionRow, licenseRow,
         ])
 
+        // 「アプリに関する情報」の節の先頭に、アプリ名の表示として
+        // ワードマーク (Televa の文字の絵) を置く。一覧系の画面の上に
+        // アプリ名は出さない決まりで、名前の絵を出すのはこの場所だけ。
+        // 絵は明暗の2色 (明るい地には濃い紺、暗い地には白) があり、
+        // 画像セット側の出し分けで切り替わる。
+        let wordmarkView = UIImageView(image: UIImage(named: "televa_wordmark"))
+        wordmarkView.contentMode = .scaleAspectFit
+        wordmarkView.isAccessibilityElement = true
+        wordmarkView.accessibilityLabel = "Televa"
+        wordmarkView.translatesAutoresizingMaskIntoConstraints = false
+        let wordmarkContainer = UIView()
+        wordmarkContainer.addSubview(wordmarkView)
+        NSLayoutConstraint.activate([
+            wordmarkView.leadingAnchor.constraint(
+                equalTo: wordmarkContainer.leadingAnchor, constant: 4),
+            wordmarkView.topAnchor.constraint(equalTo: wordmarkContainer.topAnchor),
+            wordmarkView.bottomAnchor.constraint(equalTo: wordmarkContainer.bottomAnchor),
+            wordmarkView.heightAnchor.constraint(equalToConstant: 30),
+            wordmarkView.widthAnchor.constraint(equalToConstant: 125),
+        ])
+
         let stack = UIStackView(arrangedSubviews: [
             categoriesSurface,
             infoHeading,
+            wordmarkContainer,
             infoSurface,
         ])
         stack.axis = .vertical
         stack.spacing = 6
         stack.setCustomSpacing(26, after: categoriesSurface)
-        stack.setCustomSpacing(8, after: infoHeading)
+        stack.setCustomSpacing(10, after: infoHeading)
+        stack.setCustomSpacing(12, after: wordmarkContainer)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = UIScrollView()
