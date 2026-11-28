@@ -10,8 +10,16 @@ enum AppPalette {
     static let text = UIColor.label
     static let metaText = UIColor.secondaryLabel
     static let secondaryText = UIColor.tertiaryLabel
-    static let accent = UIColor.systemBlue
-    static let progress = UIColor.systemBlue
+    /// 差し色は YouTube と同じ赤 (#FF0000 系)。暗い画面でも
+    /// 読めるよう、ダークモードでは少し明るい赤にする。
+    /// 意味を持った標準色 (スイッチの緑など) は差し色とは別で、
+    /// ここでは変えない。
+    static let accent = UIColor { t in
+        t.userInterfaceStyle == .dark
+            ? UIColor(red: 1.0, green: 0.27, blue: 0.22, alpha: 1)
+            : UIColor(red: 1.0, green: 0.0, blue: 0.0, alpha: 1)
+    }
+    static let progress = accent
     static let secondary = UIColor.systemRed
     static let warning = UIColor.systemOrange
     static let recordingDot = UIColor.systemRed

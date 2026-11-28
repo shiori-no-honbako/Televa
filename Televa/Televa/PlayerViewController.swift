@@ -62,9 +62,9 @@ final class PlayerSeekSlider: UISlider {
     }
 }
 
-/// シークバーの色を Web 版のプレイヤーに合わせる。
-/// 再生済みの部分はテーマのピンク (DPlayer の theme = primary #E64F97)、
-/// 残りは白の薄い色、つまみは 11pt の白い丸。
+/// シークバーの色を YouTube の形に合わせる。
+/// 再生済みの部分は差し色の赤い帯、残りは白の薄い色、
+/// つまみも赤い丸にする。
 func stylePlayerSeekSlider(_ slider: UISlider) {
     slider.minimumTrackTintColor = AppPalette.accent
     slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.25)
@@ -73,13 +73,16 @@ func stylePlayerSeekSlider(_ slider: UISlider) {
     slider.setThumbImage(thumb, for: .highlighted)
 }
 
-/// シークバーのつまみの絵 (11pt の白い丸、薄い影代わりの縁つき)。
+/// シークバーのつまみの絵 (12pt の赤い丸、薄い影代わりの縁つき)。
+/// シークバーは常に映像の上に乗るため、色は差し色の
+/// ダークモード側 (暗い画面で読める明るさ) で描く。
 private func seekThumbImage() -> UIImage {
-    let size = CGSize(width: 11, height: 11)
+    let size = CGSize(width: 12, height: 12)
     return UIGraphicsImageRenderer(size: size).image { _ in
         let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
         let path = UIBezierPath(ovalIn: rect)
-        UIColor.white.setFill()
+        AppPalette.accent.resolvedColor(
+            with: UITraitCollection(userInterfaceStyle: .dark)).setFill()
         path.fill()
         UIColor.black.withAlphaComponent(0.3).setStroke()
         path.lineWidth = 1
