@@ -43,17 +43,20 @@ final class MiniPlayerOverlayController: NSObject {
     private weak var currentPlayer: PlayerViewController?
 
     /// 映像そのものが描かれている範囲の位置と大きさ (再生画面の
-    /// ナビゲーションの座標系)。広げた状態で実測して控え、
-    /// 小さい窓の間は組み立てが変わらないため、この控えを使い続ける。
-    /// 測り先は映像の入れ物ではなく、映像が実際に描かれている
-    /// 範囲 (再生画面側の miniPlayerPictureRect) にする。入れ物の
-    /// 枠で切り取ると、枠と映像の範囲のずれの分だけ、映像の下の
-    /// 情報欄が小さい窓に入り込んだ (0.3 の実機で確認)。
+    /// ナビゲーションの座標系)。測り先は映像の入れ物ではなく、
+    /// 映像が実際に描かれている範囲 (再生画面側の
+    /// miniPlayerPictureRect) にする。入れ物の枠で切り取ると、
+    /// 枠と映像の範囲のずれの分だけ、映像の下の情報欄が小さい
+    /// 窓に入り込んだ (0.3 の実機で確認)。
+    /// 測るタイミングは2通りある。縮小・拡大の動きの間は、
+    /// 広げた配置で測った値を使う。収まった小さい窓では、
+    /// 収まった配置そのもので測り直して使う (refreshMiniLayout)。
+    /// 広げた配置で測った値は、収まった配置での実際の範囲と
+    /// 少しずれることがあり、そのずれが小さい窓の中で映像が
+    /// 上に寄る形で残った (実機 0.9 で確認。再生画面側の
+    /// 組み立ては、入れ物の画面内での位置で変わるセーフエリア
+    /// 加算に依存する作りで、ずれの出どころの候補になっている)。
     private var videoRectInNavView: CGRect = .zero
-    /// videoRectInNavView を測った時点の、持ち主の画面の大きさ。
-    /// 小さい窓では、画面の大きさが変わらない限り測り直さない
-    /// (下の hostDidLayout のコメント参照)。
-    private var measuredHostSize: CGSize = .zero
     /// 切り替えの最中かどうか。最中は、持ち主の画面のレイアウト
     /// 追随 (hostDidLayout) で配置を作り直さない (アニメーションの
     /// 途中の値を上書きしてしまうため)。終わった時点で一度合わせ直す。
@@ -378,9 +381,30 @@ final class MiniPlayerOverlayController: NSObject {
                 if target == 0 {
                     navigation.view.isUserInteractionEnabled = true
                 }
-                // 切り替えの間に画面の大きさが変わっていた場合に
-                // 備え、収まった配置で一度合わせ直す。
-                self.hostDidLayout()
+                if target == 1 {
+                    // 収まった配置そのもので測り直して当て直す
+                    // (refreshMiniLayout)。動きの間は広げた配置の
+                    // 測り値で目標を作っているため、ここで収まった
+                    // 状態の値へ差し替える。ずれが残っていた場合は、
+                    // 収まりの余韻として短く滑らかに寄せる。
+                    self.isTransitioning = true
+                    UIView.animate(
+                        withDuration: 0.2, delay: 0,
+                        options: [.allowUserInteraction, .beginFromCurrentState]
+                    ) {
+                        self.refreshMiniLayout()
+                    } completion: { corrected in
+                        // 途中で掴み直された場合は、そちらが
+                        // 切り替え中フラグを持ち続ける。
+                        if corrected {
+                            self.isTransitioning = false
+                        }
+                    }
+                } else {
+                    // 切り替えの間に画面の大きさが変わっていた
+                    // 場合に備え、収まった配置で一度合わせ直す。
+                    self.hostDidLayout()
+                }
             }
             completion?()
         }
@@ -440,7 +464,6 @@ final class MiniPlayerOverlayController: NSObject {
         navigation.view.layoutIfNeeded()
         let rect = player.miniPlayerPictureRect
         videoRectInNavView = playerView.convert(rect, to: navigation.view)
-        measuredHostSize = host?.view.bounds.size ?? .zero
     }
 
     /// 広げた状態の配置にそろえる (変換なし・枠いっぱい)。
@@ -460,41 +483,56 @@ final class MiniPlayerOverlayController: NSObject {
         miniCloseButton.isEnabled = false
     }
 
-    /// 持ち主の画面の大きさが変わったとき (回転など) の追随。
+    /// 持ち主の画面のレイアウトへの追随 (回転など)。
     /// 広げた状態なら枠を合わせ直して測り直す。小さい窓では、
-    /// 画面の大きさが変わったときだけ、一度広げた配置で測り直して
-    /// から小さい窓の配置へ戻す。大きさが変わっていない間は、
-    /// 縮小前に落ち着いた配置で測った控えをそのまま使い、配置だけ
-    /// 合わせ直す。
+    /// 収まった配置そのもので測り直して当て直す
+    /// (refreshMiniLayout)。
     ///
-    /// 測り直しを毎回行うと、縮小の完了直後に映像が跳ねた
-    /// (0.7 の実機で確認)。完了時点の測り直しは、下部バーが
-    /// 戻って持ち主の下部セーフエリア加算が変わった後・情報欄を
-    /// 隠した後・持ち主のレイアウトの途中という、縮小前に測った
-    /// ときとは違う配置状態で走り、その値と実際の映像の範囲との
-    /// 差 (映像が上へずれて窓の下に黒帯が出る形で現れた) が、
-    /// そのまま画面に出てしまったため。収まった後の見た目は、
-    /// 収まる直前 (アニメーションの目標値) と一致させ続ける。
+    /// 測り直しの扱いは2度の実機確認で変遷した。0.7 では、
+    /// 完了処理の測り直しが「下部バーの出し分けが変わる途中・
+    /// 持ち主のレイアウトの途中」という違う配置状態で走り、
+    /// 映像が大きく跳ねた。そこで前回は「収まった後は広げた
+    /// 配置の測り値を凍結する」にしたが、広げた配置の値と
+    /// 収まった配置での実際の範囲との小さいずれが残り、
+    /// 小さい窓の中で映像が少し上に寄った (0.9)。
+    /// 今回は、測り直しを「収まった状態が安定してから、測る
+    /// ことと当てることを一息に行う」形に限る。測った範囲を
+    /// そのまま窓へ写すため、窓の中では映像が窓いっぱいに
+    /// 入ることが作りとして保証される (窓の高さは、測った
+    /// 映像の縦横比から決まる)。
     func hostDidLayout() {
         guard isActive, !isTransitioning,
-              let navigation = navigationController else { return }
+              navigationController != nil else { return }
         if isMini {
-            if let host, host.view.bounds.size == measuredHostSize,
-               videoRectInNavView.width > 1, videoRectInNavView.height > 1 {
-                // 大きさが変わっていない間は測り直さない。
-                applyProgress(1)
-            } else {
-                navigation.view.transform = .identity
-                layoutExpanded()
-                measureVideoRect()
-                applyProgress(1)
-            }
-            miniPlayPauseButton.isEnabled = true
-            miniCloseButton.isEnabled = true
+            refreshMiniLayout()
         } else {
             layoutExpanded()
             measureVideoRect()
         }
+    }
+
+    /// 収まった小さい窓の配置を、その場の配置で測り直して
+    /// 当て直す。先にいまの控えで小さい窓の配置を当てて
+    /// (枠を小さい窓の位置に置いて) から、その状態で再生画面
+    /// 側の組み立てを落ち着かせて測り直し、もう一度当てる。
+    /// 測ることと当てることが同じ配置状態でそろうため、
+    /// 広げた配置とのずれは窓の見た目に残らない。
+    private func refreshMiniLayout() {
+        // 画面の大きさ自体が変わっていたら (回転など)、中身の
+        // 割り当てを新しい大きさへ合わせ直してから進む。
+        if let navigation = navigationController, let host {
+            let size = host.view.bounds.size
+            if navigation.view.bounds.size != size {
+                navigation.view.transform = .identity
+                navigation.view.bounds = CGRect(origin: .zero, size: size)
+                navigation.view.center = CGPoint(x: size.width / 2, y: size.height / 2)
+            }
+        }
+        applyProgress(1)
+        measureVideoRect()
+        applyProgress(1)
+        miniPlayPauseButton.isEnabled = true
+        miniCloseButton.isEnabled = true
     }
 
     /// 前面の再生画面への知らせ先を付け替える。
