@@ -752,6 +752,17 @@ final class PlayerViewController: UIViewController {
     /// シリーズ一覧のサムネイルの控え (この画面の中だけで使う)。
     private var seriesThumbnailCache: [Int: UIImage] = [:]
     private var seriesThumbnailLoading: Set<Int> = []
+    /// 情報欄の一番下に置く「次に観る」の欄 (YouTube のおすすめ欄の
+    /// 位置づけ)。中身は同じシリーズの他の回と、未視聴の最近の録画で、
+    /// どちらも無ければ欄ごと出さない。パネルの切り替えとは独立に、
+    /// 番組情報の並びの末尾に置く。
+    private let upNextContainer = UIView()
+    private let upNextTableView = UITableView(frame: .zero, style: .plain)
+    private var upNextTableHeightConstraint: NSLayoutConstraint?
+    /// 「次に観る」の区切り (見出しと録画の並び) の一式。読み込みが
+    /// 終わるまでは空で、欄は隠れている。
+    private var upNextSections: [(title: String, programs: [RecordedProgram])] = []
+    private var upNextLoadStarted = false
     /// Twitter タブの中身 (生放送側と共用の部品)。
     private let twitterPanel = TwitterPanelView()
     /// 取得した過去ログコメント一式 (時刻の昇順)。流れる表示と一覧で共用する。
@@ -975,6 +986,9 @@ final class PlayerViewController: UIViewController {
         // だったら、番組情報に倒す。既定のパネルのシート自体は、
         // 画面が出終わってから一度だけ開く (viewDidAppear)。
         refreshInfoTabVisibility()
+        // 「次に観る」の欄の中身を取りに行く (再生と並行して行い、
+        // 取れた時点で欄を出す)。
+        loadUpNextIfNeeded()
         // コメントの重ね物に再生位置の読み取り口を渡し、見張りを始める。
         // 過去ログコメントの取得は再生と並行して行う (取れた時点で流れ始める)。
         commentOverlay.positionProvider = { [weak self] in self?.currentPosition() ?? 0 }
@@ -2196,13 +2210,16 @@ final class PlayerViewController: UIViewController {
         buildCommentCard()
         buildSeriesCard()
         buildTwitterCard()
+        // 「次に観る」の欄は、番組情報の並びの末尾に置く (パネルの
+        // 切り替えには関わらない)。中身が無ければ欄ごと隠れる。
+        buildUpNextSection()
 
         // 情報欄の縦並び (YouTube の再生画面の順): 知らせ → 番組名 →
         // 局の並び → 状態行 → ジャンル → 操作のカプセル行 →
-        // コメントカード → シリーズカード → Twitter カード。
+        // コメントカード → シリーズカード → Twitter カード → 次に観る。
         let infoStack = UIStackView(arrangedSubviews: [
             messageLabel, titleRowView, broadcasterRow, statusLabel, genreFlowView,
-            actionScrollView, commentCard, seriesCard, twitterCard,
+            actionScrollView, commentCard, seriesCard, twitterCard, upNextContainer,
         ])
         infoStack.axis = .vertical
         infoStack.spacing = 12
@@ -3148,6 +3165,160 @@ final class PlayerViewController: UIViewController {
             self.seriesCardSubLabel.text = series.title
             if self.openPanel == .series {
                 self.panelContainer.updateTitle(series.title)
+            }
+        }
+    }
+
+    // MARK: 次に観る
+
+    /// 「次に観る」の欄を組み立てる。見出しと、スクロールしない表
+    /// (スクロールは情報欄側に任せ、表の高さは中身に合わせる)。
+    /// 最初は中身が無いので、欄ごと隠しておく。
+    private func buildUpNextSection() {
+        upNextContainer.isHidden = true
+        let headingLabel = UILabel()
+        headingLabel.text = "次に観る"
+        headingLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
+        headingLabel.textColor = AppPalette.text
+        headingLabel.translatesAutoresizingMaskIntoConstraints = false
+        upNextContainer.addSubview(headingLabel)
+
+        upNextTableView.backgroundColor = AppPalette.background
+        upNextTableView.separatorStyle = .none
+        upNextTableView.rowHeight = UITableView.automaticDimension
+        upNextTableView.estimatedRowHeight = 96
+        upNextTableView.isScrollEnabled = false
+        upNextTableView.dataSource = self
+        upNextTableView.delegate = self
+        upNextTableView.register(VideoCell.self, forCellReuseIdentifier: VideoCell.reuseID)
+        upNextTableView.translatesAutoresizingMaskIntoConstraints = false
+        upNextContainer.addSubview(upNextTableView)
+
+        let heightConstraint = upNextTableView.heightAnchor.constraint(equalToConstant: 0)
+        upNextTableHeightConstraint = heightConstraint
+        NSLayoutConstraint.activate([
+            headingLabel.topAnchor.constraint(equalTo: upNextContainer.topAnchor, constant: 6),
+            headingLabel.leadingAnchor.constraint(equalTo: upNextContainer.leadingAnchor),
+            headingLabel.trailingAnchor.constraint(equalTo: upNextContainer.trailingAnchor),
+            upNextTableView.topAnchor.constraint(equalTo: headingLabel.bottomAnchor, constant: 8),
+            upNextTableView.leadingAnchor.constraint(equalTo: upNextContainer.leadingAnchor),
+            upNextTableView.trailingAnchor.constraint(equalTo: upNextContainer.trailingAnchor),
+            upNextTableView.bottomAnchor.constraint(equalTo: upNextContainer.bottomAnchor),
+            heightConstraint,
+        ])
+    }
+
+    /// 「次に観る」の中身を取りに行く (この画面では一度だけ)。
+    /// ① 同じシリーズの他の回: シリーズタブと同じ集め方 (放送期間を
+    /// またいでまとめ、重なりを除き、放送日時の昇順。今の回を除く
+    /// ので、今の回の前後が並びから分かる)。
+    /// ② 未視聴の最近の録画: 録画一覧の未視聴の定義 (割合が取れない
+    /// ものと 0.9 未満のもの) で、新しい順に最大2ページ分から10件
+    /// まで。①に出した回・今の回・録画中のものは除く。
+    /// どちらも無ければ、欄は隠れたままにする (見出しも残さない)。
+    /// 端末内 (オフライン) 再生では、材料も移動もサーバー前提のため
+    /// 欄自体を出さない。
+    private func loadUpNextIfNeeded() {
+        guard !upNextLoadStarted else { return }
+        upNextLoadStarted = true
+        guard !isOfflineMode else { return }
+        let currentProgram = program
+        Task { [weak self] in
+            guard let self else { return }
+            var seriesOthers: [RecordedProgram] = []
+            var seriesTitle: String?
+            var seriesID = currentProgram.series_id
+            if seriesID == nil {
+                seriesID = (await APIClient.shared.fetchVideo(videoID: currentProgram.id))?.series_id
+            }
+            if let seriesID,
+               let series = await APIClient.shared.fetchSeries(seriesID: seriesID) {
+                var seen: Set<Int> = []
+                var all: [RecordedProgram] = []
+                for period in series.broadcast_periods {
+                    for item in period.recorded_programs where seen.insert(item.id).inserted {
+                        all.append(item)
+                    }
+                }
+                all.sort {
+                    ($0.startDate ?? .distantPast) < ($1.startDate ?? .distantPast)
+                }
+                seriesOthers = all.filter { $0.id != currentProgram.id }
+                seriesTitle = series.title
+            }
+            var unwatched: [RecordedProgram] = []
+            let excludedIDs = Set(seriesOthers.map(\.id)).union([currentProgram.id])
+            for page in 1...2 where unwatched.count < 10 {
+                guard let response = try? await APIClient.shared.fetchVideos(
+                    page: page, order: "desc") else { break }
+                if response.recorded_programs.isEmpty { break }
+                for item in response.recorded_programs {
+                    guard unwatched.count < 10 else { break }
+                    guard !excludedIDs.contains(item.id), !item.isRecording else { continue }
+                    if let ratio = item.watched_ratio, ratio >= 0.9 { continue }
+                    unwatched.append(item)
+                }
+            }
+            guard !self.didLeaveScreen else { return }
+            var sections: [(title: String, programs: [RecordedProgram])] = []
+            if !seriesOthers.isEmpty {
+                sections.append((seriesTitle ?? "同じシリーズの他の回", seriesOthers))
+            }
+            if !unwatched.isEmpty {
+                sections.append(("未視聴の最近の録画", unwatched))
+            }
+            self.upNextSections = sections
+            self.upNextContainer.isHidden = sections.isEmpty
+            self.upNextTableView.reloadData()
+            self.refreshUpNextTableHeight()
+        }
+    }
+
+    /// 表の高さを中身に合わせ直す (表自体はスクロールさせないため)。
+    private func refreshUpNextTableHeight() {
+        upNextTableView.layoutIfNeeded()
+        upNextTableHeightConstraint?.constant = upNextTableView.contentSize.height
+    }
+
+    /// 「次に観る」の行のサムネイルを取る。控えと取得中の一式は
+    /// シリーズタブと共用し、取れたら両方の表の表示中の行を差し替える。
+    private func loadUpNextThumbnail(for target: RecordedProgram, into cell: VideoCell) {
+        if let cached = seriesThumbnailCache[target.id] {
+            cell.setThumbnail(cached)
+            return
+        }
+        if let record = OfflineVideoLibrary.shared.record(videoID: target.id),
+           let url = OfflineVideoLibrary.shared.thumbnailURL(for: record),
+           let data = try? Data(contentsOf: url),
+           let image = UIImage(data: data) {
+            seriesThumbnailCache[target.id] = image
+            cell.setThumbnail(image)
+            return
+        }
+        guard !seriesThumbnailLoading.contains(target.id) else { return }
+        seriesThumbnailLoading.insert(target.id)
+        Task { [weak self] in
+            guard let self else { return }
+            var image: UIImage?
+            if let data = try? await APIClient.shared.fetchThumbnail(videoID: target.id) {
+                image = UIImage(data: data)
+            }
+            self.seriesThumbnailLoading.remove(target.id)
+            guard let image else { return }
+            self.seriesThumbnailCache[target.id] = image
+            for (sectionIndex, section) in self.upNextSections.enumerated() {
+                if let row = section.programs.firstIndex(where: { $0.id == target.id }),
+                   let visibleCell = self.upNextTableView.cellForRow(
+                       at: IndexPath(row: row, section: sectionIndex)) as? VideoCell,
+                   visibleCell.thumbnailProgramID == target.id {
+                    visibleCell.setThumbnail(image)
+                }
+            }
+            if let row = self.seriesPrograms.firstIndex(where: { $0.id == target.id }),
+               let visibleCell = self.seriesTableView.cellForRow(
+                   at: IndexPath(row: row, section: 0)) as? VideoCell,
+               visibleCell.thumbnailProgramID == target.id {
+                visibleCell.setThumbnail(image)
             }
         }
     }
@@ -4486,6 +4657,11 @@ final class PlayerViewController: UIViewController {
             playerLayer?.frame = surfaceView.bounds
         }
         bandView.setNeedsDisplay()
+        // 「次に観る」の表はスクロールさせないため、画面の幅が変わったら
+        // 高さを中身に合わせ直す (行の折り返しが変わるため)。
+        if !upNextSections.isEmpty {
+            refreshUpNextTableHeight()
+        }
         // 全画面で設定パネルを開いている間は、高さの上限 (画面の
         // 55%) を画面の大きさに追いつかせる (回転で高さが変わるため)。
         if isFullscreen, settingsPanelOpen,
@@ -6855,14 +7031,72 @@ extension PlayerViewController: UITableViewDataSource, UITableViewDelegate {
         row - (showsSeriesDetailLink ? 1 : 0)
     }
 
+    func numberOfSections(in tableView: UITableView) -> Int {
+        if tableView === upNextTableView {
+            return upNextSections.count
+        }
+        return 1
+    }
+
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        if tableView === upNextTableView {
+            guard upNextSections.indices.contains(section) else { return 0 }
+            return upNextSections[section].programs.count
+        }
         if tableView === seriesTableView {
             return seriesPrograms.count + (showsSeriesDetailLink ? 1 : 0)
         }
         return jikkyoComments.count
     }
 
+    /// 「次に観る」の区切りの見出し (シリーズ名／未視聴の最近の録画)。
+    /// 他の表には見出しは無いので nil を返す。
+    func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        guard tableView === upNextTableView,
+              upNextSections.indices.contains(section) else { return nil }
+        let headerView = UIView()
+        headerView.backgroundColor = AppPalette.background
+        let label = UILabel()
+        label.text = upNextSections[section].title
+        label.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+        label.textColor = AppPalette.metaText
+        label.translatesAutoresizingMaskIntoConstraints = false
+        headerView.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -4),
+            label.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+        ])
+        return headerView
+    }
+
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        guard tableView === upNextTableView else { return 0 }
+        return 30
+    }
+
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if tableView === upNextTableView {
+            // 「次に観る」の行は、録画一覧と同じカードで出す
+            // (シリーズタブの行と同じ組み立て)。
+            guard upNextSections.indices.contains(indexPath.section) else {
+                return UITableViewCell()
+            }
+            let section = upNextSections[indexPath.section]
+            guard section.programs.indices.contains(indexPath.row) else {
+                return UITableViewCell()
+            }
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: VideoCell.reuseID, for: indexPath) as! VideoCell
+            let target = section.programs[indexPath.row]
+            cell.configure(with: target)
+            cell.configureGroupPosition(
+                VideoCell.groupPosition(row: indexPath.row, count: section.programs.count))
+            cell.configureCardMenu(nil)
+            cell.configureMylistButton(style: nil)
+            loadUpNextThumbnail(for: target, into: cell)
+            return cell
+        }
         if tableView === seriesTableView {
             // 先頭は、シリーズの詳細への入口の行 (シリーズの行の形で、
             // 題名と進む印だけ)。話の行とは別の面にする。
@@ -6909,6 +7143,17 @@ extension PlayerViewController: UITableViewDataSource, UITableViewDelegate {
     /// (前後の話への移動と同じ運び方)。
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        if tableView === upNextTableView {
+            // 「次に観る」の行を押したら、その録画の再生へ切り替える
+            // (前後の話への移動と同じ運び方)。
+            guard upNextSections.indices.contains(indexPath.section) else { return }
+            let section = upNextSections[indexPath.section]
+            guard section.programs.indices.contains(indexPath.row) else { return }
+            let target = section.programs[indexPath.row]
+            guard target.id != program.id else { return }
+            navigateToEpisode(id: target.id)
+            return
+        }
         if tableView === seriesTableView {
             // 先頭の入口の行は、シリーズの詳細へ進む。
             if showsSeriesDetailLink, indexPath.row == 0, let seriesID = seriesTabSeriesID {
