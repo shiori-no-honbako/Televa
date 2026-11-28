@@ -18,19 +18,30 @@ enum TimeTableGenre {
             alpha: 1)
     }
 
+    /// 明暗で切り替わる色。明るい側は Web 版の値そのまま、暗い側は
+    /// このアプリで作った暗い用の値 (本家 Web に暗い用は無い)。
+    /// 暗い用の決め方: 地は色味を保ったまま明度を 15〜20% まで落とし、
+    /// 帯は暗い地の上で読めるよう元の色を明るく寄せる。
+    private static func dynamicColor(light: UInt32, dark: UInt32) -> UIColor {
+        UIColor { trait in
+            trait.userInterfaceStyle == .dark ? color(dark) : color(light)
+        }
+    }
+
     /// 色名 → 実際の色 (Web 版の --timetable-genre-highlight-* / -background-*)。
+    /// 暗い側の値は上記の決め方で作った、このアプリ独自の組。
     private static let table: [String: Colors] = [
-        "White": Colors(highlight: color(0xFFFFFF), background: color(0xF8F8F8)),
-        "Pink": Colors(highlight: color(0xF50094), background: color(0xF6EAEF)),
-        "Red": Colors(highlight: color(0xE1512D), background: color(0xFFECEC)),
-        "Orange": Colors(highlight: color(0xFF9800), background: color(0xFFF3E0)),
-        "Yellow": Colors(highlight: color(0xFFEB3B), background: color(0xFFFDE7)),
-        "Lime": Colors(highlight: color(0x8BC34A), background: color(0xF1F8E9)),
-        "Teal": Colors(highlight: color(0x009688), background: color(0xE0F2F1)),
-        "Cyan": Colors(highlight: color(0x03A9F4), background: color(0xE1F5FE)),
-        "Blue": Colors(highlight: color(0x4E7AC1), background: color(0xEFF3FB)),
-        "Ochre": Colors(highlight: color(0xC59A2F), background: color(0xFDF5E2)),
-        "Brown": Colors(highlight: color(0xA3421F), background: color(0xFFF2EB)),
+        "White": Colors(highlight: dynamicColor(light: 0xFFFFFF, dark: 0x8E8E93), background: dynamicColor(light: 0xF8F8F8, dark: 0x2A2A2E)),
+        "Pink": Colors(highlight: dynamicColor(light: 0xF50094, dark: 0xFF6FB5), background: dynamicColor(light: 0xF6EAEF, dark: 0x40222F)),
+        "Red": Colors(highlight: dynamicColor(light: 0xE1512D, dark: 0xFF7A52), background: dynamicColor(light: 0xFFECEC, dark: 0x40231D)),
+        "Orange": Colors(highlight: dynamicColor(light: 0xFF9800, dark: 0xFFA726), background: dynamicColor(light: 0xFFF3E0, dark: 0x40301A)),
+        "Yellow": Colors(highlight: dynamicColor(light: 0xFFEB3B, dark: 0xFFE93B), background: dynamicColor(light: 0xFFFDE7, dark: 0x3D3A1E)),
+        "Lime": Colors(highlight: dynamicColor(light: 0x8BC34A, dark: 0xA5D66D), background: dynamicColor(light: 0xF1F8E9, dark: 0x2C3A22)),
+        "Teal": Colors(highlight: dynamicColor(light: 0x009688, dark: 0x33B8A6), background: dynamicColor(light: 0xE0F2F1, dark: 0x1E3833)),
+        "Cyan": Colors(highlight: dynamicColor(light: 0x03A9F4, dark: 0x4FC3F7), background: dynamicColor(light: 0xE1F5FE, dark: 0x1D3442)),
+        "Blue": Colors(highlight: dynamicColor(light: 0x4E7AC1, dark: 0x7FA3E0), background: dynamicColor(light: 0xEFF3FB, dark: 0x26324A)),
+        "Ochre": Colors(highlight: dynamicColor(light: 0xC59A2F, dark: 0xDDB84F), background: dynamicColor(light: 0xFDF5E2, dark: 0x3D3319)),
+        "Brown": Colors(highlight: dynamicColor(light: 0xA3421F, dark: 0xD97B4A), background: dynamicColor(light: 0xFFF2EB, dark: 0x3D271C)),
     ]
 
     /// ジャンル大分類から色を引く。割り当て (ジャンル名 → 色名) は
@@ -114,8 +125,13 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
     }
 
     /// 番組の無い領域の地の色 (Web 版の --timetable-empty-cell-background)。
-    private static let emptyCellBackground = UIColor(
-        red: 0x61 / 255, green: 0x61 / 255, blue: 0x61 / 255, alpha: 1)
+    /// 暗い側は、暗いジャンル色の地より少し明るい無彩色にして、
+    /// 番組のある升目と無い升目の区別が付くようにする。
+    private static let emptyCellBackground: UIColor = UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0x2E / 255, green: 0x2E / 255, blue: 0x30 / 255, alpha: 1)
+            : UIColor(red: 0x61 / 255, green: 0x61 / 255, blue: 0x61 / 255, alpha: 1)
+    }
 
     private let headerView = SPHeaderView()
     private let controlsBar = UIView()
@@ -486,6 +502,15 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
     private func setTimeButtonTitle(_ title: String) {
         timeTitleLabel.text = title
         updateSelectButtonWidth(timeButtonWidth, label: timeTitleLabel, minWidth: 64)
+    }
+
+    /// 端末の明暗が切り替わったら、升目の色 (混ぜて作った色は
+    /// 作った時点の明暗で固まるため) を作り直す。
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.userInterfaceStyle != previousTraitCollection?.userInterfaceStyle {
+            buildGrid()
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -1353,7 +1378,7 @@ private final class TimeTableProgramCellView: RippleSurfaceView {
         self.dimmedShopping = program.isShopping && settings.dimShoppingPrograms
         super.init(frame: .zero)
         clipsToBounds = true
-        ripple.color = .black
+        ripple.color = Self.cellTextColor
 
         // 地と帯の色。通販は灰色寄り (Web 版の color-mix の割合どおり)、
         // 過去は別の灰色寄りにする。両方に当たる場合は過去＋通販の割合。
@@ -1382,15 +1407,15 @@ private final class TimeTableProgramCellView: RippleSurfaceView {
             }
         }
         if dimmedShopping && isPast {
-            let gray = UIColor(red: 0xB7 / 255, green: 0xB7 / 255, blue: 0xB7 / 255, alpha: 1)
+            let gray = Self.mutedGray(light: 0xB7B7B7, dark: 0x6E6E72)
             background = TimeTableGenre.blended(background, with: gray, baseRatio: 0.45)
             highlight = TimeTableGenre.blended(highlight, with: gray, baseRatio: 0.45)
         } else if dimmedShopping {
-            let gray = UIColor(red: 0xCF / 255, green: 0xCF / 255, blue: 0xCF / 255, alpha: 1)
+            let gray = Self.mutedGray(light: 0xCFCFCF, dark: 0x636366)
             background = TimeTableGenre.blended(background, with: gray, baseRatio: 0.45)
             highlight = TimeTableGenre.blended(highlight, with: gray, baseRatio: 0.45)
         } else if isPast {
-            let gray = UIColor(red: 0xC4 / 255, green: 0xC4 / 255, blue: 0xC4 / 255, alpha: 1)
+            let gray = Self.mutedGray(light: 0xC4C4C4, dark: 0x59595E)
             background = TimeTableGenre.blended(background, with: gray, baseRatio: 0.6)
             highlight = TimeTableGenre.blended(highlight, with: gray, baseRatio: 0.6)
         }
@@ -1403,7 +1428,7 @@ private final class TimeTableProgramCellView: RippleSurfaceView {
 
         // 下端の区切り線。
         let bottomBorder = UIView()
-        bottomBorder.backgroundColor = UIColor.black.withAlphaComponent(0.1)
+        bottomBorder.backgroundColor = Self.cellSeparatorColor
         bottomBorder.tag = 2
         addSubview(bottomBorder)
 
@@ -1412,6 +1437,37 @@ private final class TimeTableProgramCellView: RippleSurfaceView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 升目の文字の基の色。明るい側は従来どおり黒、暗い側は白
+    /// (濃さは従来どおり不透明度で付ける)。
+    fileprivate static var cellTextColor: UIColor {
+        UIColor { trait in
+            trait.userInterfaceStyle == .dark ? .white : .black
+        }
+    }
+
+    /// 下端の区切り線の色。明るい側は従来どおり黒の薄塗り、
+    /// 暗い側は白の薄塗り。
+    fileprivate static var cellSeparatorColor: UIColor {
+        UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.14)
+                : UIColor.black.withAlphaComponent(0.1)
+        }
+    }
+
+    /// 過去・通販の升目を寄せる灰色。明るい側は従来の値そのまま、
+    /// 暗い側は暗めの灰色にして、暗い地の上で浮かないようにする。
+    fileprivate static func mutedGray(light: UInt32, dark: UInt32) -> UIColor {
+        UIColor { trait in
+            let hex = trait.userInterfaceStyle == .dark ? dark : light
+            return UIColor(
+                red: CGFloat((hex >> 16) & 0xFF) / 255,
+                green: CGFloat((hex >> 8) & 0xFF) / 255,
+                blue: CGFloat(hex & 0xFF) / 255,
+                alpha: 1)
+        }
+    }
 
     /// 文字の濃さ。Web 版の指定どおり、通常／過去／通販で変える。
     private var minuteAlpha: CGFloat { isPast ? 0.6 : 0.7 }
@@ -1437,7 +1493,7 @@ private final class TimeTableProgramCellView: RippleSurfaceView {
             minuteLabel.text = String(format: "%02d", Calendar.current.component(.minute, from: start))
         }
         minuteLabel.font = .systemFont(ofSize: 11, weight: .bold)
-        minuteLabel.textColor = UIColor.black.withAlphaComponent(minuteAlpha)
+        minuteLabel.textColor = Self.cellTextColor.withAlphaComponent(minuteAlpha)
         addSubview(minuteLabel)
 
         // 予約の印と、状態に応じた小さな印 (録画中の点、一部のみ・不可の印)。
@@ -1474,7 +1530,7 @@ private final class TimeTableProgramCellView: RippleSurfaceView {
         }
 
         titleLabel.font = .systemFont(ofSize: 12, weight: .bold)
-        titleLabel.textColor = UIColor.black.withAlphaComponent(titleAlpha)
+        titleLabel.textColor = Self.cellTextColor.withAlphaComponent(titleAlpha)
         // 題名の [字] [再] などは、Web 版の番組表のセルと同じくピンク地の印に
         // 描き分ける (再生画面の情報欄と同じ部品を使う)。印の地色は Web 版
         // どおり、過去番組・通販で文字を薄くする対象にはしない。
@@ -1496,7 +1552,7 @@ private final class TimeTableProgramCellView: RippleSurfaceView {
             string: program.description ?? "",
             attributes: [
                 .font: UIFont.systemFont(ofSize: 11),
-                .foregroundColor: UIColor.black.withAlphaComponent(descriptionAlpha),
+                .foregroundColor: Self.cellTextColor.withAlphaComponent(descriptionAlpha),
                 .paragraphStyle: descriptionParagraph,
             ])
         descriptionLabel.numberOfLines = 0
