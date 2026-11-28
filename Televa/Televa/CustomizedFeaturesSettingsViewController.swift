@@ -27,18 +27,18 @@ import UIKit
 /// 改造版サーバー向けの機能ではなく、全体トグルの対象にもしない
 /// (全体をオフにしても、切り替えの値も解放の状態も戻らない)。
 final class CustomizedFeaturesSettingsViewController: SettingsDetailViewController {
-    private let masterSwitch = WebToggle()
-    private let protectionSwitch = WebToggle()
-    private let trashSwitch = WebToggle()
-    private let episodesSwitch = WebToggle()
-    private let bookmarksScenesSwitch = WebToggle()
-    private let recordingResultsSwitch = WebToggle()
-    private let tunerInUseSwitch = WebToggle()
-    private let offlineSwitch = WebToggle()
+    private let masterSwitch = UISwitch()
+    private let protectionSwitch = UISwitch()
+    private let trashSwitch = UISwitch()
+    private let episodesSwitch = UISwitch()
+    private let bookmarksScenesSwitch = UISwitch()
+    private let recordingResultsSwitch = UISwitch()
+    private let tunerInUseSwitch = UISwitch()
+    private let offlineSwitch = UISwitch()
     /// 追加タブ (シリーズ・Twitter) の切り替え。段階的な公開の
     /// 解放が済んだ端末でのみ、この画面に出す。
-    private let seriesTabSwitch = WebToggle()
-    private let twitterTabSwitch = WebToggle()
+    private let seriesTabSwitch = UISwitch()
+    private let twitterTabSwitch = UISwitch()
 
     init() {
         super.init(headingTitle: "拡張オプション")
@@ -146,7 +146,7 @@ final class CustomizedFeaturesSettingsViewController: SettingsDetailViewControll
 
     /// 機能1つ分の入力欄。説明文とスイッチの行の下に、サーバー側に
     /// 必要なカスタマイズの案内を置く。
-    private func makeFeatureField(text: String, guidance: String, toggle: WebToggle) -> UIStackView {
+    private func makeFeatureField(text: String, guidance: String, toggle: UISwitch) -> UIStackView {
         let field = UIStackView(arrangedSubviews: [
             makeSwitchRow(text: text, toggle: toggle),
             makeDescriptionLabel(guidance),

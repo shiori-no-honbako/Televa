@@ -14,8 +14,8 @@ import UIKit
 /// 都道府県の値を空に戻す。画面側の保存領域は、次にデータ放送を
 /// 始めるときに控えと一致させるため、その時点で消える。
 final class DataBroadcastingSettingsViewController: SettingsDetailViewController {
-    private let enabledSwitch = WebToggle()
-    private let internetSwitch = WebToggle()
+    private let enabledSwitch = UISwitch()
+    private let internetSwitch = UISwitch()
     private let zipField = UITextField()
     private let prefectureButton = RippleButton()
     private let resetButton = RippleButton()

@@ -305,7 +305,7 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     /// 切り替えの通信が終わっていない予約の ID (連打で二重に送らないため)。
     private var togglingReservationIDs: Set<Int> = []
 
-    private func toggleReservation(_ reservation: Reservation, toggle: WebToggle) {
+    private func toggleReservation(_ reservation: Reservation, toggle: UISwitch) {
         guard !togglingReservationIDs.contains(reservation.id) else {
             toggle.isOn = reservation.record_settings.is_enabled
             return
@@ -437,12 +437,12 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
 final class ReservationCell: UITableViewCell {
     static let reuseID = "ReservationCell"
 
-    var onToggle: ((Reservation, WebToggle) -> Void)?
+    var onToggle: ((Reservation, UISwitch) -> Void)?
 
     private let cardView = UIView()
     private let priorityBox = UIView()
     private let priorityLabel = UILabel()
-    private let toggle = WebToggle()
+    private let toggle = UISwitch()
     private let toggleStateLabel = UILabel()
     private let recordingStack = UIStackView()
     private let recordingDot = UIView()
@@ -490,9 +490,6 @@ final class ReservationCell: UITableViewCell {
         priorityCaption.translatesAutoresizingMaskIntoConstraints = false
 
         toggle.translatesAutoresizingMaskIntoConstraints = false
-        // 予約カードの中のトグルは、本家では密度が詰まった扱いで、
-        // 押している間の輪も小さい (28px)。
-        toggle.haloDiameter = 28
         toggle.addTarget(self, action: #selector(toggleChanged), for: .valueChanged)
         toggleStateLabel.font = .scaledSystemFont(ofSize: 10)
         toggleStateLabel.textColor = AppPalette.metaText

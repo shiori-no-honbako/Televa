@@ -20,14 +20,14 @@ import UIKit
 final class GeneralSettingsViewController: SettingsDetailViewController, UITextFieldDelegate {
     private let pinnedChannelsButton = RippleButton()
     private let timeTableButton = RippleButton()
-    private let jikkyoForceSwitch = WebToggle()
-    private let use28HourClockSwitch = WebToggle()
-    private let originalTimeSwitch = WebToggle()
+    private let jikkyoForceSwitch = UISwitch()
+    private let use28HourClockSwitch = UISwitch()
+    private let originalTimeSwitch = UISwitch()
     private let seekBackwardButton = RippleButton()
     private let seekForwardButton = RippleButton()
     private let playbackRateButton = RippleButton()
     private let resumeRewindButton = RippleButton()
-    private let cmAutoSkipSwitch = WebToggle()
+    private let cmAutoSkipSwitch = UISwitch()
     private let maxCountField = UITextField()
     /// 保持件数の編集中の控え。入力を始めた時点の保存値と、その時点の
     /// 状態 (アカウント・同期・接続先)。確定するまで保存はせず、
@@ -46,8 +46,8 @@ final class GeneralSettingsViewController: SettingsDetailViewController, UITextF
     /// パネルのタブの出し分け (タブごと、端末だけに保存)。
     /// 追加タブ (シリーズ・Twitter) の切り替えは、拡張オプションの
     /// 画面の中に置く (段階的な公開の解放が済んだ端末でのみ出る)。
-    private let channelTabSwitch = WebToggle()
-    private let commentTabSwitch = WebToggle()
+    private let channelTabSwitch = UISwitch()
+    private let commentTabSwitch = UISwitch()
     /// 「パネルのタブの表示」の入力欄一式 (buildItems で組み立てる)。
     private var panelTabVisibilityField: UIStackView!
 

@@ -321,7 +321,7 @@ class SettingsDetailViewController: UIViewController {
     /// headingStyle が true のときは、文を説明文ではなく項目の
     /// 見出し (16.5px) と同じ大きさ・色で出す (上に見出しの無い、
     /// 単独で立つ行用)。
-    func makeSwitchRow(text: String, toggle: WebToggle, headingStyle: Bool = false) -> UIStackView {
+    func makeSwitchRow(text: String, toggle: UISwitch, headingStyle: Bool = false) -> UIStackView {
         let label = headingStyle ? makeItemHeading(text) : makeDescriptionLabel(text)
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)

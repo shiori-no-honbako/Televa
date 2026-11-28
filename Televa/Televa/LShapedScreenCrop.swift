@@ -148,14 +148,14 @@ final class LShapedScreenCropPanelView: UIView {
 
     private(set) var values: LShapedScreenCropValues = .defaults
 
-    private let enableToggle = WebToggle()
+    private let enableToggle = UISwitch()
     private let zoomSlider = UISlider()
     private let xSlider = UISlider()
     private let ySlider = UISlider()
     private let zoomValueLabel = UILabel()
     private let xValueLabel = UILabel()
     private let yValueLabel = UILabel()
-    private let originControl = WebSegmentedControl(
+    private let originControl = UISegmentedControl(
         items: LShapedScreenCropZoomOrigin.allCases.map { $0.title })
     /// setValues で部品へ値を写している間は、知らせを出さない。
     private var isApplyingValues = false
@@ -283,8 +283,8 @@ final class LShapedScreenCropPanelView: UIView {
         originControl.addAction(UIAction { [weak self] _ in
             guard let self, !self.isApplyingValues else { return }
             let origins = LShapedScreenCropZoomOrigin.allCases
-            guard origins.indices.contains(self.originControl.selectedIndex) else { return }
-            self.values.zoomOrigin = origins[self.originControl.selectedIndex]
+            guard origins.indices.contains(self.originControl.selectedSegmentIndex) else { return }
+            self.values.zoomOrigin = origins[self.originControl.selectedSegmentIndex]
             self.onValuesChanged?(self.values)
         }, for: .valueChanged)
         originControl.translatesAutoresizingMaskIntoConstraints = false
@@ -314,7 +314,7 @@ final class LShapedScreenCropPanelView: UIView {
         zoomSlider.value = Float(newValues.zoomLevel)
         xSlider.value = Float(newValues.xPosition)
         ySlider.value = Float(newValues.yPosition)
-        originControl.selectedIndex =
+        originControl.selectedSegmentIndex =
             LShapedScreenCropZoomOrigin.allCases.firstIndex(of: newValues.zoomOrigin) ?? 3
         refreshValueLabels()
         isApplyingValues = false

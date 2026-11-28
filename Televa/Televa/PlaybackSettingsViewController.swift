@@ -18,12 +18,12 @@ final class PlaybackSettingsViewController: UIViewController {
     private let wifiProfileButton = RippleButton()
     private let cellularProfileButton = RippleButton()
     private let tvQualityButton = RippleButton()
-    private let tvDataSaverSwitch = WebToggle()
-    private let tvLowLatencySwitch = WebToggle()
-    private let tv24fpsSwitch = WebToggle()
+    private let tvDataSaverSwitch = UISwitch()
+    private let tvLowLatencySwitch = UISwitch()
+    private let tv24fpsSwitch = UISwitch()
     private let videoQualityButton = RippleButton()
-    private let videoDataSaverSwitch = WebToggle()
-    private let video24fpsSwitch = WebToggle()
+    private let videoDataSaverSwitch = UISwitch()
+    private let video24fpsSwitch = UISwitch()
     private let backButton = RippleButton()
 
     init() {
@@ -244,7 +244,7 @@ final class PlaybackSettingsViewController: UIViewController {
     /// 文が残りの幅で折り返し、スイッチは右端に余白を持って収まる
     /// (Web 版のスイッチ項目が、右にスイッチ分の余白を確保する組み方と
     /// 同じ考え方)。
-    private func makeSwitchRow(text: String, toggle: WebToggle) -> UIStackView {
+    private func makeSwitchRow(text: String, toggle: UISwitch) -> UIStackView {
         let label = makeDescriptionLabel(text)
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)

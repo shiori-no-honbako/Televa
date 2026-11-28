@@ -75,11 +75,11 @@ final class SettingsViewController: UIViewController {
     private let logoutButton = RippleButton()
     private let loginStatusLabel = UILabel()
     /// 「設定をデバイス間で同期する」のスイッチ (Web 版の sync_settings に相当)。
-    private let syncSettingsSwitch = WebToggle()
+    private let syncSettingsSwitch = UISwitch()
     /// 「ページ切り替え時に先頭へ移動」のスイッチ (端末ごとの設定)。
-    private let pageScrollSwitch = WebToggle()
+    private let pageScrollSwitch = UISwitch()
     /// 「録画ホームを表示」のスイッチ (端末ごとの設定)。
-    private let recordedHomeSwitch = WebToggle()
+    private let recordedHomeSwitch = UISwitch()
     /// 表示の大きさのプリセットを選ぶボタンと、数値を直接入れる欄。
     private let uiScaleButton = RippleButton()
     private let uiScaleField = UITextField()

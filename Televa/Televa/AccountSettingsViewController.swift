@@ -30,7 +30,7 @@ final class AccountSettingsViewController: SettingsDetailViewController {
     private let updatePasswordButton = RippleButton()
     private var passwordEditGroup: UIStackView?
     // 共通
-    private let syncSettingsSwitch = WebToggle()
+    private let syncSettingsSwitch = UISwitch()
     private let statusLabel = UILabel()
 
     init() {

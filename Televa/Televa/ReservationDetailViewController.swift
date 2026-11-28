@@ -76,7 +76,7 @@ final class ReservationDetailViewController: UIViewController {
     private var scrollBottomToViewConstraint: NSLayoutConstraint?
     private let logoView = UIImageView()
     private var logoSizeConstraintsConfigured = false
-    private var toggle: WebToggle?
+    private var toggle: UISwitch?
     private var watchButton: RippleButton?
     private var addButton: RippleButton?
     private var deleteButton: RippleButton?
@@ -492,7 +492,7 @@ final class ReservationDetailViewController: UIViewController {
             enabledLabel.textColor = AppPalette.metaText
             toggleRow.addArrangedSubview(enabledLabel)
         } else {
-            let toggle = WebToggle()
+            let toggle = UISwitch()
             toggle.isOn = reservation.record_settings.is_enabled
             toggle.addTarget(self, action: #selector(toggleChanged(_:)), for: .valueChanged)
             self.toggle = toggle
@@ -777,7 +777,7 @@ final class ReservationDetailViewController: UIViewController {
         }
     }
 
-    @objc private func toggleChanged(_ sender: WebToggle) {
+    @objc private func toggleChanged(_ sender: UISwitch) {
         guard let reservation, !isWorking else { return }
         // 手動予約の無効化は録画側に対応する状態が無いため、送らずに
         // 案内する (Web 版の保存時の守りと同じ)。切り替え自体は手動予約

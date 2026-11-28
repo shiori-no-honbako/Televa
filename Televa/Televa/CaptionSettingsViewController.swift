@@ -12,13 +12,13 @@ import UIKit
 /// 生放送の字幕でも実際に効く。
 final class CaptionSettingsViewController: SettingsDetailViewController {
     private let fontButton = RippleButton()
-    private let borderSwitch = WebToggle()
-    private let specifyOpacitySwitch = WebToggle()
+    private let borderSwitch = UISwitch()
+    private let specifyOpacitySwitch = UISwitch()
     private let opacitySlider = UISlider()
     private let opacityValueLabel = UILabel()
     private var opacityGroup: UIStackView?
-    private let tvSuperimposeSwitch = WebToggle()
-    private let videoSuperimposeSwitch = WebToggle()
+    private let tvSuperimposeSwitch = UISwitch()
+    private let videoSuperimposeSwitch = UISwitch()
 
     init() {
         super.init(headingTitle: "字幕")

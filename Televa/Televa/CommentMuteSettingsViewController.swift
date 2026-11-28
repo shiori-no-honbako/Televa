@@ -11,11 +11,11 @@ import UIKit
 /// 値はいずれも利用者設定と共通で、読み書きは SyncedSettingsStore が
 /// 担う。変更はその場で保存され、次に録画再生を始めるときから効く。
 final class CommentMuteSettingsViewController: SettingsDetailViewController {
-    private let bigSizeSwitch = WebToggle()
-    private let fixedSwitch = WebToggle()
-    private let coloredSwitch = WebToggle()
-    private let consecutiveSwitch = WebToggle()
-    private let normalizeSwitch = WebToggle()
+    private let bigSizeSwitch = UISwitch()
+    private let fixedSwitch = UISwitch()
+    private let coloredSwitch = UISwitch()
+    private let consecutiveSwitch = UISwitch()
+    private let normalizeSwitch = UISwitch()
 
     private let keywordField = UITextField()
     private let keywordAddButton = RippleButton()

@@ -24,13 +24,13 @@ final class TimeTableSettingsViewController: UIViewController {
     /// 編集中の値一式。開いた時点の現在の値から始める。
     private var settings = TimeTableSettingsStore.shared.current
 
-    private let channelWidthControl = WebSegmentedControl(items: ["広め", "標準", "狭め"])
-    private let hourHeightControl = WebSegmentedControl(items: ["広め", "標準", "狭め"])
-    private let dimShoppingSwitch = WebToggle()
+    private let channelWidthControl = UISegmentedControl(items: ["広め", "標準", "狭め"])
+    private let hourHeightControl = UISegmentedControl(items: ["広め", "標準", "狭め"])
+    private let dimShoppingSwitch = UISwitch()
     /// 予約セルの塗りとチューナー使用帯のスイッチ。これは Web 版の
     /// 表示設定には無いアプリ側の項目で、端末だけに保存する
     /// (TimeTableSettingsStore の同期には乗せない)。
-    private let reservationHighlightSwitch = WebToggle()
+    private let reservationHighlightSwitch = UISwitch()
     /// ジャンルごとの色ボタン (ジャンル名 → ボタン)。
     private var genreButtons: [String: UIButton] = [:]
 
@@ -216,7 +216,7 @@ final class TimeTableSettingsViewController: UIViewController {
 
     /// 説明文とスイッチを横に並べた行 (他の設定画面と同じ組み方:
     /// 文が残りの幅で折り返し、スイッチは右端に固定で収まる)。
-    private func makeSwitchRow(text: String, toggle: WebToggle) -> UIStackView {
+    private func makeSwitchRow(text: String, toggle: UISwitch) -> UIStackView {
         let label = makeDescriptionLabel(text)
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -230,8 +230,8 @@ final class TimeTableSettingsViewController: UIViewController {
     }
 
     /// ジャンル1つ分の行 (左にジャンル名、右に色を選ぶボタン)。
-    /// ボタンの見た目は Web 版の選択欄に寄せ、中身は色見本と色名と▽。
-    /// 中身の部品はタップを受けず、ボタン自身が受ける。
+    /// ボタンは標準の UIButton で、中身(色見本と色名)は
+    /// UIButton.Configuration で持たせ、タップでメニューが開く。
     private func makeGenreRow(genre: String) -> UIStackView {
         let nameLabel = UILabel()
         nameLabel.text = genre
@@ -239,46 +239,10 @@ final class TimeTableSettingsViewController: UIViewController {
         nameLabel.textColor = AppPalette.text
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let button = RippleButton()
-        button.backgroundColor = AppPalette.background
-        button.layer.borderWidth = 1
-        button.layer.borderColor = AppPalette.outlineBorder.cgColor
-        button.layer.cornerRadius = 6
+        let button = UIButton(type: .system)
         button.showsMenuAsPrimaryAction = true
         button.heightAnchor.constraint(equalToConstant: 36).isActive = true
         button.widthAnchor.constraint(equalToConstant: 150).isActive = true
-
-        let swatch = UIView()
-        swatch.layer.cornerRadius = 4
-        swatch.layer.borderWidth = 1
-        swatch.layer.borderColor = UIColor.black.withAlphaComponent(0.2).cgColor
-        swatch.clipsToBounds = true
-        swatch.tag = 1
-        swatch.translatesAutoresizingMaskIntoConstraints = false
-        swatch.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        swatch.heightAnchor.constraint(equalToConstant: 16).isActive = true
-        let colorNameLabel = UILabel()
-        colorNameLabel.font = .scaledSystemFont(ofSize: 13)
-        colorNameLabel.textColor = AppPalette.text
-        colorNameLabel.tag = 2
-        let chevron = UIImageView(image: UIImage(systemName: "chevron.down")?
-            .withTintColor(AppPalette.metaText, renderingMode: .alwaysOriginal))
-        chevron.contentMode = .scaleAspectFit
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-        chevron.widthAnchor.constraint(equalToConstant: 12).isActive = true
-        chevron.heightAnchor.constraint(equalToConstant: 12).isActive = true
-        let inner = UIStackView(arrangedSubviews: [swatch, colorNameLabel, chevron])
-        inner.axis = .horizontal
-        inner.alignment = .center
-        inner.spacing = 8
-        inner.isUserInteractionEnabled = false
-        inner.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(inner)
-        NSLayoutConstraint.activate([
-            inner.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 10),
-            inner.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -10),
-            inner.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-        ])
         genreButtons[genre] = button
 
         let row = UIStackView(arrangedSubviews: [nameLabel, button])
@@ -292,9 +256,9 @@ final class TimeTableSettingsViewController: UIViewController {
 
     /// 画面の表示を、編集中の値に合わせ直す。
     private func reloadValues() {
-        channelWidthControl.selectedIndex =
+        channelWidthControl.selectedSegmentIndex =
             Self.sizeOptionValues.firstIndex(of: settings.channelWidth) ?? 1
-        hourHeightControl.selectedIndex =
+        hourHeightControl.selectedSegmentIndex =
             Self.sizeOptionValues.firstIndex(of: settings.hourHeight) ?? 1
         dimShoppingSwitch.isOn = settings.dimShoppingPrograms
         reservationHighlightSwitch.isOn =
@@ -309,12 +273,21 @@ final class TimeTableSettingsViewController: UIViewController {
         guard let button = genreButtons[genre] else { return }
         let colorName = settings.genreColors[genre]
             ?? TimeTableDisplaySettings.defaultGenreColors[genre] ?? "White"
-        if let swatch = button.viewWithTag(1) {
-            swatch.backgroundColor = TimeTableGenre.swatchColor(forColorName: colorName)
+        var config = UIButton.Configuration.bordered()
+        config.title = TimeTableDisplaySettings.colorTitle(for: colorName)
+        config.image = Self.swatchImage(forColorName: colorName)
+        config.imagePadding = 8
+        config.cornerStyle = .small
+        config.baseForegroundColor = AppPalette.text
+        config.baseBackgroundColor = AppPalette.background
+        config.strokeColor = AppPalette.outlineBorder
+        config.strokeWidth = 1
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = .scaledSystemFont(ofSize: 13)
+            return attributes
         }
-        if let label = button.viewWithTag(2) as? UILabel {
-            label.text = TimeTableDisplaySettings.colorTitle(for: colorName)
-        }
+        button.configuration = config
         button.menu = UIMenu(children: TimeTableDisplaySettings.colorOptions.map { option in
             UIAction(
                 title: option.title,
@@ -353,12 +326,12 @@ final class TimeTableSettingsViewController: UIViewController {
     }
 
     @objc private func channelWidthChanged() {
-        settings.channelWidth = Self.sizeOptionValues[channelWidthControl.selectedIndex]
+        settings.channelWidth = Self.sizeOptionValues[channelWidthControl.selectedSegmentIndex]
         commit()
     }
 
     @objc private func hourHeightChanged() {
-        settings.hourHeight = Self.sizeOptionValues[hourHeightControl.selectedIndex]
+        settings.hourHeight = Self.sizeOptionValues[hourHeightControl.selectedSegmentIndex]
         commit()
     }
 
