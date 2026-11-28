@@ -694,11 +694,10 @@ final class PlayerViewController: UIViewController {
     private let seriesCard = UIView()
     private let seriesCardSubLabel = UILabel()
     private let twitterCard = UIView()
-    /// パネルのシート (使うときに作って使い回す)。
-    private var descriptionSheet: PlayerPanelSheetViewController?
-    private var commentSheet: PlayerPanelSheetViewController?
-    private var seriesSheet: PlayerPanelSheetViewController?
-    private var twitterSheet: PlayerPanelSheetViewController?
+    /// 開いているパネルのシート。シートは開くたびに作り直し、
+    /// 閉じたら手放す (使い回すと、前回の開き方 (高さや覆いの
+    /// 状態) が残って、開くたびに見た目が変わってしまったため)。
+    private var openPanelSheet: PlayerPanelSheetViewController?
     /// コメント一覧の表。コメントのシートの中に敷く。
     private let commentTableView = UITableView(frame: .zero, style: .plain)
     private let commentEmptyLabel = UILabel()
@@ -2877,7 +2876,9 @@ final class PlayerViewController: UIViewController {
                 commentPreviewLabel.text = "コメントはありません"
             }
         }
-        commentSheet?.updateTitle(commentCount.map { "コメント \($0)" } ?? "コメント")
+        if openPanel == .comment {
+            openPanelSheet?.updateTitle(commentCount.map { "コメント \($0)" } ?? "コメント")
+        }
     }
 
     @objc private func openCommentPanel() { applyInfoTab(.comment) }
@@ -2916,14 +2917,16 @@ final class PlayerViewController: UIViewController {
         }
     }
 
-    /// パネルのシート (使うときに作って使い回す)。中身のビューは
-    /// ここで初めてシートへ移る。
-    private func panelSheet(for tab: InfoTab) -> PlayerPanelSheetViewController? {
+    /// パネルのシートを作る。開くたびに新しいシートを作り、
+    /// 出し方は PlayerPanelSheetViewController の決まった形に
+    /// 統一する (使い回すと、前回の高さや覆いの状態が残って
+    /// 開くたびに見た目が変わってしまったため)。中身のビューは
+    /// ここでシートへ移る。
+    private func makePanelSheet(for tab: InfoTab) -> PlayerPanelSheetViewController? {
         switch tab {
         case .info:
             return nil
         case .comment:
-            if let commentSheet { return commentSheet }
             let sheet = PlayerPanelSheetViewController(
                 title: commentCount.map { "コメント \($0)" } ?? "コメント",
                 contentView: commentTableView)
@@ -2932,22 +2935,17 @@ final class PlayerViewController: UIViewController {
                 guard let self, self.openPanel == .comment else { return }
                 self.updateCommentListFollow(current: self.currentPosition(), force: true)
             }
-            commentSheet = sheet
             return sheet
         case .series:
-            if let seriesSheet { return seriesSheet }
             let sheet = PlayerPanelSheetViewController(
                 title: seriesTabSeriesTitle ?? "シリーズ",
                 contentView: seriesContainer)
             sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .series) }
-            seriesSheet = sheet
             return sheet
         case .twitter:
-            if let twitterSheet { return twitterSheet }
             let sheet = PlayerPanelSheetViewController(
                 title: "Twitter", contentView: twitterPanel)
             sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .twitter) }
-            twitterSheet = sheet
             return sheet
         }
     }
@@ -2956,10 +2954,11 @@ final class PlayerViewController: UIViewController {
     /// 重なっているときは開かない (開いたまま小窓化するような
     /// 破綻を避けるため)。
     private func presentPanelSheet(for tab: InfoTab) {
-        guard openPanel != tab, let sheet = panelSheet(for: tab) else { return }
+        guard openPanel != tab, let sheet = makePanelSheet(for: tab) else { return }
         guard !isFullscreen, !miniPlayerIsMiniAppearance,
               presentedViewController == nil else { return }
         openPanel = tab
+        openPanelSheet = sheet
         if tab == .twitter {
             twitterPanel.setActive(true)
         }
@@ -2973,12 +2972,8 @@ final class PlayerViewController: UIViewController {
         if panel == .twitter {
             twitterPanel.setActive(false)
         }
-        switch panel {
-        case .comment: commentSheet?.dismiss(animated: true)
-        case .series: seriesSheet?.dismiss(animated: true)
-        case .twitter: twitterSheet?.dismiss(animated: true)
-        case .info: break
-        }
+        openPanelSheet?.dismiss(animated: true)
+        openPanelSheet = nil
     }
 
     /// シートが利用者の操作 (×・下スワイプ) で閉じられたとき。
@@ -2987,6 +2982,7 @@ final class PlayerViewController: UIViewController {
     private func panelSheetDidDismiss(for tab: InfoTab) {
         guard openPanel == tab else { return }
         openPanel = nil
+        openPanelSheet = nil
         if tab == .twitter {
             twitterPanel.setActive(false)
         }
@@ -3000,12 +2996,10 @@ final class PlayerViewController: UIViewController {
     @objc private func openDescriptionSheet() {
         guard !isFullscreen, !miniPlayerIsMiniAppearance,
               presentedViewController == nil else { return }
-        if descriptionSheet == nil {
-            descriptionSheet = PlayerPanelSheetViewController(
-                title: "説明", contentView: makeDescriptionSheetContent())
-        }
-        guard let descriptionSheet else { return }
-        present(descriptionSheet, animated: true)
+        // パネルのシートと同じく、開くたびに作り直して同じ形で出す。
+        let sheet = PlayerPanelSheetViewController(
+            title: "説明", contentView: makeDescriptionSheetContent())
+        present(sheet, animated: true)
     }
 
     /// 説明のシートの中身 (番組名 → 説明の全文 → 詳細の節)。
@@ -3121,7 +3115,9 @@ final class PlayerViewController: UIViewController {
             self.updateSeriesStatus()
             // カードの補助の行とシートの題名にも題名を反映する。
             self.seriesCardSubLabel.text = series.title
-            self.seriesSheet?.updateTitle(series.title)
+            if self.openPanel == .series {
+                self.openPanelSheet?.updateTitle(series.title)
+            }
         }
     }
 
@@ -7004,6 +7000,7 @@ extension PlayerViewController {
                     twitterPanel.setActive(false)
                 }
                 openPanel = nil
+                openPanelSheet = nil
                 selectedInfoTab = .info
                 presentedViewController?.dismiss(animated: false)
             }

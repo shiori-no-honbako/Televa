@@ -4,8 +4,14 @@ import UIKit
 /// せり上がるシートで開くための入れ物 (YouTube の再生画面のシートと
 /// 同じ形: 上端のつまみ、頭に題名と×、中はスクロール)。
 ///
+/// 形は標準のシート (pageSheet) そのもの: 画面の下端からせり上がる
+/// 幅いっぱいのシートで、角は上側だけ丸く、下と左右は画面の端に
+/// 付く。浮いた箱 (四方に余白のある窓) にはしない。
 /// 閉じ方は×ボタンと下へのスワイプの両方 (標準のシートの作法)。
 /// シートの高さは中ほどと全体の2段階で、つまみを引いて広げられる。
+/// 開くときは必ず中ほどの高さから始める (selectedDetentIdentifier
+/// で明示する)。シートは開くたびに作り直す決まりで、この入れ物の
+/// 設定はここ1か所だけに置く (開くたびに同じ形・同じ高さになる)。
 /// 中身はホストが渡したビューをそのまま敷くだけで、出し分けや
 /// 状態の管理はホスト側が持つ。
 final class PlayerPanelSheetViewController: UIViewController {
@@ -28,6 +34,10 @@ final class PlayerPanelSheetViewController: UIViewController {
         modalPresentationStyle = .pageSheet
         if let sheet = sheetPresentationController {
             sheet.detents = [.medium(), .large()]
+            // 開くときは必ず中ほどの高さから (上に映像が見える)。
+            // 明示しないと、前回の開き方や表示の都合で全体の高さ
+            // から始まってしまうことがあった。
+            sheet.selectedDetentIdentifier = .medium
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = 20
             sheet.delegate = self
