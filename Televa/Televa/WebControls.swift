@@ -101,28 +101,17 @@ extension UIFont {
 
 // MARK: - トグル (Web 版のスイッチ)
 
-/// 小さめで平たいレールに丸いつまみが乗る、Web 版のスイッチの形のトグル。
-/// 実測 (Vuetify の v-switch、inset でない通常形、color は primary):
-/// レールは幅 36px・高さ 14px で両端が半円、切のときは surface-variant
-/// (#786968) の 60% の濃さ、入のときは primary (#E64F97)。
-/// つまみは直径 20px の円で、レールの中心から左右 10px ずれた位置に来る
-/// (切は左、入は右)。切のときのつまみは surface-bright (#786968)、
-/// 入のときは明るい色 (on-surface-bright: #FFEAEA) で、影が付く。
-/// 全体の大きさは 40x24 として、レールとつまみより少し広く触れるようにする。
-/// 状態が変わるときは、本家のスイッチと同じく、つまみの移動とレールの
-/// 色の変化を 0.2 秒かけて滑らかに行う (画面に出ていない初期設定の
-/// ときは滑らせず、その場で合わせる)。
+/// UIKit の標準スイッチ (UISwitch) の形に寄せたトグル。
+/// レールは 51x31 で両端が半円、入のときは systemGreen、切のときは
+/// 薄いグレー。つまみは直径 27 の白い円で影が付き、レールの内側を
+/// 2px の余白を残して左右へ動く。全体の大きさはレールそのまま。
+/// 状態が変わるときは、つまみの移動とレールの色の変化を 0.2 秒
+/// かけて滑らかに行う (画面に出ていない初期設定のときは滑らせず、
+/// その場で合わせる)。押している間の波紋のような反応は付けない。
 /// 使い方は UISwitch と同じで、isOn の読み書きと .valueChanged で足りる。
+/// クラス名は、呼び出し側が多数あるため従来のまま残してある。
 final class WebToggle: UIControl {
     private let railView = UIView()
-    /// 押している間だけ、つまみの周りに出す薄い輪 (本家 Web 版の
-    /// スイッチの押下の反応)。正体はスイッチの入力部分に付いた
-    /// 中央寄せ・円形の波紋で、色はその状態の色 (入はピンク、
-    /// 切は周りの文字色) の 0.25 の濃さ。動きも波紋の決まりに
-    /// 合わせ、0.15 倍から 0.25 秒かけて広がり、離すと 0.3 秒で
-    /// 消える (触れてから 250 ミリ秒までは消し始めない)。
-    /// 切り替えは今までどおり離したときに行う (長押しでは切り替わらない)。
-    private let haloView = UIView()
     private let knobView = UIView()
     /// つまみを滑らせている最中かどうか。滑らせている間に画面の
     /// 組み直しが走ると、つまみの位置が最後の場所へ跳んでしまうため、
@@ -131,28 +120,27 @@ final class WebToggle: UIControl {
     /// つまみの滑る動きを進めているアニメーション。途中で状態が
     /// 変わったら止めて今の位置から進め直すために持っておく。
     private var knobAnimator: UIViewPropertyAnimator?
-    /// 押され始めた時刻。輪を消し始める下限 (250 ミリ秒) の判定用。
-    private var pressStartedAt: TimeInterval = 0
 
-    /// レールの幅と高さ、つまみの直径 (Web 版の実測値)。
+    /// レールの幅と高さ、つまみの直径 (UISwitch の寸法)。
     /// 表示の大きさに合わせて拡縮するため、固定値ではなく
     /// その都度倍率を掛けて求める。
     private static var railSize: CGSize {
-        CGSize(width: UIScale.value(36), height: UIScale.value(14))
+        CGSize(width: UIScale.value(51), height: UIScale.value(31))
     }
-    private static var knobDiameter: CGFloat { UIScale.value(20) }
-    /// 押している間の輪の直径。本家では入力部分の大きさそのままで、
-    /// 標準の場所では 40px、密度が詰まった場所 (予約カードの中)
-    /// では 28px。置く場所に合わせて使う側で変えられる。
-    /// 既定の 40 だけ表示の大きさに合わせ、使う側が明示した値はそのまま使う。
-    var haloDiameter: CGFloat = UIScale.value(40) {
-        didSet {
-            haloView.layer.cornerRadius = haloDiameter / 2
-            setNeedsLayout()
-        }
-    }
-    /// つまみの中心がレールの中心からずれる量 (Web 版の実測値)。
+    private static var knobDiameter: CGFloat { UIScale.value(27) }
+    /// 旧い形 (Web 版スイッチ) で押下の輪の大きさを指定していた
+    /// 名残。標準の形では輪を出さないため、値は受け取るだけで
+    /// 使わない (呼び出し側の指定を壊さないために残してある)。
+    var haloDiameter: CGFloat = UIScale.value(40)
+    /// つまみの中心がレールの中心からずれる量。レール 51 に対して
+    /// つまみ 27 を 2px の余白で端へ寄せた位置 = (51-27)/2-2 = 10。
     private static var knobTravel: CGFloat { UIScale.value(10) }
+    /// 切のときのレールの色 (UISwitch の切の地に合わせたグレー)。
+    private static let offTrackColor = UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(white: 0.22, alpha: 1)
+            : UIColor(red: 0.91, green: 0.91, blue: 0.92, alpha: 1)
+    }
 
     var isOn: Bool = false {
         didSet {
@@ -171,7 +159,7 @@ final class WebToggle: UIControl {
     }
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: UIScale.value(40), height: UIScale.value(24))
+        CGSize(width: UIScale.value(51), height: UIScale.value(31))
     }
 
     override init(frame: CGRect) {
@@ -179,11 +167,6 @@ final class WebToggle: UIControl {
         railView.layer.cornerRadius = Self.railSize.height / 2
         railView.clipsToBounds = true
         addSubview(railView)
-        // 輪はレールの上、つまみの下に置く。最初は消しておく。
-        haloView.layer.cornerRadius = haloDiameter / 2
-        haloView.isUserInteractionEnabled = false
-        haloView.alpha = 0
-        addSubview(haloView)
         knobView.layer.cornerRadius = Self.knobDiameter / 2
         knobView.layer.shadowColor = UIColor.black.cgColor
         knobView.layer.shadowOpacity = 0.25
@@ -210,11 +193,6 @@ final class WebToggle: UIControl {
         if !isKnobAnimating {
             knobView.frame = knobFrame(in: railFrame)
         }
-        // 輪はつまみの中心に合わせる (押している間はつまみは動かない)。
-        haloView.frame = CGRect(
-            x: knobView.frame.midX - haloDiameter / 2,
-            y: knobView.frame.midY - haloDiameter / 2,
-            width: haloDiameter, height: haloDiameter)
     }
 
     /// いまの状態での、つまみの置き場所。
@@ -227,20 +205,16 @@ final class WebToggle: UIControl {
     }
 
     private func refreshAppearance(animated: Bool) {
-        // 輪の色は、その状態の色の薄いもの (滑る動きとは別に、その場で合わせる)。
-        // 切のときは本家どおり、色の指定が外れて周りの文字色になる。
-        haloView.backgroundColor = (isOn ? AppPalette.accent : AppPalette.text)
-            .withAlphaComponent(0.25)
         let apply = { [self] in
             if isOn {
-                railView.backgroundColor = AppPalette.accent
+                railView.backgroundColor = .systemGreen
                 railView.alpha = 1
-                knobView.backgroundColor = AppPalette.text
             } else {
-                railView.backgroundColor = AppPalette.surfaceVariant
-                railView.alpha = 0.6
-                knobView.backgroundColor = AppPalette.surfaceVariant
+                railView.backgroundColor = Self.offTrackColor
+                railView.alpha = 1
             }
+            // つまみは入・切とも白 (UISwitch と同じ)。
+            knobView.backgroundColor = .white
             knobView.frame = knobFrame(in: railView.frame)
         }
         // 進みかけの滑る動きがあれば、今の位置で止めてから進め直す。
@@ -275,46 +249,6 @@ final class WebToggle: UIControl {
         accessibilityValue = isOn ? "オン" : "オフ"
     }
 
-    /// 押している間の輪を出す・消す。本家のスイッチと同じく、
-    /// 押している間だけ出て、離すと消える。動きは波紋の決まりに
-    /// 合わせる: 出すときは 0.15 倍から 0.25 秒かけて広がり
-    /// (濃さは 0.1 秒で上がりきる)、消すときは 0.3 秒かける。
-    /// ただし触れてから 250 ミリ秒までは消し始めない。
-    private func setHaloVisible(_ visible: Bool) {
-        if visible {
-            // 輪の置き場所は、出し直す前に今のつまみの位置へ合わせ直す。
-            haloView.frame = CGRect(
-                x: knobView.frame.midX - haloDiameter / 2,
-                y: knobView.frame.midY - haloDiameter / 2,
-                width: haloDiameter, height: haloDiameter)
-            haloView.transform = CGAffineTransform(scaleX: 0.15, y: 0.15)
-            UIView.animate(withDuration: 0.1, delay: 0, options: [.curveEaseOut]) { [weak self] in
-                self?.haloView.alpha = 1
-            }
-            UIView.animate(
-                withDuration: 0.25, delay: 0,
-                options: [.curveEaseOut, .beginFromCurrentState]
-            ) { [weak self] in
-                self?.haloView.transform = .identity
-            }
-        } else {
-            let delay = max(0, pressStartedAt + 0.25 - CACurrentMediaTime())
-            UIView.animate(
-                withDuration: 0.3, delay: delay,
-                options: [.curveEaseOut, .beginFromCurrentState]
-            ) { [weak self] in
-                self?.haloView.alpha = 0
-            }
-        }
-    }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesBegan(touches, with: event)
-        guard isEnabled else { return }
-        pressStartedAt = CACurrentMediaTime()
-        setHaloVisible(true)
-    }
-
     /// 切り替えの本体。指で触れて離したときと、読み上げ
     /// (VoiceOver) の標準操作の両方から呼ぶ。状態の変更と
     /// 知らせ (.valueChanged) は、ここで1回だけ行う
@@ -337,7 +271,6 @@ final class WebToggle: UIControl {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesEnded(touches, with: event)
-        setHaloVisible(false)
         guard isEnabled,
               let touch = touches.first,
               bounds.contains(touch.location(in: self)) else { return }
@@ -346,19 +279,19 @@ final class WebToggle: UIControl {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesCancelled(touches, with: event)
-        setHaloVisible(false)
     }
 }
 
 // MARK: - 3段階などの切り替え (Web 版のトグルボタン)
 
-/// 横に並んだ選択肢から1つを選ぶ切り替え。Web 版の設定画面の
-/// トグルボタン (v-btn-toggle) の形: 高さ 36px、角丸 4px、地は
-/// background-lighten-1 (#2F221F)、選ばれている分節は secondary
-/// (#E33157) で塗り、文字は 14px。分節の間には画面の地の色の
-/// 1px の区切りが入る。
+/// 横に並んだ選択肢から1つを選ぶ切り替え。見た目は UIKit の標準の
+/// UISegmentedControl に寄せる: 高さ 32px、角丸 8px の薄いグレーの
+/// 溝の中に、選ばれている分節だけ白 (濃い側はグレー) のつまみが
+/// 2px の余白を残して乗り、文字は 13px (選択中は太字寄り)。
+/// 分節の間には薄い区切りが上下に余白を残して入る。
 /// 使い方は UISegmentedControl に寄せてあり、selectedIndex の
 /// 読み書きと .valueChanged で足りる。
+/// クラス名は、呼び出し側が多数あるため従来のまま残してある。
 final class WebSegmentedControl: UIControl {
     private var buttons: [UIButton] = []
     private var dividers: [UIView] = []
@@ -372,34 +305,36 @@ final class WebSegmentedControl: UIControl {
     }
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: UIScale.value(36))
+        CGSize(width: UIView.noIntrinsicMetric, height: UIScale.value(32))
     }
 
     init(items: [String]) {
         super.init(frame: .zero)
-        layer.cornerRadius = 4
+        backgroundColor = AppPalette.segmentedTrack
+        layer.cornerRadius = 8
         clipsToBounds = true
         stack.axis = .horizontal
         stack.distribution = .fillEqually
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
         ])
         for (index, item) in items.enumerated() {
             if index > 0 {
                 // 区切り線は等分する並びの邪魔にならないよう、重ねて描く。
                 let divider = UIView()
-                divider.backgroundColor = AppPalette.background
+                divider.backgroundColor = UIColor.separator.withAlphaComponent(0.55)
                 dividers.append(divider)
                 addSubview(divider)
             }
-            let button = RippleButton()
+            let button = UIButton(type: .system)
             button.setTitle(item, for: .normal)
-            button.titleLabel?.font = .scaledSystemFont(ofSize: 14)
+            button.titleLabel?.font = .scaledSystemFont(ofSize: 13)
+            button.layer.cornerRadius = 6
             button.tag = index
             button.addTarget(self, action: #selector(buttonTapped(_:)), for: .touchUpInside)
             buttons.append(button)
@@ -415,16 +350,20 @@ final class WebSegmentedControl: UIControl {
         super.layoutSubviews()
         guard !buttons.isEmpty else { return }
         for (index, divider) in dividers.enumerated() {
-            let x = bounds.width * CGFloat(index + 1) / CGFloat(buttons.count)
-            divider.frame = CGRect(x: x - 0.5, y: 0, width: 1, height: bounds.height)
+            // 分節の境目は、2px の余白を除いた内側の等分位置。
+            let x = 2 + (bounds.width - 4) * CGFloat(index + 1) / CGFloat(buttons.count)
+            // 区切りは溝の上下に余白を残して引く (標準の形)。
+            divider.frame = CGRect(x: x - 0.5, y: 7, width: 1, height: max(bounds.height - 14, 0))
         }
     }
 
     private func refreshSelection() {
         for (index, button) in buttons.enumerated() {
             let isSelected = index == selectedIndex
-            button.backgroundColor = isSelected ? AppPalette.secondary : AppPalette.panel
+            button.backgroundColor = isSelected ? AppPalette.segmentedThumb : .clear
             button.setTitleColor(AppPalette.text, for: .normal)
+            button.titleLabel?.font = .scaledSystemFont(
+                ofSize: 13, weight: isSelected ? .semibold : .regular)
             button.accessibilityTraits = isSelected ? [.button, .selected] : .button
         }
     }
@@ -592,61 +531,17 @@ final class RippleSurface {
     }
 }
 
-/// 波紋の反応を持つボタン。色・形・高さは今までどおり呼び出し側の
-/// 形付けで決め、この部品は押したときの動きだけを足す。
-/// 波紋の入れ物は文字や絵より下に置く。
+/// アプリ共通のボタン。色・形・高さは今までどおり呼び出し側の
+/// 形付けで決め、この部品は押したときの反応だけを足す。
+/// 反応は UIKit の標準ボタンに寄せ、押している間だけ全体を薄く
+/// する (波紋のような Web/Android 寄りの反応は使わない)。
+/// クラス名は、呼び出し側が多数あるため従来のまま残してある。
 final class RippleButton: UIButton {
-    private let ripple = RippleSurface()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        ripple.container.frame = bounds
-        ripple.container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        insertSubview(ripple.container, at: 0)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        ripple.update(bounds: bounds, cornerRadius: effectiveRippleCornerRadius)
-        // 文字や絵が後から足されて入れ物が上に出ていたら、下に戻す。
-        if subviews.first !== ripple.container {
-            insertSubview(ripple.container, at: 0)
+    override var isHighlighted: Bool {
+        didSet {
+            guard isEnabled else { return }
+            alpha = isHighlighted ? 0.6 : 1
         }
-    }
-
-    /// 波紋を切り取る角丸。呼び出し側が角丸を付けていればそのまま使う。
-    /// 角丸が無く、正方形に近い小さなボタン (再生画面の絵だけのボタン
-    /// など) は、本家の絵のボタンと同じく丸い波紋にする。地が透明な
-    /// ボタンでは、この角丸は波紋の切り取りにだけ効き、見た目の形は
-    /// 変えない。
-    private var effectiveRippleCornerRadius: CGFloat {
-        if layer.cornerRadius > 0 { return layer.cornerRadius }
-        let size = bounds.size
-        if size.width > 0, size.width <= 64, abs(size.width - size.height) <= 2 {
-            return size.width / 2
-        }
-        return 0
-    }
-
-    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        let tracking = super.beginTracking(touch, with: event)
-        if tracking, isEnabled {
-            ripple.startRipple(at: touch.location(in: self))
-        }
-        return tracking
-    }
-
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-        super.endTracking(touch, with: event)
-        ripple.endRipple()
-    }
-
-    override func cancelTracking(with event: UIEvent?) {
-        super.cancelTracking(with: event)
-        ripple.cancelRipple()
     }
 }
 

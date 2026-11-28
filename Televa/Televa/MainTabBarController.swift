@@ -12,12 +12,12 @@ import UIKit
 /// 3つのナビゲーション画面を子として持たせ、下部の自前バーで
 /// 切り替える作りに置き換えた。標準タブバーは存在自体が無い。
 ///
-/// バーの見た目は Web 版の BottomNavigation.vue どおり:
-/// 画面幅いっぱいのベタ塗り (background-lighten-1、半透明なし、角丸なし) で、
-/// 下端のホームインジケータ部分まで面が届く。項目はアイコン+文字 (太字
-/// 10.5pt)、通常時 text-darken-1、選択中は primary。
-/// 選択中の見分けは Web 版どおり色のみ (アイコンと文字が primary に
-/// なる)。版0.40 で一時、選択中はタブの領域いっぱいに primary の薄い
+/// バーの見た目は UIKit 標準のタブバーに寄せる:
+/// 画面幅いっぱいのすりガラス (systemChromeMaterial) で、下端の
+/// ホームインジケータ部分まで面が届く。項目はアイコン+文字
+/// (25pt / 10pt)、通常時 text-darken-1、選択中は primary。
+/// 選択中の見分けは色のみ (アイコンと文字が primary になる)。
+/// 版0.40 で一時、選択中はタブの領域いっぱいに primary の薄い
 /// 地を敷く形にしたが、2026-11-23 に本人の訂正で色のみに戻した。
 /// 切り替えはアニメーションなしの即時切り替えにする
 /// (滑らせる動きは付けない)。
@@ -305,12 +305,12 @@ final class MainTabBarController: UIViewController {
     // MARK: - 自前バーの組み立て
 
     private func setUpCustomBar() {
-        // 地は background-lighten-1 のベタ塗り。角丸・半透明は付けない。
-        customBar.backgroundColor = UIColor { t in
-            t.userInterfaceStyle == .dark
-                ? UIColor(white: 0.05, alpha: 0.92)
-                : UIColor(white: 1, alpha: 0.92)
-        }
+        // 地は UIKit 標準のタブバーと同じく、すりガラスの
+        // マテリアル (systemChromeMaterial) にする。ベタ塗りはしない。
+        customBar.backgroundColor = .clear
+        let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        blurView.translatesAutoresizingMaskIntoConstraints = false
+        customBar.addSubview(blurView)
         customBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(customBar)
 
@@ -335,6 +335,10 @@ final class MainTabBarController: UIViewController {
         itemsStackHeightConstraint = itemsStack.heightAnchor.constraint(
             equalToConstant: Self.barContentHeight)
         NSLayoutConstraint.activate([
+            blurView.topAnchor.constraint(equalTo: customBar.topAnchor),
+            blurView.bottomAnchor.constraint(equalTo: customBar.bottomAnchor),
+            blurView.leadingAnchor.constraint(equalTo: customBar.leadingAnchor),
+            blurView.trailingAnchor.constraint(equalTo: customBar.trailingAnchor),
             customBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             customBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             customBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -480,43 +484,38 @@ extension UIViewController {
 
 // MARK: - バーの項目
 
-/// 下部バーの項目1つ分。アイコン (30px) の下に文字 (太字 10.5pt) を置く
-/// Web 版の並び (アイコンと文字の間は mt-1 = 4px)。
-/// 選択中はアイコンと文字の色だけが変わる (本家 Web 版どおり)。
-/// 切り替えにアニメーションは付けない。
+/// 下部バーの項目1つ分。アイコン (25pt) の下に文字 (10pt) を置く、
+/// UIKit 標準のタブバーの寸法に寄せた並び。
+/// 選択中はアイコンと文字の色だけが変わる。
+/// 切り替えにアニメーションは付けない。押したときの反応は波紋では
+/// なく、押している間だけ全体を薄くする標準寄りの形にする。
 private final class TabBarItemView: UIControl {
-    /// 押したときの波紋。本家 Web 版の下部バーの項目は通常のボタン
-    /// (角丸 0) で、押したときの反応は全面の波紋だけ。「押している
-    /// 間だけ出る地」の定義は本家に無いため、以前入れていた丸い地は
-    /// 外した。
-    private let ripple = RippleSurface()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
 
     init(image: UIImage?, title: String?) {
         super.init(frame: .zero)
-        addSubview(ripple.container)
         // アイコンは色で塗り替える (テンプレート) 形にし、状態色を tint で出す。
         iconView.image = image?.withRenderingMode(.alwaysTemplate)
         iconView.contentMode = .scaleAspectFit
         iconView.translatesAutoresizingMaskIntoConstraints = false
 
         titleLabel.text = title
-        titleLabel.font = .scaledSystemFont(ofSize: 10.5, weight: .bold)
+        titleLabel.font = .scaledSystemFont(ofSize: 10, weight: .medium)
         titleLabel.textAlignment = .center
 
         let stack = UIStackView(arrangedSubviews: [iconView, titleLabel])
         stack.axis = .vertical
         stack.alignment = .center
-        stack.spacing = 4
+        stack.spacing = 2
         // タップはこの項目ビュー自身が受ける (中身は素通しにする)。
         stack.isUserInteractionEnabled = false
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
         NSLayoutConstraint.activate([
-            iconView.widthAnchor.constraint(equalToConstant: UIScale.value(30)),
-            iconView.heightAnchor.constraint(equalToConstant: UIScale.value(30)),
+            iconView.widthAnchor.constraint(equalToConstant: UIScale.value(25)),
+            iconView.heightAnchor.constraint(equalToConstant: UIScale.value(25)),
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -540,29 +539,11 @@ private final class TabBarItemView: UIControl {
         }
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // 波紋は項目の全面に、角丸 0 で出す (本家のボタンどおり)。
-        ripple.update(bounds: bounds, cornerRadius: 0)
-        // 重なり順は、波紋 → 絵と文字。
-        sendSubviewToBack(ripple.container)
-    }
-
-    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        let tracking = super.beginTracking(touch, with: event)
-        if tracking, isEnabled {
-            ripple.startRipple(at: touch.location(in: self))
+    /// 押している間の反応。標準のタブバーと同じく、色味を落とす
+    /// だけに留める。
+    override var isHighlighted: Bool {
+        didSet {
+            alpha = isHighlighted ? 0.55 : 1
         }
-        return tracking
-    }
-
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-        super.endTracking(touch, with: event)
-        ripple.endRipple()
-    }
-
-    override func cancelTracking(with event: UIEvent?) {
-        super.cancelTracking(with: event)
-        ripple.cancelRipple()
     }
 }

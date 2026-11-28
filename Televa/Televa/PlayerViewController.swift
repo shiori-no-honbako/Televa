@@ -273,6 +273,15 @@ final class PlayerViewController: UIViewController {
     /// 変わったことを知らせるための任意の受け口。入れ物側が
     /// 小さい窓のボタンの絵を合わせるために使う。
     var miniPlayerPlayStateDidChange: (() -> Void)?
+    /// 小さい窓 (ミニプレーヤー) の間かどうか。入れ物側が切り替えの
+    /// たびに知らせる。小さい窓の間は、映像の中の一時的な知らせを
+    /// 出さない (切り取られた小さい枠の中に知らせ文が入り込んで、
+    /// 映像が見切れて見えるのを避けるため)。
+    var miniPlayerIsMiniAppearance = false
+    /// 小さい窓へ移るときに隠した、映像の中の重ね物 (横断再生の印と
+    /// 次の話のカード) の元の出し分けの控え。広げた状態へ戻すときに
+    /// 元へ戻す。
+    private var miniPlayerOverlayHiddenStates: [(view: UIView, wasHidden: Bool)] = []
     private var timeObserver: Any?
     private var timeControlObservation: NSKeyValueObservation?
     /// AVPlayer 経路で、読み込みの失敗を拾うための観測。
@@ -5020,6 +5029,13 @@ final class PlayerViewController: UIViewController {
     private func showPlayerNotice(_ text: String) {
         playerNoticeLabel.text = text
         playerNoticeDismissWork?.cancel()
+        // 小さい窓の間は、知らせを映像の中に出さない (文だけ控えて
+        // おく)。切り取られた小さい枠に知らせ文が入り込むと、その分
+        // 映像が見切れて見えるため。
+        guard !miniPlayerIsMiniAppearance else {
+            playerNoticeView.alpha = 0
+            return
+        }
         UIView.animate(withDuration: 0.2) { self.playerNoticeView.alpha = 1 }
         let work = DispatchWorkItem { [weak self] in
             UIView.animate(withDuration: 0.3) { self?.playerNoticeView.alpha = 0 }
@@ -6686,6 +6702,31 @@ extension PlayerViewController {
     /// 画面側の真ん中のボタンと同じ処理に集約する。
     func miniPlayerTogglePlayPause() {
         togglePlayPause()
+    }
+
+    /// 小さい窓へ移ったこと・広げた状態へ戻ったことを、入れ物側から
+    /// 知らせる受け口。小さい窓の間は、映像の中の一時的な重ね物
+    /// (知らせ・横断再生の印・次の話の数え下げカード) を隠して、
+    /// 切り取りを映像だけに合わせる。広げた状態へ戻したら、
+    /// 隠す前の出し分けへ戻す。
+    func miniPlayerSetMiniAppearance(_ mini: Bool) {
+        guard mini != miniPlayerIsMiniAppearance else { return }
+        miniPlayerIsMiniAppearance = mini
+        if mini {
+            playerNoticeDismissWork?.cancel()
+            playerNoticeDismissWork = nil
+            playerNoticeView.alpha = 0
+            miniPlayerOverlayHiddenStates = [reelBadgeView, autoplayCard].map {
+                (view: $0, wasHidden: $0.isHidden)
+            }
+            reelBadgeView.isHidden = true
+            autoplayCard.isHidden = true
+        } else {
+            for entry in miniPlayerOverlayHiddenStates {
+                entry.view.isHidden = entry.wasHidden
+            }
+            miniPlayerOverlayHiddenStates = []
+        }
     }
 }
 

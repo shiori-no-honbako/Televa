@@ -32,9 +32,10 @@ final class SPHeaderView: UIView {
         logoView.translatesAutoresizingMaskIntoConstraints = false
 
         // タップの受け口。Web 版のリンクの余白 (上下 12px、左右 8px) ぶんだけ
-        // ロゴより広く取る。押したときの反応として、共通部品の波紋を出す
-        // (行き先の処理は付けられたタップのしぐさ側で行う)。
-        let logoTapArea = RippleSurfaceView()
+        // ロゴより広く取る。押したときの反応は付けない (波紋のような
+        // Web 寄りの反応は使わない。行き先の処理は付けられたタップの
+        // しぐさ側で行う)。
+        let logoTapArea = UIView()
         logoTapArea.translatesAutoresizingMaskIntoConstraints = false
         logoTapArea.isUserInteractionEnabled = true
         logoTapArea.addGestureRecognizer(

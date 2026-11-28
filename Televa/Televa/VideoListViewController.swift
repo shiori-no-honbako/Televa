@@ -34,6 +34,15 @@ enum AppPalette {
             : UIColor.black.withAlphaComponent(0.16)
     }
     static let panelTabSelection = UIColor.tertiarySystemFill
+    /// セグメント切り替えの地 (標準の UISegmentedControl の溝)。
+    static let segmentedTrack = UIColor.tertiarySystemFill
+    /// セグメント切り替えで選ばれている分節の地 (標準の
+    /// UISegmentedControl のつまみ: 明るい側は白、濃い側はグレー)。
+    static let segmentedThumb = UIColor { t in
+        t.userInterfaceStyle == .dark
+            ? UIColor(red: 0.39, green: 0.39, blue: 0.40, alpha: 1)
+            : UIColor.white
+    }
 }
 
 /// 録画番組の一覧。Web 版と同じく30件ごとのページ分けで、番号付きの
@@ -1398,15 +1407,16 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
 
     /// フィルタボタンの見た目とメニューを、いまの状態に合わせる。
-    /// ON のフィルタがあるときは Web 版と同じくボタンをアクセント色で塗り、
-    /// 右上に ON の件数の印を出す。
+    /// ON のフィルタがあるときは、べた塗りにはせず、アクセント色の
+    /// 薄い地と文字で示し、右上に ON の件数の印を出す (標準の
+    /// フィルタボタンの示し方)。
     private func updateFilterButtonAppearance() {
         let onCount = (unwatchedOnly ? 1 : 0) + (protectedOnly ? 1 : 0)
         if onCount > 0 {
-            filterButton.backgroundColor = AppPalette.accent
-            filterButton.layer.borderColor = AppPalette.accent.cgColor
-            filterButton.setTitleColor(.white, for: .normal)
-            filterButton.tintColor = .white
+            filterButton.backgroundColor = AppPalette.accent.withAlphaComponent(0.15)
+            filterButton.layer.borderColor = AppPalette.accent.withAlphaComponent(0.45).cgColor
+            filterButton.setTitleColor(AppPalette.accent, for: .normal)
+            filterButton.tintColor = AppPalette.accent
             filterBadgeLabel.text = "\(onCount)"
             filterBadgeLabel.isHidden = false
         } else {
@@ -2927,9 +2937,6 @@ final class VideoCell: UITableViewCell {
     private static let selectionSlotWidth: CGFloat = 34
     /// カードの左の余白 (通常時)。
     private static let cardContentLeading: CGFloat = 9
-    /// 押したときの波紋 (共通部品)。本家 Web 版のカードと同じく、
-    /// カード全体を対象に、触れた位置から広げる。
-    private let ripple = RippleSurface()
     /// カードの右側に出す「⋮」ボタン。タップすると、その番組への
     /// 操作のメニューが滑らかに出る (以前の長押しメニューの代わり。
     /// 長押しは、カードが拡大するアニメーションが付くため廃止した)。
@@ -3157,10 +3164,6 @@ final class VideoCell: UITableViewCell {
         cardView.addSubview(offlineBadgeView)
         cardView.addSubview(offlineCenterView)
 
-        // 波紋の入れ物はカードの一番上に重ねる (操作は受けない)。
-        cardView.addSubview(ripple.container)
-        // 「⋮」ボタンは波紋よりも上に置く (波紋の入れ物は操作を
-        // 受けないため、どちらでもタップは届く)。
         cardView.addSubview(menuButton)
         cardView.addSubview(mylistButton)
         // 区切り線は行の一番下に引くため、他の部品より上に置く。
@@ -3464,31 +3467,11 @@ final class VideoCell: UITableViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    // 押したときの反応は波紋だけにする。本家ではカードの地が
-    // 明るくなるのはホバー向けの決まりで、タッチでは無効にする
-    // 上書きまで入っているため、地の変化は付けない。
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        ripple.update(bounds: cardView.bounds, cornerRadius: cardView.layer.cornerRadius)
-    }
-
-    // カードへのタッチで波紋を出す。タッチは中身の部品 (文字や絵) では
-    // 受けず、カード面を通してセルまで届く。スクロールが始まると
-    // 「取り消し」が届くので、そこで波紋を取り消す。
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesBegan(touches, with: event)
-        guard let touch = touches.first else { return }
-        ripple.startRipple(at: touch.location(in: cardView))
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesEnded(touches, with: event)
-        ripple.endRipple()
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesCancelled(touches, with: event)
-        ripple.cancelRipple()
+    // 押したときの反応は、標準のセルの押し下げに寄せ、カードの地を
+    // 薄く変えるだけにする (波紋は使わない)。
+    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
+        super.setHighlighted(highlighted, animated: animated)
+        cardView.backgroundColor = highlighted ? AppPalette.pressed : AppPalette.panel
     }
 
     deinit {

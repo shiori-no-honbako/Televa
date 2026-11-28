@@ -33,6 +33,10 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
     private let categoryStack = UIStackView()
     private let categoryLine = UIView()
     private let categoryHighlight = UIView()
+    /// カテゴリ切り替えの溝 (標準のセグメント切り替えの地)。
+    /// ボタン群の後ろに敷き、選ばれているボタンだけがつまみの
+    /// 地を持つ形にする。
+    private let categoryTrackView = UIView()
     private var categoryButtons: [UIButton] = []
     private var highlightLeadingConstraint: NSLayoutConstraint?
     /// ページ (カテゴリごとの一覧) を並べる受け枠。中身は横に滑るため切り抜く。
@@ -412,10 +416,11 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         present(navigation, animated: true)
     }
 
-    /// 上部のカテゴリ切り替え。Web 版の channels-tab (スマホ縦) の実測どおり:
-    /// 高さ 64px、下に 10px の余白を空けて 3px の線 (background-lighten-1) が走り、
-    /// 選択中の項目の下に 3px の primary の帯が重なる。
-    /// ボタンは幅 90px・文字 15px で、色は選択中でも変わらない (帯だけが動く)。
+    /// 上部のカテゴリ切り替え。見た目は UIKit 標準のセグメント
+    /// 切り替えに寄せる: 薄いグレーの溝 (角丸 10px) の中に項目が
+    /// 並び、選ばれている項目だけが白 (濃い側はグレー) のつまみの
+    /// 地と太字寄りの文字になる。下線と選択中の帯は使わない。
+    /// 項目が収まらないときは今までどおり横スクロールで届く。
     /// 帯そのものは画面側の重ね物 (headerContainer) の下段に置かれ、横には動かない。
     private func setupCategoryBar() {
         categoryBar.backgroundColor = AppPalette.background
@@ -431,19 +436,32 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
 
         // ボタン群は中央寄せ。収まらないときは横スクロールで端まで届くようにする。
         categoryStack.axis = .horizontal
-        categoryStack.alignment = .fill
+        categoryStack.alignment = .center
         categoryStack.translatesAutoresizingMaskIntoConstraints = false
         categoryContentView.addSubview(categoryStack)
 
-        // 下線 (Web 版のグラデーションで描かれる background-lighten-1 の 3px の帯)。
+        // 溝はボタン群の後ろに敷く (ボタン群より 2px 広く、高さ 40px)。
+        categoryTrackView.backgroundColor = AppPalette.segmentedTrack
+        categoryTrackView.layer.cornerRadius = 10
+        categoryTrackView.isUserInteractionEnabled = false
+        categoryTrackView.translatesAutoresizingMaskIntoConstraints = false
+        categoryContentView.insertSubview(categoryTrackView, belowSubview: categoryStack)
+        NSLayoutConstraint.activate([
+            categoryTrackView.leadingAnchor.constraint(equalTo: categoryStack.leadingAnchor, constant: -2),
+            categoryTrackView.trailingAnchor.constraint(equalTo: categoryStack.trailingAnchor, constant: 2),
+            categoryTrackView.centerYAnchor.constraint(equalTo: categoryStack.centerYAnchor),
+            categoryTrackView.heightAnchor.constraint(equalToConstant: 40),
+        ])
+
+        // 下線と選択中の帯は、セグメント形への寄せに伴い使わない
+        // (隠したまま残し、組み立ての他の部分とは取り合わない)。
         categoryLine.backgroundColor = AppPalette.panel
         categoryLine.translatesAutoresizingMaskIntoConstraints = false
-        // 線はスクロール側 (帯を含む) より下に置く。帯が線に隠れないようにするため。
+        categoryLine.isHidden = true
         categoryBar.insertSubview(categoryLine, belowSubview: categoryScrollView)
-
-        // 選択中の帯。ボタン群の左端から、項目の幅 (90px) × 順番だけずらす。
         categoryHighlight.backgroundColor = AppPalette.accent
         categoryHighlight.translatesAutoresizingMaskIntoConstraints = false
+        categoryHighlight.isHidden = true
         categoryContentView.addSubview(categoryHighlight)
         highlightLeadingConstraint = categoryHighlight.leadingAnchor.constraint(
             equalTo: categoryStack.leadingAnchor, constant: 0)
@@ -717,13 +735,18 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    /// 選択中の帯を選ばれている項目の下へ移す。Web 版は 0.3 秒で滑らかに動く。
+    /// 選ばれている項目に、セグメントのつまみの地と太字寄りの文字を
+    /// 付ける (下線と帯は使わない)。animated は呼び出し側の都合で
+    /// 受け取るだけで、見た目の切り替えはその場で行う。
     private func updateCategoryHighlight(animated: Bool) {
-        highlightLeadingConstraint?.constant = CGFloat(selectedGroupIndex) * 90
-        categoryHighlight.isHidden = groups.isEmpty
-        guard animated else { return }
-        UIView.animate(withDuration: 0.3) {
-            self.categoryBar.layoutIfNeeded()
+        categoryHighlight.isHidden = true
+        categoryTrackView.isHidden = groups.isEmpty
+        for (index, button) in categoryButtons.enumerated() {
+            let isSelected = index == selectedGroupIndex
+            button.backgroundColor = isSelected ? AppPalette.segmentedThumb : .clear
+            button.titleLabel?.font = .scaledSystemFont(
+                ofSize: 14, weight: isSelected ? .semibold : .medium)
+            button.accessibilityTraits = isSelected ? [.button, .selected] : .button
         }
     }
 
@@ -775,18 +798,18 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         }
         categoryButtons.removeAll()
         for (index, group) in groups.enumerated() {
-            // 押したときの波紋も付ける (共通部品の波紋つきボタン)。
-            // 選ばれている印の下線は帯側の別の部品で、ボタンの中の
-            // 波紋とは重ならない。
+            // ボタンは溝の中の分節として置く。選ばれている印は
+            // updateCategoryHighlight 側で地と文字の太さで付ける。
             let button = RippleButton()
             button.tag = index
             button.setTitle(Self.prettyTypeName(group.type), for: .normal)
-            // Web 版のボタンは文字 15px、色は text (選択中でも同じ)。
-            button.titleLabel?.font = .scaledSystemFont(ofSize: 15, weight: .medium)
+            button.titleLabel?.font = .scaledSystemFont(ofSize: 14, weight: .medium)
             button.setTitleColor(AppPalette.text, for: .normal)
+            button.layer.cornerRadius = 8
             button.addTarget(self, action: #selector(categoryButtonTapped(_:)), for: .touchUpInside)
             button.translatesAutoresizingMaskIntoConstraints = false
             button.widthAnchor.constraint(equalToConstant: 90).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 36).isActive = true
             categoryStack.addArrangedSubview(button)
             categoryButtons.append(button)
         }

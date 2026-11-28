@@ -62,11 +62,14 @@ final class MiniPlayerOverlayController: NSObject {
         self.host = host
         wrapperView.isHidden = true
         wrapperView.layer.shadowColor = UIColor.black.cgColor
-        wrapperView.layer.shadowRadius = 12
-        wrapperView.layer.shadowOffset = CGSize(width: 0, height: 4)
+        wrapperView.layer.shadowRadius = 16
+        wrapperView.layer.shadowOffset = CGSize(width: 0, height: 6)
         wrapperView.layer.shadowOpacity = 0
         clipView.clipsToBounds = true
         clipView.backgroundColor = .black
+        // 小さい窓の間だけ、明るい地の上でも輪郭が分かるよう細い
+        // 枠線を出す (濃さは進み具合に合わせて切り替え側で決める)。
+        clipView.layer.borderColor = UIColor.separator.cgColor
         // 枠の大きさはアニメーションで直接動かすため、切り取り役も
         // 自動レイアウトではなくフレームで合わせる (setWrapperFrame)。
         wrapperView.addSubview(clipView)
@@ -87,10 +90,17 @@ final class MiniPlayerOverlayController: NSObject {
     private func setUpMiniChrome() {
         for button in [miniPlayPauseButton, miniCloseButton] {
             button.tintColor = .white
-            button.backgroundColor = UIColor.black.withAlphaComponent(0.45)
-            button.layer.cornerRadius = 16
             button.alpha = 0
             button.isEnabled = false
+            // 当たり判定は指で押しやすい 44pt 四方に広げ、見た目の
+            // 円盤はその中央の 32pt に収める (置き場所は
+            // setWrapperFrame で決める)。
+            let disc = UIView()
+            disc.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+            disc.layer.cornerRadius = 16
+            disc.frame = CGRect(x: 6, y: 6, width: 32, height: 32)
+            disc.isUserInteractionEnabled = false
+            button.addSubview(disc)
             clipView.addSubview(button)
         }
         miniCloseButton.setImage(
@@ -109,8 +119,14 @@ final class MiniPlayerOverlayController: NSObject {
     private func setWrapperFrame(_ frame: CGRect) {
         wrapperView.frame = frame
         clipView.frame = CGRect(origin: .zero, size: frame.size)
-        miniCloseButton.frame = CGRect(x: frame.width - 38, y: 6, width: 32, height: 32)
-        miniPlayPauseButton.frame = CGRect(x: 6, y: frame.height - 38, width: 32, height: 32)
+        miniCloseButton.frame = CGRect(x: frame.width - 48, y: 4, width: 44, height: 44)
+        miniPlayPauseButton.frame = CGRect(x: 4, y: frame.height - 48, width: 44, height: 44)
+        // 絵は円盤より前面に残す (円盤はボタンの子として足したため)。
+        for button in [miniPlayPauseButton, miniCloseButton] {
+            if let imageView = button.imageView {
+                button.bringSubviewToFront(imageView)
+            }
+        }
     }
 
     /// 入れ物を最前面へ持ってくる (持ち主のレイアウトのたびに呼ばれる。
@@ -195,6 +211,7 @@ final class MiniPlayerOverlayController: NSObject {
     private func removeSession() {
         guard let navigation = navigationController else { return }
         currentPlayer?.miniPlayerPlayStateDidChange = nil
+        currentPlayer?.miniPlayerSetMiniAppearance(false)
         currentPlayer = nil
         navigationController = nil
         navigation.willMove(toParent: nil)
@@ -215,6 +232,14 @@ final class MiniPlayerOverlayController: NSObject {
     /// 広げた状態から小さい窓へ収める。
     func minimize() {
         guard isActive, !isMini else { return }
+        // 切り取りの基準は、開いた直後ではなく、いまの落ち着いた
+        // 配置で測り直してから使う (開いた直後の測り値は、画面の
+        // 組み立てが落ち着く前の値になり、そのずれが小さい窓での
+        // 映像の見切れに直結したため)。
+        if !isTransitioning {
+            layoutExpanded()
+            measureVideoRect()
+        }
         isMini = true
         host?.setPlayerOverlayExpanded(false)
         animateProgress(to: 1)
@@ -258,6 +283,7 @@ final class MiniPlayerOverlayController: NSObject {
         let value = values(forProgress: progress)
         setWrapperFrame(value.frame)
         clipView.layer.cornerRadius = 12 * progress
+        clipView.layer.borderWidth = 0.5 * progress
         wrapperView.layer.shadowOpacity = Float(0.35 * progress)
         navigation.view.transform = CGAffineTransform(scaleX: value.scale, y: value.scale)
         navigation.view.center = value.center
@@ -286,6 +312,7 @@ final class MiniPlayerOverlayController: NSObject {
         ) {
             self.setWrapperFrame(value.frame)
             self.clipView.layer.cornerRadius = 12 * target
+            self.clipView.layer.borderWidth = 0.5 * target
             self.wrapperView.layer.shadowOpacity = Float(0.35 * target)
             navigation.view.transform = CGAffineTransform(scaleX: value.scale, y: value.scale)
             navigation.view.center = value.center
@@ -296,6 +323,9 @@ final class MiniPlayerOverlayController: NSObject {
             if finished {
                 self.miniPlayPauseButton.isEnabled = buttonsEnabled
                 self.miniCloseButton.isEnabled = buttonsEnabled
+                // 収まった先に合わせて、再生画面側の一時的な重ね物
+                // (知らせなど) の出し分けを切り替える。
+                self.currentPlayer?.miniPlayerSetMiniAppearance(target == 1)
                 if target == 0 {
                     navigation.view.isUserInteractionEnabled = true
                 }
@@ -314,18 +344,25 @@ final class MiniPlayerOverlayController: NSObject {
         host?.view.bounds ?? .zero
     }
 
-    /// 小さい窓の枠。右下に置き、下部バー (中身 56 + 機器の下端分) の
-    /// 上に少し間を空ける。幅は画面の 45% を上限に 184pt。
+    /// 小さい窓の枠。右下に置くが、画面の端には張り付けず、右に
+    /// 16pt、下は下部バー (中身 56 + 機器の下端分) の上に 12pt の
+    /// 間を空ける。幅は画面の 55% を目安にする。
+    /// 高さは 16:9 決め打ちにせず、測った映像の枠の縦横比に合わせる。
+    /// 枠と中身の縦横比が食い違うと、その分だけ映像が上下に見切れる
+    /// ため (実機で確認済みの不具合)。
     private var miniFrame: CGRect {
         guard let host else { return .zero }
         let bounds = host.view.bounds
-        let width = min(184, bounds.width * 0.45)
-        let height = width * 9 / 16
+        let width = min(bounds.width * 0.55, 360)
+        let aspect: CGFloat = videoRectInNavView.width > 1
+            ? videoRectInNavView.height / videoRectInNavView.width
+            : 9.0 / 16.0
+        let height = width * aspect
         let windowBottom = host.view.window?.safeAreaInsets.bottom ?? 0
         let barHeight = UIScale.value(56) + windowBottom
         return CGRect(
-            x: bounds.width - width - 12,
-            y: bounds.height - barHeight - height - 8,
+            x: bounds.width - width - 16,
+            y: bounds.height - barHeight - height - 12,
             width: width, height: height)
     }
 
@@ -344,6 +381,7 @@ final class MiniPlayerOverlayController: NSObject {
         let bounds = host.view.bounds
         setWrapperFrame(bounds)
         clipView.layer.cornerRadius = 0
+        clipView.layer.borderWidth = 0
         wrapperView.layer.shadowOpacity = 0
         navigation.view.transform = .identity
         navigation.view.bounds = CGRect(origin: .zero, size: bounds.size)
@@ -376,10 +414,17 @@ final class MiniPlayerOverlayController: NSObject {
     /// 前面の再生画面への知らせ先を付け替える。
     private func bindPlayer(_ player: PlayerViewController?) {
         currentPlayer?.miniPlayerPlayStateDidChange = nil
+        if let old = currentPlayer, old !== player {
+            // 前面でなくなった再生画面は、広げた状態の出し分けへ
+            // 戻しておく (前面へ戻ってきたときに付け直す)。
+            old.miniPlayerSetMiniAppearance(false)
+        }
         currentPlayer = player
         player?.miniPlayerPlayStateDidChange = { [weak self] in
             self?.refreshMiniPlayPauseIcon()
         }
+        // 前面の再生画面が替わったら、小さい窓かどうかも引き継ぐ。
+        player?.miniPlayerSetMiniAppearance(isMini)
         refreshMiniPlayPauseIcon()
     }
 
@@ -424,6 +469,13 @@ final class MiniPlayerOverlayController: NSObject {
                 (expandedWidth - presentationWidth) / max(expandedWidth - miniWidth, 1), 0), 1)
             if dragStartProgress > 0 {
                 navigationController?.view.isUserInteractionEnabled = false
+            }
+            if dragStartProgress <= 0.001 {
+                // 広げた状態で落ち着いているところからの引っ張り
+                // 始め。minimize と同じく、切り取りの基準をいまの
+                // 配置で測り直す。
+                layoutExpanded()
+                measureVideoRect()
             }
             dragBarStateApplied = false
             applyProgress(dragStartProgress)

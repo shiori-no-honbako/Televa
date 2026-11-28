@@ -146,11 +146,10 @@ final class MyPageViewController: UIViewController {
     // MARK: - 並び
 
     private func buildLayout() {
-        // 見出し (24px、上に 8px の余白)。Web 版は h1 で太さの指定は無いが、
-        // ブラウザの見出し既定に近い semibold で近似する (設定画面の見出し帯と同じ)。
+        // 見出しは iOS 標準の大きい見出し (34px・太字) に寄せる。
         let heading = UILabel()
         heading.text = "マイページ"
-        heading.font = .scaledSystemFont(ofSize: 24, weight: .semibold)
+        heading.font = .scaledSystemFont(ofSize: 34, weight: .bold)
         heading.textColor = AppPalette.text
 
         let settingsButton = makeEntryButton(
@@ -255,12 +254,11 @@ final class MyPageViewController: UIViewController {
     /// アカウント表示のカード (地は background-lighten-1、角丸 6px)。
     /// 押すとアカウントの設定画面 (AccountSettingsViewController) へ進む。
     private func makeAccountCard() -> UIView {
-        // 押したときの反応として、共通部品の波紋を出す (行き先の処理は
-        // 付けられたタップのしぐさ側で行う)。
-        let card = RippleSurfaceView()
+        // 押したときの反応は付けない (波紋のような Web 寄りの反応は
+        // 使わない。行き先の処理は付けられたタップのしぐさ側で行う)。
+        let card = UIView()
         card.backgroundColor = AppPalette.panel
-        card.layer.cornerRadius = 6
-        card.rippleCornerRadius = 6
+        card.layer.cornerRadius = 10
 
         // アイコン (丸、70px)。読み込まれるまでの地は Web 版では
         // グラデーションだが、ここでは background-lighten-2 のベタで近似する。
@@ -604,13 +602,11 @@ final class MyPageViewController: UIViewController {
     }
 }
 
-/// マイページの入口ボタン (Web 版の .settings-navigation__button の写し)。
-/// アイコン 26px と文字 16px を左寄せで並べ、押している間だけ
-/// 地を background-lighten-2 にする。
+/// マイページの入口ボタン。アイコン 26px と文字 16px を左寄せで
+/// 並べた、グループリストの行に寄せた形 (角丸 10px)。
+/// 押している間だけ地を pressed にする (波紋は使わない)。
 final class EntryButtonView: UIControl {
     private let backgroundView = UIView()
-    /// 押したときの波紋 (共通部品の RippleSurface)。地の上に重ねて描く。
-    private let ripple = RippleSurface()
     /// 行の文字。サーバーの版のように、後から差し替える行があるため保持する。
     private let titleLabel = UILabel()
     /// 行の右側に出す明細 (オフライン動画の件数と合計容量など)。
@@ -622,13 +618,10 @@ final class EntryButtonView: UIControl {
     init(icon: UIImage?, title: String) {
         super.init(frame: .zero)
         backgroundView.backgroundColor = AppPalette.panel
-        backgroundView.layer.cornerRadius = 6
+        backgroundView.layer.cornerRadius = 10
         backgroundView.isUserInteractionEnabled = false
         backgroundView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(backgroundView)
-        ripple.container.frame = bounds
-        ripple.container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(ripple.container)
 
         let iconView = UIImageView(image: icon)
         iconView.tintColor = AppPalette.text
@@ -685,29 +678,6 @@ final class EntryButtonView: UIControl {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        ripple.update(bounds: bounds, cornerRadius: 6)
-    }
-
-    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        let tracking = super.beginTracking(touch, with: event)
-        if tracking, isEnabled {
-            ripple.startRipple(at: touch.location(in: self))
-        }
-        return tracking
-    }
-
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-        super.endTracking(touch, with: event)
-        ripple.endRipple()
-    }
-
-    override func cancelTracking(with event: UIEvent?) {
-        super.cancelTracking(with: event)
-        ripple.cancelRipple()
-    }
 
     override var isHighlighted: Bool {
         didSet {
