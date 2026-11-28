@@ -83,6 +83,14 @@ final class MiniPlayerOverlayController: NSObject {
     private let panGesture = UIPanGestureRecognizer()
     private let tapGesture = UITapGestureRecognizer()
 
+    /// 引っ張りで端から端まで動かす距離の目安 (pt)。
+    private let dragDistance: CGFloat = 280
+    /// 引っ張り距離のうち、縮小の形がほぼ決まる前半の割合。
+    /// ここを過ぎた分の距離は、小さい窓が指に付いて動く時間に
+    /// 充てる (YouTube の引き下げの手触り: 早い段階で「小さい
+    /// 窓だけ」の姿になり、あとは指について移動する)。
+    private let shrinkPortion: CGFloat = 0.45
+
     // MARK: - 組み立て
 
     /// 持ち主の画面へ入れ物を組み込む。最初は隠しておく。
@@ -300,17 +308,30 @@ final class MiniPlayerOverlayController: NSObject {
         animateProgress(to: 0)
     }
 
+    /// 進み具合 (0 = 広げた、1 = 小さい窓) から、縮小の形の
+    /// 進み具合へ換算する。引っ張り距離の前半 (shrinkPortion)
+    /// で形をほぼ決め、残りの距離は形を変えず、小さい窓が
+    /// 指に付いて動く時間に充てる。形の進みは緩やかに
+    /// 収まる曲線にする。
+    private func shrinkAmount(forProgress progress: CGFloat) -> CGFloat {
+        let t = min(max(progress / shrinkPortion, 0), 1)
+        return 1 - (1 - t) * (1 - t)
+    }
+
     /// 進み具合 (0 = 広げた、1 = 小さい窓) に合わせて、枠と中身の
-    /// 大きさ・位置を決める値を計算する。
+    /// 大きさ・位置を決める値を計算する。枠の大きさと中身の
+    /// 縮み具合は、進み具合そのものではなく、換算した
+    /// 「縮小の形の進み具合」(shrinkAmount) で決める。
     private func values(forProgress progress: CGFloat)
         -> (frame: CGRect, scale: CGFloat, center: CGPoint, chromeAlpha: CGFloat) {
         let expanded = expandedFrame
         let mini = miniFrame
+        let shrink = shrinkAmount(forProgress: progress)
         let frame = CGRect(
-            x: lerp(expanded.minX, mini.minX, progress),
-            y: lerp(expanded.minY, mini.minY, progress),
-            width: lerp(expanded.width, mini.width, progress),
-            height: lerp(expanded.height, mini.height, progress))
+            x: lerp(expanded.minX, mini.minX, shrink),
+            y: lerp(expanded.minY, mini.minY, shrink),
+            width: lerp(expanded.width, mini.width, shrink),
+            height: lerp(expanded.height, mini.height, shrink))
         // 映像の幅が枠の幅に合うよう、中身全体を縮める。
         let videoWidth = max(videoRectInNavView.width, 1)
         let scale = frame.width / videoWidth
@@ -319,8 +340,8 @@ final class MiniPlayerOverlayController: NSObject {
         let center = CGPoint(
             x: scale * (navBounds.width / 2 - videoRectInNavView.minX),
             y: scale * (navBounds.height / 2 - videoRectInNavView.minY))
-        // 小さい窓の操作は、縮み終わる間際にだけ出す。
-        let chromeAlpha = min(max((progress - 0.55) / 0.45, 0), 1)
+        // 小さい窓の操作は、形がほぼ決まってから出す。
+        let chromeAlpha = min(max((shrink - 0.55) / 0.45, 0), 1)
         return (frame, scale, center, chromeAlpha)
     }
 
@@ -589,12 +610,17 @@ final class MiniPlayerOverlayController: NSObject {
             let presentationWidth = wrapperView.layer.presentation()?.frame.width ?? wrapperView.frame.width
             let expandedWidth = max(expandedFrame.width, 1)
             let miniWidth = max(miniFrame.width, 1)
-            dragStartProgress = min(max(
+            // 幅の割合は「縮小の形の進み具合」そのもの。引っ張りの
+            // 進み具合へは、shrinkAmount の逆向きに換算し直す
+            // (形は引っ張り距離の前半で決まるため、幅から素直に
+            // 戻すと進み具合を取り違える)。
+            let shrinkFraction = min(max(
                 (expandedWidth - presentationWidth) / max(expandedWidth - miniWidth, 1), 0), 1)
-            if dragStartProgress > 0 {
+            dragStartProgress = shrinkPortion * (1 - sqrt(1 - shrinkFraction))
+            if shrinkFraction > 0 {
                 navigationController?.view.isUserInteractionEnabled = false
             }
-            if dragStartProgress <= 0.001 {
+            if shrinkFraction <= 0.001 {
                 // 広げた状態で落ち着いているところからの引っ張り
                 // 始め。minimize と同じく、切り取りの基準をいまの
                 // 配置で測り直す。
@@ -609,9 +635,10 @@ final class MiniPlayerOverlayController: NSObject {
             // 指に付ける。進み具合で引き継ぐと、上へ引っ張った
             // ときに窓の中で映像だけが滑って動き、離すと
             // 広がってしまった (実機 0.9 で確認)。
-            // まだ広げた姿に近い途中 (半分未満) は、従来どおり
-            // 進み具合で引き継ぐ (縮める操作の続きとして扱う)。
-            miniMoveDrag = isMini && dragStartProgress >= 0.5
+            // まだ広げた姿に近い途中 (形の半分未満) は、従来
+            // どおり進み具合で引き継ぐ (縮める操作の続きとして
+            // 扱う)。
+            miniMoveDrag = isMini && shrinkFraction >= 0.5
             if miniMoveDrag {
                 applyProgress(1)
                 // 縮小の途中で掴んだ場合に備え、収まったときの
@@ -630,9 +657,20 @@ final class MiniPlayerOverlayController: NSObject {
             }
             let translation = gesture.translation(in: host.view)
             // 引っ張る距離の目安は、広げる方向も縮める方向も同じ
-            // くらいにする (280pt で端から端まで)。
-            let progress = min(max(dragStartProgress + translation.y / 280, 0), 1)
+            // くらいにする (dragDistance で端から端まで)。
+            let progress = min(max(dragStartProgress + translation.y / dragDistance, 0), 1)
             applyProgress(progress)
+            // 縮小の形が決まった後 (進み具合が shrinkPortion を
+            // 過ぎた分) の距離は、小さい窓が指に付いて動く時間に
+            // する。縦は過ぎた距離そのまま、横は過ぎた割合に
+            // 応じて指の横移動へ付いてくる (YouTube の引き下げ
+            // では、形が決まった後の窓は指の動きに付いてくる)。
+            if progress > shrinkPortion {
+                let followY = (progress - shrinkPortion) * dragDistance
+                let followRatio = (progress - shrinkPortion) / (1 - shrinkPortion)
+                setWrapperFrame(wrapperView.frame.offsetBy(
+                    dx: translation.x * followRatio, dy: followY))
+            }
             // 半分を過ぎたら下部バーの出し分けも先に切り替える
             // (収まり先に合わせておくと、指を離したときの段差が減る)。
             if progress >= 0.5, !dragBarStateApplied {
@@ -649,7 +687,7 @@ final class MiniPlayerOverlayController: NSObject {
                 return
             }
             let translation = gesture.translation(in: host.view)
-            let progress = min(max(dragStartProgress + translation.y / 280, 0), 1)
+            let progress = min(max(dragStartProgress + translation.y / dragDistance, 0), 1)
             let velocity = gesture.velocity(in: host.view)
             // 収まり先: 進み具合が半分を過ぎたか、下向きの勢いが
             // 強ければ小さい窓、逆なら広げた状態。
