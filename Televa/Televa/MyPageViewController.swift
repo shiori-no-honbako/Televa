@@ -1,26 +1,20 @@
 import UIKit
 
-/// マイページ化の第1回で作る、3つ目のタブの先頭画面。
-/// Web 版のマイページ (client/src/views/MyPage.vue) のスマホ縦表示を写した
-/// 「入口一覧」画面: アカウント表示のカード、その下に設定・マイリスト・
-/// 視聴履歴の入口ボタン、一番下にバージョン表示 (アプリの版とサーバーの版)。
+/// マイページのタブの先頭画面。YouTube の「マイページ」の形に
+/// 寄せた構成:
+/// - 最上段の右に歯車 (設定) ボタン。設定はここから開く。
+/// - アカウント部: 丸いアバター + 名前 + 補足の1行 (地のカードは
+///   置かない)。未ログインのときは、その状態の表示とログイン
+///   ボタンを出す。全体のタップでアカウント画面へ進む。
+/// - 「履歴」の節: 見出し + 横スクロールのサムネイルカード。
+///   見出しのタップで視聴履歴の全画面へ進む。カードのタップで
+///   そのまま再生する。
+/// - 「ライブラリ」の節: マイリストとオフライン動画の入口の行。
 ///
-/// 実測値 (MyPage.vue、スマホ縦):
-/// - 画面の余白は 16px、見出し「マイページ」は 24px (上に 8px の余白)
-/// - アカウント表示: 地は background-lighten-1、角丸 6px、中の余白は
-///   縦 16px・横 12px、アイコンは丸く 70px、名前は太字 20px、
-///   管理者バッジは 45x24px・角丸 4px・地は secondary、
-///   「User ID: 番号」は 14.5px・text-darken-1
-/// - 入口ボタン: 高さ 54px、角丸 6px、地は background-lighten-1、
-///   アイコン 26px + 16px 空けて文字 16px、ボタンの間隔は 6px
-///   (マイリストとバージョンの前だけ 12px 多い)
-/// - Web 版のスマホ縦では上部のロゴ帯 (SPHeaderBar) は出ないため、
-///   この画面にも帯は置かず、見出しは中身の先頭に置く
-///
-/// 行き先: 「設定」は今の設定画面 (SettingsViewController) をそのまま押し込む。
-/// 視聴履歴は専用画面 (WatchedHistoryViewController)、マイリストは専用画面
-/// (MylistViewController) に繋ぐ。アカウント表示の
-/// カードはアカウントの設定画面へ繋いである。
+/// 以前ここにあった App version / Server version / ライセンスの
+/// 行は、設定の分類一覧の下の「アプリに関する情報」の節へ
+/// 移した (App version の7回タップと長押しも、移した先の行で
+/// 従来どおり効く)。
 final class MyPageViewController: UIViewController {
     private let iconPhotoView = UIImageView()
     private let iconGlyphView = UIImageView()
@@ -31,8 +25,17 @@ final class MyPageViewController: UIViewController {
     /// 取得できたアカウント情報。未ログイン・取得前は nil。
     private var currentUser: UserInfo?
 
-    /// サーバーの版の行。開くたびに取り直して文字を差し替えるため保持する。
-    private var serverVersionRow: EntryButtonView?
+    /// 未ログインのときにアカウント部の下に出すログインボタン。
+    private var loginButton: UIButton?
+
+    /// 「履歴」の節全体。履歴が無い・使えないときは節ごと隠す。
+    private var historySection: UIView?
+    /// 履歴カードの横並び (読み直しのたびに作り直す)。
+    private var historyCardsStack: UIStackView?
+    /// 履歴カードに出している番組 (タップで再生するときに使う)。
+    private var historyPrograms: [RecordedProgram] = []
+    /// 履歴の読み直しの世代 (古い取得結果を今の表示へ混ぜない)。
+    private var historyLoadGeneration = 0
 
     /// オフライン動画の行。右側の明細 (件数と合計容量) を
     /// 差し替えるため保持する。
@@ -42,16 +45,6 @@ final class MyPageViewController: UIViewController {
     /// 進行中の変換・ダウンロードが変わったら行の出し分けを
     /// 見直すための観測。
     private var offlineDownloadsObserver: NSObjectProtocol?
-
-    /// App version の行のタップ回数 (拡張オプションの区分の解放用)。
-    /// 解放できたら数え直す。解放の状態そのものは端末ごとに保存される。
-    private var appVersionTapCount = 0
-    /// 最後に App version の行をタップした時刻 (間が空いたら数え直し)。
-    private var appVersionLastTapAt: Date?
-    /// 短い知らせ (解放までの残り回数・解放の完了) を出している間の保持。
-    private var briefNoticeView: UIView?
-    private var briefNoticeLabel: UILabel?
-    private var briefNoticeGeneration = 0
 
     init() {
         super.init(nibName: nil, bundle: nil)
@@ -98,8 +91,8 @@ final class MyPageViewController: UIViewController {
         navigationController?.setNavigationBarHidden(true, animated: animated)
         // ログイン状態が設定画面側で変わっている場合もあるため、開くたびに取り直す。
         refreshAccount()
-        // サーバーの版も、接続先が変わっている場合があるため開くたびに取り直す。
-        refreshServerVersion()
+        // 履歴の節も、再生から戻るたびに並びが変わるため取り直す。
+        loadHistoryStrip()
         // オフライン動画の明細 (件数と合計容量) も開くたびに出し直す。
         // 行の出し分けも、他の画面で受け口の確認が済んでいる場合が
         // あるため、開くたびに見直す。
@@ -146,90 +139,65 @@ final class MyPageViewController: UIViewController {
     // MARK: - 並び
 
     private func buildLayout() {
-        // 見出しは iOS 標準の大きい見出し (34px・太字) に寄せる。
-        let heading = UILabel()
-        heading.text = "マイページ"
-        heading.font = .scaledSystemFont(ofSize: 34, weight: .bold)
-        heading.textColor = AppPalette.text
+        // 最上段: 右端に歯車 (設定) ボタンだけを置く。設定は
+        // ここから開く (以前あった「設定」の行は置かない)。
+        let gearButton = UIButton(type: .system)
+        gearButton.setImage(
+            UIImage(systemName: "gearshape",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .regular)),
+            for: .normal)
+        gearButton.tintColor = AppPalette.text
+        gearButton.accessibilityLabel = "設定"
+        gearButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
+        gearButton.translatesAutoresizingMaskIntoConstraints = false
+        let topRow = UIView()
+        topRow.addSubview(gearButton)
+        NSLayoutConstraint.activate([
+            gearButton.topAnchor.constraint(equalTo: topRow.topAnchor),
+            gearButton.bottomAnchor.constraint(equalTo: topRow.bottomAnchor),
+            gearButton.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+            gearButton.widthAnchor.constraint(equalToConstant: 44),
+            gearButton.heightAnchor.constraint(equalToConstant: 44),
+        ])
 
-        let settingsButton = makeEntryButton(
-            iconName: "ic_fluent_settings_20_regular", fallbackSystemName: "gearshape",
-            title: "設定")
-        settingsButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
+        let accountSection = makeAccountSection()
+
+        // 「履歴」の節。履歴は読み終わるまで節ごと隠しておく
+        // (空の節を一瞬見せない)。出し分けは loadHistoryStrip。
+        let historySection = makeHistorySection()
+        historySection.isHidden = true
+        self.historySection = historySection
+
+        // 「ライブラリ」の節の入口の行。
+        let libraryHeading = makeSectionHeading("ライブラリ")
         let mylistButton = makeEntryButton(
             iconName: "ic_round_playlist_play", fallbackSystemName: "list.bullet",
             title: "マイリスト")
         mylistButton.addTarget(self, action: #selector(openMyList), for: .touchUpInside)
-        let historyButton = makeEntryButton(
-            iconName: "ic_fluent_history_20_regular", fallbackSystemName: "clock.arrow.circlepath",
-            title: "視聴履歴")
-        historyButton.addTarget(self, action: #selector(openWatchedHistory), for: .touchUpInside)
-        // キャプチャの入口は下のタブ (独立したタブ) へ移したため、
-        // ここには置かない (版0.94)。
-        // オフライン動画の入口は、視聴履歴のすぐ下に置く (他の場所には
+        // オフライン動画の入口は、マイリストのすぐ下に置く (他の場所には
         // 置かない)。右側にはダウンロード済みの件数と合計容量を出す。
-        // 出し分けはカードのメニューの「ダウンロード」と同じ条件
-        // (拡張オプションの「オフライン再生」が入っていて、サーバーに
-        // 変換の受け口があること) に合わせる。ただし、端末内に
-        // ダウンロード済みの動画や進行中の物が既にある場合は、
-        // 条件が揃っていなくても行を出す (既に持っている物へ
-        // 届かなくなるのを避けるため)。実際の出し分けは
-        // updateOfflineRowVisibility で行う。
+        // 出し分けは updateOfflineRowVisibility で行う。
         let offlineButton = makeEntryButton(
             iconName: "ic_fluent_arrow_download_24_regular", fallbackSystemName: "arrow.down.circle",
             title: "オフライン動画")
         offlineButton.addTarget(self, action: #selector(openOfflineVideos), for: .touchUpInside)
         self.offlineButton = offlineButton
 
-        // バージョン表示。Web 版のこの行は、サーバーと一体で配られる
-        // クライアント自身の版を出す (言い回しは "version 番号")。
-        // アプリでは、アプリ自身の版と接続中のサーバーの版は別物なので、
-        // 2行に分けて出す。サーバーの版の行は押せない表示として置く。
-        // アプリの版の行は行き先は無いが、「拡張オプション」の
-        // 区分の解放用にタップを受け付ける (7回タップで解放。Android の
-        // 開発者向けオプションと同じ出し方)。
-        // アプリの版は、ビルド時にアプリへ入った値 (Info.plist の版) から取る。
-        let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
-        let appVersionRow = makeEntryButton(
-            iconName: "ic_fluent_info_20_regular", fallbackSystemName: "info.circle",
-            title: "App version \(appVersion)")
-        appVersionRow.addTarget(self, action: #selector(appVersionRowTapped), for: .touchUpInside)
-        // 長押しで、追加タブの段階的な公開の解放の入力欄を出す。
-        // 画面のどこにも、それ以外の手がかりは出さない。
-        let appVersionLongPress = UILongPressGestureRecognizer(
-            target: self, action: #selector(appVersionRowLongPressed))
-        appVersionRow.addGestureRecognizer(appVersionLongPress)
-        // サーバーの版は開くたびに取り直して差し替える (refreshServerVersion)。
-        let serverVersionRow = makeEntryButton(
-            iconName: "ic_fluent_info_20_regular", fallbackSystemName: "info.circle",
-            title: "Server version 取得中…")
-        serverVersionRow.isEnabled = false
-        self.serverVersionRow = serverVersionRow
-
-        // 版表示の真下に、使っている部品のライセンスへの入口を置く。
-        let licenseButton = makeEntryButton(
-            iconName: "ic_fluent_document_20_regular", fallbackSystemName: "doc.text",
-            title: "ライセンス")
-        licenseButton.addTarget(self, action: #selector(openLicenses), for: .touchUpInside)
-
-        // 並びと間隔: 見出し → 24px 空けてアカウント表示 → 6px ごとに
-        // 入口ボタン (マイリストとバージョンの前だけ 12px 多い)。
+        // 並び: 歯車の行 → アカウント部 → 履歴の節 → ライブラリの節。
         let stack = UIStackView(arrangedSubviews: [
-            heading,
-            makeAccountCard(),
-            settingsButton,
+            topRow,
+            accountSection,
+            historySection,
+            libraryHeading,
             mylistButton,
-            historyButton,
             offlineButton,
-            appVersionRow,
-            serverVersionRow,
-            licenseButton,
         ])
         stack.axis = .vertical
         stack.spacing = 6
-        stack.setCustomSpacing(24, after: heading)
-        stack.setCustomSpacing(18, after: settingsButton)
-        stack.setCustomSpacing(18, after: offlineButton)
+        stack.setCustomSpacing(16, after: topRow)
+        stack.setCustomSpacing(30, after: accountSection)
+        stack.setCustomSpacing(30, after: historySection)
+        stack.setCustomSpacing(10, after: libraryHeading)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = UIScrollView()
@@ -241,9 +209,8 @@ final class MyPageViewController: UIViewController {
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            // 中身の余白は Web 版のスマホ縦と同じ左右 16px。
-            // 上は見出しの上の余白 8px ぶんを見て 16 + 8 とする。
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 24),
+            // 中身の余白は左右 16px。
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 8),
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -16),
@@ -251,21 +218,27 @@ final class MyPageViewController: UIViewController {
         ])
     }
 
-    /// アカウント表示のカード (地は background-lighten-1、角丸 6px)。
-    /// 押すとアカウントの設定画面 (AccountSettingsViewController) へ進む。
-    private func makeAccountCard() -> UIView {
-        // 押したときの反応は付けない (波紋のような Web 寄りの反応は
-        // 使わない。行き先の処理は付けられたタップのしぐさ側で行う)。
-        let card = UIView()
-        card.backgroundColor = AppPalette.panel
-        card.layer.cornerRadius = 10
+    /// 節の見出し (YouTube の「履歴」「ライブラリ」と同じ、
+    /// 太字の中くらいの文字)。
+    private func makeSectionHeading(_ title: String) -> UILabel {
+        let label = UILabel()
+        label.text = title
+        label.font = .scaledSystemFont(ofSize: 17, weight: .bold)
+        label.textColor = AppPalette.text
+        return label
+    }
 
-        // アイコン (丸、70px)。読み込まれるまでの地は Web 版では
-        // グラデーションだが、ここでは background-lighten-2 のベタで近似する。
-        // 写真が無い間は人の形の標準アイコンを薄く出す。
+    /// アカウント部。地のカードは置かず、丸いアバター (64px) と
+    /// 名前・補足の1行を横に並べる (YouTube のマイページと同じ
+    /// 並び)。上段全体を押すとアカウントの設定画面へ進む。
+    /// 未ログインのときは、下にログインボタンを出す (出し分けは
+    /// refreshAccount / showLoggedOut)。
+    private func makeAccountSection() -> UIView {
+        // アイコン (丸、64px)。写真が無い間は人の形の標準アイコンを
+        // 薄く出す。
         let iconContainer = UIView()
         iconContainer.backgroundColor = AppPalette.pressed
-        iconContainer.layer.cornerRadius = 35
+        iconContainer.layer.cornerRadius = 32
         iconContainer.clipsToBounds = true
         iconContainer.translatesAutoresizingMaskIntoConstraints = false
         iconGlyphView.image = UIImage(systemName: "person.fill")?
@@ -279,8 +252,7 @@ final class MyPageViewController: UIViewController {
         iconContainer.addSubview(iconGlyphView)
         iconContainer.addSubview(iconPhotoView)
 
-        // 名前 (太字 20px、1行、はみ出たら省略) と管理者バッジ (45x24px、
-        // 角丸 4px、地は secondary、文字 11.5px)。
+        // 名前 (太字 20px、1行、はみ出たら省略) と管理者バッジ。
         nameLabel.font = .scaledSystemFont(ofSize: 20, weight: .bold)
         nameLabel.textColor = AppPalette.text
         nameLabel.numberOfLines = 1
@@ -299,8 +271,8 @@ final class MyPageViewController: UIViewController {
         nameRow.alignment = .center
         nameRow.spacing = 10
 
-        // 「User ID: 番号」(14.5px、text-darken-1、名前の 2px 下)。
-        idLabel.font = .scaledSystemFont(ofSize: 14.5)
+        // 補足の1行 (ログイン中は「User ID: 番号」、14px)。
+        idLabel.font = .scaledSystemFont(ofSize: 14)
         idLabel.textColor = AppPalette.metaText
 
         let infoStack = UIStackView(arrangedSubviews: [nameRow, idLabel])
@@ -308,33 +280,223 @@ final class MyPageViewController: UIViewController {
         infoStack.spacing = 2
         infoStack.translatesAutoresizingMaskIntoConstraints = false
 
-        card.addSubview(iconContainer)
-        card.addSubview(infoStack)
+        let topRow = UIView()
+        topRow.addSubview(iconContainer)
+        topRow.addSubview(infoStack)
         NSLayoutConstraint.activate([
-            iconContainer.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            iconContainer.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
-            iconContainer.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
-            iconContainer.widthAnchor.constraint(equalToConstant: 70),
-            iconContainer.heightAnchor.constraint(equalToConstant: 70),
+            iconContainer.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
+            iconContainer.topAnchor.constraint(equalTo: topRow.topAnchor),
+            iconContainer.bottomAnchor.constraint(equalTo: topRow.bottomAnchor),
+            iconContainer.widthAnchor.constraint(equalToConstant: 64),
+            iconContainer.heightAnchor.constraint(equalToConstant: 64),
             iconGlyphView.centerXAnchor.constraint(equalTo: iconContainer.centerXAnchor),
             iconGlyphView.centerYAnchor.constraint(equalTo: iconContainer.centerYAnchor),
-            iconGlyphView.widthAnchor.constraint(equalToConstant: 34),
-            iconGlyphView.heightAnchor.constraint(equalToConstant: 34),
+            iconGlyphView.widthAnchor.constraint(equalToConstant: 30),
+            iconGlyphView.heightAnchor.constraint(equalToConstant: 30),
             iconPhotoView.topAnchor.constraint(equalTo: iconContainer.topAnchor),
             iconPhotoView.leadingAnchor.constraint(equalTo: iconContainer.leadingAnchor),
             iconPhotoView.trailingAnchor.constraint(equalTo: iconContainer.trailingAnchor),
             iconPhotoView.bottomAnchor.constraint(equalTo: iconContainer.bottomAnchor),
             infoStack.leadingAnchor.constraint(equalTo: iconContainer.trailingAnchor, constant: 12),
-            infoStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            infoStack.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
             infoStack.centerYAnchor.constraint(equalTo: iconContainer.centerYAnchor),
             adminBadge.widthAnchor.constraint(equalToConstant: 45),
             adminBadge.heightAnchor.constraint(equalToConstant: 24),
         ])
-
-        // カード全体が押せる (行き先は今のところ「準備中」画面)。
+        // 上段全体が押せる (行き先はアカウントの設定画面)。
         let tap = UITapGestureRecognizer(target: self, action: #selector(openAccount))
-        card.addGestureRecognizer(tap)
+        topRow.addGestureRecognizer(tap)
+
+        // ログインボタン (未ログインのときだけ出す)。行き先は
+        // 上段と同じアカウント画面 (ログインも同じ画面で扱う)。
+        let loginButton = UIButton(type: .system)
+        loginButton.setTitle("ログイン", for: .normal)
+        loginButton.titleLabel?.font = .scaledSystemFont(ofSize: 14, weight: .semibold)
+        loginButton.setTitleColor(AppPalette.text, for: .normal)
+        loginButton.backgroundColor = AppPalette.secondary
+        loginButton.layer.cornerRadius = 18
+        loginButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 18, bottom: 8, right: 18)
+        loginButton.addTarget(self, action: #selector(openAccount), for: .touchUpInside)
+        self.loginButton = loginButton
+
+        let section = UIStackView(arrangedSubviews: [topRow, loginButton])
+        section.axis = .vertical
+        section.alignment = .leading
+        section.spacing = 12
+        return section
+    }
+
+    // MARK: - 履歴の節
+
+    /// 「履歴」の節。見出し (タップで視聴履歴の全画面へ) と、
+    /// 横スクロールのサムネイルカードの並び。カードの中身は
+    /// loadHistoryStrip が読み終わってから作る。
+    private func makeHistorySection() -> UIView {
+        let heading = makeSectionHeading("履歴")
+        heading.translatesAutoresizingMaskIntoConstraints = false
+        let chevron = UIImageView()
+        chevron.image = UIImage(
+            systemName: "chevron.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))?
+            .withTintColor(AppPalette.metaText, renderingMode: .alwaysOriginal)
+        chevron.contentMode = .center
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        let headingRow = UIView()
+        headingRow.addSubview(heading)
+        headingRow.addSubview(chevron)
+        NSLayoutConstraint.activate([
+            heading.leadingAnchor.constraint(equalTo: headingRow.leadingAnchor),
+            heading.centerYAnchor.constraint(equalTo: headingRow.centerYAnchor),
+            chevron.leadingAnchor.constraint(equalTo: heading.trailingAnchor, constant: 4),
+            chevron.centerYAnchor.constraint(equalTo: headingRow.centerYAnchor),
+            headingRow.heightAnchor.constraint(equalToConstant: 32),
+        ])
+        let tap = UITapGestureRecognizer(target: self, action: #selector(openWatchedHistory))
+        headingRow.addGestureRecognizer(tap)
+
+        let cardsStack = UIStackView()
+        cardsStack.axis = .horizontal
+        cardsStack.alignment = .top
+        cardsStack.spacing = 12
+        cardsStack.translatesAutoresizingMaskIntoConstraints = false
+        self.historyCardsStack = cardsStack
+        let stripScroll = UIScrollView()
+        stripScroll.showsHorizontalScrollIndicator = false
+        stripScroll.translatesAutoresizingMaskIntoConstraints = false
+        stripScroll.addSubview(cardsStack)
+        NSLayoutConstraint.activate([
+            cardsStack.topAnchor.constraint(equalTo: stripScroll.contentLayoutGuide.topAnchor),
+            cardsStack.bottomAnchor.constraint(equalTo: stripScroll.contentLayoutGuide.bottomAnchor),
+            cardsStack.leadingAnchor.constraint(equalTo: stripScroll.contentLayoutGuide.leadingAnchor),
+            cardsStack.trailingAnchor.constraint(equalTo: stripScroll.contentLayoutGuide.trailingAnchor),
+            cardsStack.heightAnchor.constraint(equalTo: stripScroll.frameLayoutGuide.heightAnchor),
+            stripScroll.heightAnchor.constraint(equalToConstant: 146),
+        ])
+
+        let section = UIStackView(arrangedSubviews: [headingRow, stripScroll])
+        section.axis = .vertical
+        section.spacing = 8
+        return section
+    }
+
+    /// 視聴履歴の先頭を取り直して、履歴の節に出す (録画ホームの
+    /// 視聴履歴の区切りと同じ取り方)。履歴が使えない・無いときは
+    /// 節ごと隠す。
+    private func loadHistoryStrip() {
+        historyLoadGeneration += 1
+        let generation = historyLoadGeneration
+        guard WatchedHistorySync.isEnabled else {
+            historyPrograms = []
+            historySection?.isHidden = true
+            return
+        }
+        let authGeneration = SettingsStore.shared.authGeneration
+        let syncGeneration = SettingsStore.shared.syncGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let ids = await WatchedHistorySync.historyVideoIDs()
+            // 取得の間にログインや同期の状態が変わっていたら、
+            // その結果は今の状態のものではないため使わない
+            // (録画ホームと同じ考え方)。
+            guard generation == self.historyLoadGeneration,
+                  SettingsStore.shared.authGeneration == authGeneration,
+                  SettingsStore.shared.syncGeneration == syncGeneration else { return }
+            guard let ids, !ids.isEmpty,
+                  let response = try? await APIClient.shared.fetchVideos(
+                      page: 1, order: "ids", ids: ids)
+            else {
+                self.historyPrograms = []
+                self.historySection?.isHidden = true
+                return
+            }
+            self.historyPrograms = Array(response.recorded_programs.prefix(10))
+            self.rebuildHistoryCards()
+            self.historySection?.isHidden = self.historyPrograms.isEmpty
+        }
+    }
+
+    /// 履歴カードの並びを作り直す。
+    private func rebuildHistoryCards() {
+        guard let cardsStack = historyCardsStack else { return }
+        for subview in cardsStack.arrangedSubviews {
+            cardsStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+        for (index, program) in historyPrograms.enumerated() {
+            cardsStack.addArrangedSubview(makeHistoryCard(program: program, index: index))
+        }
+    }
+
+    /// 履歴カード1枚 (サムネイル 156x88 + 番組名 + 局名)。
+    /// タップでそのまま再生する。
+    private func makeHistoryCard(program: RecordedProgram, index: Int) -> UIView {
+        let card = UIControl()
+        card.tag = index
+        card.addTarget(self, action: #selector(historyCardTapped(_:)), for: .touchUpInside)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        let thumbnail = UIImageView()
+        thumbnail.backgroundColor = AppPalette.panel
+        thumbnail.layer.cornerRadius = 8
+        thumbnail.clipsToBounds = true
+        thumbnail.contentMode = .scaleAspectFill
+        // サムネイルの反映のとき、カードが別の番組に替わって
+        // いないか確かめる印。
+        thumbnail.tag = program.id
+        thumbnail.translatesAutoresizingMaskIntoConstraints = false
+        let titleLabel = UILabel()
+        titleLabel.text = program.title
+        titleLabel.font = .scaledSystemFont(ofSize: 13)
+        titleLabel.textColor = AppPalette.text
+        titleLabel.numberOfLines = 2
+        let channelLabel = UILabel()
+        channelLabel.text = program.channel?.name ?? ""
+        channelLabel.font = .scaledSystemFont(ofSize: 11.5)
+        channelLabel.textColor = AppPalette.metaText
+        channelLabel.numberOfLines = 1
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, channelLabel])
+        textStack.axis = .vertical
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(thumbnail)
+        card.addSubview(textStack)
+        NSLayoutConstraint.activate([
+            card.widthAnchor.constraint(equalToConstant: 156),
+            thumbnail.topAnchor.constraint(equalTo: card.topAnchor),
+            thumbnail.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            thumbnail.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            thumbnail.heightAnchor.constraint(equalToConstant: 88),
+            textStack.topAnchor.constraint(equalTo: thumbnail.bottomAnchor, constant: 6),
+            textStack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            textStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            textStack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+        ])
+        loadHistoryThumbnail(videoID: program.id, into: thumbnail)
         return card
+    }
+
+    /// 履歴カードのサムネイルを取りにいく。
+    private func loadHistoryThumbnail(videoID: Int, into imageView: UIImageView) {
+        Task {
+            guard let data = try? await APIClient.shared.fetchThumbnail(videoID: videoID),
+                  let image = UIImage(data: data) else { return }
+            // カードが作り直されて別の番組になっていたら混ぜない。
+            if imageView.tag == videoID {
+                imageView.image = image
+            }
+        }
+    }
+
+    /// 履歴カードのタップ。ダウンロード済みの録画は端末内の物を
+    /// 再生する (録画ホームの行のタップと同じ)。
+    @objc private func historyCardTapped(_ sender: UIControl) {
+        guard historyPrograms.indices.contains(sender.tag) else { return }
+        let program = historyPrograms[sender.tag]
+        if let record = OfflineVideoLibrary.shared.record(videoID: program.id) {
+            openRecordedPlayer(PlayerViewController(
+                program: record.makeProgram(), offlineRecord: record))
+            return
+        }
+        openRecordedPlayer(PlayerViewController(program: program))
     }
 
     /// 入口ボタン1つ分 (高さ 54px、角丸 6px、地は background-lighten-1、
@@ -355,7 +517,6 @@ final class MyPageViewController: UIViewController {
     /// ログインしていれば GET /api/users/me で取り直して表示する。
     /// 未ログインなら、その旨の表示にする (設定の入口はそのまま使える)。
     private var accountRefreshGeneration = 0
-    private var serverVersionRefreshGeneration = 0
 
     private func refreshAccount() {
         accountRefreshGeneration += 1
@@ -385,6 +546,7 @@ final class MyPageViewController: UIViewController {
                 self.adminBadge.isHidden = !user.is_admin
                 self.idLabel.text = "User ID: \(user.id)"
                 self.idLabel.isHidden = false
+                self.loginButton?.isHidden = true
                 // アイコンは取れたら差し替える。失敗したら placeholder のまま。
                 // 取得の後にも世代を確かめる (アイコンだけ遅れて届いた
                 // 前のアカウントの画像が、新しい表示に混ざらないため)。
@@ -409,25 +571,8 @@ final class MyPageViewController: UIViewController {
                 self.idLabel.isHidden = true
                 self.iconPhotoView.isHidden = true
                 self.iconGlyphView.isHidden = false
-            }
-        }
-    }
-
-    /// 接続中のサーバーの版を取り直して、サーバーの版の行に反映する。
-    /// バージョン情報の取得口はログイン不要なので、未ログインでも取れる。
-    /// 取れなかったとき (接続先未設定・接続失敗など) は、その旨の控えめな
-    /// 表示にする。アプリの版の行はそのまま残る。
-    private func refreshServerVersion() {
-        serverVersionRefreshGeneration += 1
-        let generation = serverVersionRefreshGeneration
-        Task { [weak self] in
-            guard let self else { return }
-            if let version = await APIClient.shared.fetchServerVersion() {
-                guard generation == self.serverVersionRefreshGeneration else { return }
-                self.serverVersionRow?.updateTitle("Server version \(version)")
-            } else {
-                guard generation == self.serverVersionRefreshGeneration else { return }
-                self.serverVersionRow?.updateTitle("Server version 取得できませんでした")
+                // ログイン自体は済んでいるため、ログインボタンは出さない。
+                self.loginButton?.isHidden = true
             }
         }
     }
@@ -441,6 +586,7 @@ final class MyPageViewController: UIViewController {
         iconPhotoView.image = nil
         iconPhotoView.isHidden = true
         iconGlyphView.isHidden = false
+        loginButton?.isHidden = false
     }
 
     // MARK: - 行き先
@@ -448,10 +594,6 @@ final class MyPageViewController: UIViewController {
     @objc private func openSettings() {
         // 設定は階層化したため、まず分類一覧を開く (Web 版と同じ構造)。
         navigationController?.pushViewController(SettingsCategoryViewController(), animated: true)
-    }
-
-    @objc private func openLicenses() {
-        navigationController?.pushViewController(LicenseViewController(), animated: true)
     }
 
     @objc private func openAccount() {
@@ -470,134 +612,6 @@ final class MyPageViewController: UIViewController {
         navigationController?.pushViewController(OfflineVideosViewController(), animated: true)
     }
 
-    // MARK: - 拡張オプションの解放
-
-    /// App version の行のタップ。7回タップで「拡張オプション」の
-    /// 区分 (「このアプリの設定」の中) が解放される。残り3回からは
-    /// 「あと○ステップ」と知らせ、解放できたらその旨を知らせる。
-    /// 知らせの文面は、Android の開発者向けオプションの実物の
-    /// 言い回しに合わせた短い文にしている。解放済みのときに
-    /// タップしたら、すでに有効な旨を知らせる (Android の
-    /// 「開発者向けオプションはすでに有効です」と同じ)。
-    /// 解放の状態は端末ごとに保存される。専用画面の全体トグルを
-    /// オフにすると解放が戻るため、そのときはここから解放を
-    /// やり直す形になる。
-    @objc private func appVersionRowTapped() {
-        if SettingsStore.shared.customizedServerFeaturesUnlocked {
-            showBriefNotice("拡張オプションはすでに有効です")
-            return
-        }
-        // 前のタップから時間が空いていたら、最初から数え直す
-        // (長い期間に分けたタップの合計では解放しない)。
-        if let last = appVersionLastTapAt, Date().timeIntervalSince(last) > 3 {
-            appVersionTapCount = 0
-        }
-        appVersionLastTapAt = Date()
-        appVersionTapCount += 1
-        let remaining = 7 - appVersionTapCount
-        if remaining <= 0 {
-            appVersionTapCount = 0
-            SettingsStore.shared.customizedServerFeaturesUnlocked = true
-            showBriefNotice("拡張オプションが有効になりました")
-        } else if remaining <= 3 {
-            showBriefNotice("あと \(remaining) ステップで拡張オプションが有効になります。")
-        }
-    }
-
-    // MARK: - 追加タブの解放
-
-    /// App version の行の長押し。追加タブ (シリーズ・Twitter) の
-    /// 段階的な公開の解放のため、伏せ字の入力欄を出す。解放済みの
-    /// 端末では何もしない (解放は端末ごとに覚え、一度解放したら
-    /// 戻らない)。入力欄には手がかりになる文面を出さず、合わない
-    /// ときも汎用の文だけを知らせる。
-    @objc private func appVersionRowLongPressed(_ recognizer: UILongPressGestureRecognizer) {
-        guard recognizer.state == .began else { return }
-        guard !SettingsStore.shared.extraPanelTabsUnlocked else { return }
-        // 見た目は標準の UIAlertController のままにする (以前は
-        // 入力欄の地や文字の色をアプリ側で寄せていたが、大きな
-        // カプセル形の入力欄に見えて釣り合いが悪かったため、
-        // 標準の釣り合いへ戻した)。
-        let alert = UIAlertController(title: "合言葉", message: nil, preferredStyle: .alert)
-        alert.addTextField { textField in
-            textField.isSecureTextEntry = true
-            // 合言葉は大文字・小文字・記号まじりなので、先頭の
-            // 大文字化と自動修正を切り、英字キーボードにする。
-            textField.autocapitalizationType = .none
-            textField.autocorrectionType = .no
-            textField.keyboardType = .asciiCapable
-        }
-        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self, weak alert] _ in
-            let input = alert?.textFields?.first?.text ?? ""
-            if SettingsStore.shared.tryUnlockExtraPanelTabs(input) {
-                self?.showBriefNotice("ロックを解除しました")
-            } else {
-                self?.showBriefNotice("入力が正しくありませんでした")
-            }
-        })
-        present(alert, animated: true)
-    }
-
-    /// 画面の下の方 (下段バーの上あたり) に、小さい丸みのある帯の
-    /// 知らせを出し、少し経ったら自動で消す。Android の開発者向け
-    /// オプションの出し方と同じ、下に出る小さい知らせ (トースト) の形。
-    /// 連続タップのときは、出ている知らせの文を差し替えて出し直さない。
-    private func showBriefNotice(_ message: String) {
-        briefNoticeGeneration += 1
-        let generation = briefNoticeGeneration
-        if let toast = briefNoticeView, let label = briefNoticeLabel {
-            label.text = message
-            // 消えかけていたら、見える状態に戻す。
-            toast.layer.removeAllAnimations()
-            toast.alpha = 1
-        } else {
-            let toast = UIView()
-            toast.backgroundColor = AppPalette.pressed
-            toast.layer.cornerRadius = 18
-            toast.layer.shadowColor = UIColor.black.cgColor
-            toast.layer.shadowOpacity = 0.3
-            toast.layer.shadowRadius = 8
-            toast.layer.shadowOffset = CGSize(width: 0, height: 2)
-            toast.isUserInteractionEnabled = false
-            toast.translatesAutoresizingMaskIntoConstraints = false
-            let label = UILabel()
-            label.text = message
-            label.font = .scaledSystemFont(ofSize: 13)
-            label.textColor = AppPalette.text
-            label.textAlignment = .center
-            label.numberOfLines = 0
-            label.translatesAutoresizingMaskIntoConstraints = false
-            toast.addSubview(label)
-            view.addSubview(toast)
-            NSLayoutConstraint.activate([
-                label.topAnchor.constraint(equalTo: toast.topAnchor, constant: 10),
-                label.bottomAnchor.constraint(equalTo: toast.bottomAnchor, constant: -10),
-                label.leadingAnchor.constraint(equalTo: toast.leadingAnchor, constant: 16),
-                label.trailingAnchor.constraint(equalTo: toast.trailingAnchor, constant: -16),
-                toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-                toast.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-                toast.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
-                toast.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
-            ])
-            briefNoticeView = toast
-            briefNoticeLabel = label
-            toast.alpha = 0
-            UIView.animate(withDuration: 0.2) { toast.alpha = 1 }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
-            guard let self, self.briefNoticeGeneration == generation,
-                  let toast = self.briefNoticeView else { return }
-            UIView.animate(withDuration: 0.25, animations: {
-                toast.alpha = 0
-            }) { [weak self] _ in
-                guard let self, self.briefNoticeGeneration == generation else { return }
-                toast.removeFromSuperview()
-                self.briefNoticeView = nil
-                self.briefNoticeLabel = nil
-            }
-        }
-    }
 }
 
 /// マイページの入口ボタン。アイコン 26px と文字 16px を左寄せで

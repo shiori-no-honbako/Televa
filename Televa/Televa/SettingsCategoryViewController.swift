@@ -12,10 +12,30 @@ import UIKit
 /// 見た目は他の設定画面と同じ: 上部に高さ 60px・地が
 /// background-lighten-1 の見出し帯、入口ボタンはマイページと同じ
 /// EntryButtonView (高さ 54px、地は background-lighten-1)。
+/// 一番下には「アプリに関する情報」の節 (App version /
+/// Server version / ライセンス) を置く。以前はマイページに
+/// あった行で、YouTube の設定内の「アプリに関する情報」と
+/// 同じ置き方に移した。App version の行の7回タップ (拡張
+/// オプションの解放) と長押し (追加タブの解放の合言葉) も、
+/// この行で従来どおり効く。
 final class SettingsCategoryViewController: UIViewController {
     /// 見出し帯の戻るボタン (この画面はナビゲーションバーを隠すため、
     /// 帯側で戻り口を用意する。他の設定画面と同じ作り)。
     private let backButton = RippleButton()
+
+    /// サーバーの版の行。開くたびに取り直して文字を差し替えるため保持する。
+    private var serverVersionRow: EntryButtonView?
+    private var serverVersionRefreshGeneration = 0
+
+    /// App version の行のタップ回数 (拡張オプションの区分の解放用)。
+    /// 解放できたら数え直す。解放の状態そのものは端末ごとに保存される。
+    private var appVersionTapCount = 0
+    /// 最後に App version の行をタップした時刻 (間が空いたら数え直し)。
+    private var appVersionLastTapAt: Date?
+    /// 短い知らせ (解放までの残り回数・解放の完了) を出している間の保持。
+    private var briefNoticeView: UIView?
+    private var briefNoticeLabel: UILabel?
+    private var briefNoticeGeneration = 0
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -35,6 +55,8 @@ final class SettingsCategoryViewController: UIViewController {
         Task {
             _ = await SyncedSettingsStore.shared.refreshFromServer()
         }
+        // サーバーの版も、接続先が変わっている場合があるため開くたびに取り直す。
+        refreshServerVersion()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -109,6 +131,37 @@ final class SettingsCategoryViewController: UIViewController {
             title: "このアプリの設定")
         appSettingsButton.addTarget(self, action: #selector(openAppSettings), for: .touchUpInside)
 
+        // 一番下に「アプリに関する情報」の節。以前はマイページに
+        // あった行を、YouTube の設定内の置き方に合わせて移した。
+        let infoHeading = UILabel()
+        infoHeading.text = "アプリに関する情報"
+        infoHeading.font = .scaledSystemFont(ofSize: 14, weight: .semibold)
+        infoHeading.textColor = AppPalette.metaText
+        // アプリの版の行は行き先は無いが、「拡張オプション」の
+        // 区分の解放用にタップを受け付ける (7回タップで解放。
+        // Android の開発者向けオプションと同じ出し方)。
+        // アプリの版は、ビルド時にアプリへ入った値 (Info.plist の版) から取る。
+        let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        let appVersionRow = makeEntryButton(
+            iconName: "ic_fluent_info_20_regular", fallbackSystemName: "info.circle",
+            title: "App version \(appVersion)")
+        appVersionRow.addTarget(self, action: #selector(appVersionRowTapped), for: .touchUpInside)
+        // 長押しで、追加タブの段階的な公開の解放の入力欄を出す。
+        // 画面のどこにも、それ以外の手がかりは出さない。
+        let appVersionLongPress = UILongPressGestureRecognizer(
+            target: self, action: #selector(appVersionRowLongPressed))
+        appVersionRow.addGestureRecognizer(appVersionLongPress)
+        // サーバーの版は開くたびに取り直して差し替える (refreshServerVersion)。
+        let serverVersionRow = makeEntryButton(
+            iconName: "ic_fluent_info_20_regular", fallbackSystemName: "info.circle",
+            title: "Server version 取得中…")
+        serverVersionRow.isEnabled = false
+        self.serverVersionRow = serverVersionRow
+        let licenseButton = makeEntryButton(
+            iconName: "ic_fluent_document_20_regular", fallbackSystemName: "doc.text",
+            title: "ライセンス")
+        licenseButton.addTarget(self, action: #selector(openLicenses), for: .touchUpInside)
+
         let stack = UIStackView(arrangedSubviews: [
             generalButton,
             playbackButton,
@@ -117,9 +170,15 @@ final class SettingsCategoryViewController: UIViewController {
             accountButton,
             jikkyoButton,
             appSettingsButton,
+            infoHeading,
+            appVersionRow,
+            serverVersionRow,
+            licenseButton,
         ])
         stack.axis = .vertical
         stack.spacing = 6
+        stack.setCustomSpacing(28, after: appSettingsButton)
+        stack.setCustomSpacing(10, after: infoHeading)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = UIScrollView()
@@ -193,5 +252,157 @@ final class SettingsCategoryViewController: UIViewController {
     @objc private func openAppSettings() {
         navigationController?.pushViewController(
             SettingsViewController(mode: .tab), animated: true)
+    }
+
+    @objc private func openLicenses() {
+        navigationController?.pushViewController(LicenseViewController(), animated: true)
+    }
+
+    /// 接続中のサーバーの版を取り直して、サーバーの版の行に反映する。
+    /// バージョン情報の取得口はログイン不要なので、未ログインでも取れる。
+    /// 取れなかったとき (接続先未設定・接続失敗など) は、その旨の控えめな
+    /// 表示にする。アプリの版の行はそのまま残る。
+    private func refreshServerVersion() {
+        serverVersionRefreshGeneration += 1
+        let generation = serverVersionRefreshGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            if let version = await APIClient.shared.fetchServerVersion() {
+                guard generation == self.serverVersionRefreshGeneration else { return }
+                self.serverVersionRow?.updateTitle("Server version \(version)")
+            } else {
+                guard generation == self.serverVersionRefreshGeneration else { return }
+                self.serverVersionRow?.updateTitle("Server version 取得できませんでした")
+            }
+        }
+    }
+
+    // MARK: - 拡張オプションの解放
+
+    /// App version の行のタップ。7回タップで「拡張オプション」の
+    /// 区分 (「このアプリの設定」の中) が解放される。残り3回からは
+    /// 「あと○ステップ」と知らせ、解放できたらその旨を知らせる。
+    /// 知らせの文面は、Android の開発者向けオプションの実物の
+    /// 言い回しに合わせた短い文にしている。解放済みのときに
+    /// タップしたら、すでに有効な旨を知らせる (Android の
+    /// 「開発者向けオプションはすでに有効です」と同じ)。
+    /// 解放の状態は端末ごとに保存される。専用画面の全体トグルを
+    /// オフにすると解放が戻るため、そのときはここから解放を
+    /// やり直す形になる。
+    @objc private func appVersionRowTapped() {
+        if SettingsStore.shared.customizedServerFeaturesUnlocked {
+            showBriefNotice("拡張オプションはすでに有効です")
+            return
+        }
+        // 前のタップから時間が空いていたら、最初から数え直す
+        // (長い期間に分けたタップの合計では解放しない)。
+        if let last = appVersionLastTapAt, Date().timeIntervalSince(last) > 3 {
+            appVersionTapCount = 0
+        }
+        appVersionLastTapAt = Date()
+        appVersionTapCount += 1
+        let remaining = 7 - appVersionTapCount
+        if remaining <= 0 {
+            appVersionTapCount = 0
+            SettingsStore.shared.customizedServerFeaturesUnlocked = true
+            showBriefNotice("拡張オプションが有効になりました")
+        } else if remaining <= 3 {
+            showBriefNotice("あと \(remaining) ステップで拡張オプションが有効になります。")
+        }
+    }
+
+    // MARK: - 追加タブの解放
+
+    /// App version の行の長押し。追加タブ (シリーズ・Twitter) の
+    /// 段階的な公開の解放のため、伏せ字の入力欄を出す。解放済みの
+    /// 端末では何もしない (解放は端末ごとに覚え、一度解放したら
+    /// 戻らない)。入力欄には手がかりになる文面を出さず、合わない
+    /// ときも汎用の文だけを知らせる。
+    @objc private func appVersionRowLongPressed(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began else { return }
+        guard !SettingsStore.shared.extraPanelTabsUnlocked else { return }
+        // 見た目は標準の UIAlertController のままにする (以前は
+        // 入力欄の地や文字の色をアプリ側で寄せていたが、大きな
+        // カプセル形の入力欄に見えて釣り合いが悪かったため、
+        // 標準の釣り合いへ戻した)。
+        let alert = UIAlertController(title: "合言葉", message: nil, preferredStyle: .alert)
+        alert.addTextField { textField in
+            textField.isSecureTextEntry = true
+            // 合言葉は大文字・小文字・記号まじりなので、先頭の
+            // 大文字化と自動修正を切り、英字キーボードにする。
+            textField.autocapitalizationType = .none
+            textField.autocorrectionType = .no
+            textField.keyboardType = .asciiCapable
+        }
+        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self, weak alert] _ in
+            let input = alert?.textFields?.first?.text ?? ""
+            if SettingsStore.shared.tryUnlockExtraPanelTabs(input) {
+                self?.showBriefNotice("ロックを解除しました")
+            } else {
+                self?.showBriefNotice("入力が正しくありませんでした")
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    /// 画面の下の方 (下段バーの上あたり) に、小さい丸みのある帯の
+    /// 知らせを出し、少し経ったら自動で消す。Android の開発者向け
+    /// オプションの出し方と同じ、下に出る小さい知らせ (トースト) の形。
+    /// 連続タップのときは、出ている知らせの文を差し替えて出し直さない。
+    private func showBriefNotice(_ message: String) {
+        briefNoticeGeneration += 1
+        let generation = briefNoticeGeneration
+        if let toast = briefNoticeView, let label = briefNoticeLabel {
+            label.text = message
+            // 消えかけていたら、見える状態に戻す。
+            toast.layer.removeAllAnimations()
+            toast.alpha = 1
+        } else {
+            let toast = UIView()
+            toast.backgroundColor = AppPalette.pressed
+            toast.layer.cornerRadius = 18
+            toast.layer.shadowColor = UIColor.black.cgColor
+            toast.layer.shadowOpacity = 0.3
+            toast.layer.shadowRadius = 8
+            toast.layer.shadowOffset = CGSize(width: 0, height: 2)
+            toast.isUserInteractionEnabled = false
+            toast.translatesAutoresizingMaskIntoConstraints = false
+            let label = UILabel()
+            label.text = message
+            label.font = .scaledSystemFont(ofSize: 13)
+            label.textColor = AppPalette.text
+            label.textAlignment = .center
+            label.numberOfLines = 0
+            label.translatesAutoresizingMaskIntoConstraints = false
+            toast.addSubview(label)
+            view.addSubview(toast)
+            NSLayoutConstraint.activate([
+                label.topAnchor.constraint(equalTo: toast.topAnchor, constant: 10),
+                label.bottomAnchor.constraint(equalTo: toast.bottomAnchor, constant: -10),
+                label.leadingAnchor.constraint(equalTo: toast.leadingAnchor, constant: 16),
+                label.trailingAnchor.constraint(equalTo: toast.trailingAnchor, constant: -16),
+                toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                toast.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+                toast.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+                toast.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            ])
+            briefNoticeView = toast
+            briefNoticeLabel = label
+            toast.alpha = 0
+            UIView.animate(withDuration: 0.2) { toast.alpha = 1 }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            guard let self, self.briefNoticeGeneration == generation,
+                  let toast = self.briefNoticeView else { return }
+            UIView.animate(withDuration: 0.25, animations: {
+                toast.alpha = 0
+            }) { [weak self] _ in
+                guard let self, self.briefNoticeGeneration == generation else { return }
+                toast.removeFromSuperview()
+                self.briefNoticeView = nil
+                self.briefNoticeLabel = nil
+            }
+        }
     }
 }
