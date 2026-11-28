@@ -382,15 +382,15 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         dateButton.addTarget(self, action: #selector(dateButtonTapped), for: .touchUpInside)
 
         nowButton.configuration = Self.barIconButtonConfiguration(systemName: "clock", pointSize: 18)
-        nowButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        nowButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        nowButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        nowButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
         nowButton.accessibilityLabel = "現在時刻に移動"
         nowButton.addTarget(self, action: #selector(nowButtonTapped), for: .touchUpInside)
 
         // 表示設定のボタン。見た目は現在時刻ボタンと揃える。
         settingsButton.configuration = Self.barIconButtonConfiguration(systemName: "gearshape", pointSize: 18)
-        settingsButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        settingsButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        settingsButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        settingsButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
         settingsButton.accessibilityLabel = "番組表の表示設定"
         settingsButton.addTarget(self, action: #selector(settingsButtonTapped), for: .touchUpInside)
 
@@ -398,8 +398,8 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         // (戻る導線)。形は他の絵のボタンと揃える。
         if onCloseRequested != nil {
             closeButton.configuration = Self.barIconButtonConfiguration(systemName: "xmark", pointSize: 16)
-            closeButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
-            closeButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
+            closeButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            closeButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
             closeButton.accessibilityLabel = "番組表を閉じる"
             closeButton.addTarget(self, action: #selector(closeButtonTapped), for: .touchUpInside)
             stack.addArrangedSubview(closeButton)
@@ -426,15 +426,17 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         return config
     }
 
-    /// 操作の帯の文字ボタン (日付) の形。
+    /// 操作の帯の文字ボタン (日付) の形。Televa の他のボタンの流儀
+    /// (タブの浮きバーやパネルの閉じるボタン) に寄せて、地あり・
+    /// 枠なしのカプセル形にする (以前は panel 地 + 枠線の四角だった)。
     private static func barTextButtonConfiguration(title: String) -> UIButton.Configuration {
         var config = UIButton.Configuration.bordered()
         config.title = title
-        config.cornerStyle = .small
+        config.cornerStyle = .capsule
         config.baseForegroundColor = AppPalette.text
-        config.baseBackgroundColor = AppPalette.panel
-        config.background.strokeColor = AppPalette.outlineBorder
-        config.background.strokeWidth = 1
+        config.baseBackgroundColor = AppPalette.pressed
+        config.background.strokeColor = .clear
+        config.background.strokeWidth = 0
         config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
             var attributes = attributes
@@ -445,12 +447,14 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
     }
 
     /// 操作の帯の絵のボタン (現在時刻・表示設定・閉じる) の形。
+    /// 文字ボタンと同じ流儀 (地あり・枠なし)。正方形なので
+    /// カプセル形 = 円になる。
     private static func barIconButtonConfiguration(systemName: String, pointSize: CGFloat) -> UIButton.Configuration {
         var config = UIButton.Configuration.bordered()
         config.image = UIImage(
             systemName: systemName,
             withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular))
-        config.cornerStyle = .small
+        config.cornerStyle = .capsule
         config.baseForegroundColor = AppPalette.text
         config.baseBackgroundColor = AppPalette.pressed
         config.background.strokeColor = .clear
@@ -1061,8 +1065,8 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         guard let main = mainTabBarController else { return }
         navigationController?.popToRootViewController(animated: false)
         main.selectedIndex = 0
-        let player = LivePlayerFactory.makePlayer(channel: channel)
-        main.selectedTabViewController?.pushViewController(player, animated: true)
+        // 生放送も録画と同じく常駐の入れ物で開く (小さい窓にできる)。
+        openLivePlayer(LivePlayerFactory.makePlayer(channel: channel))
     }
 
     @objc private func closeButtonTapped() {
@@ -1226,6 +1230,12 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
 
     /// 日付を選ぶ画面を開く。選べる範囲は番組データの範囲 (date_range) に
     /// 合わせる (Web 版の日付選択と同じ範囲)。
+    /// 出し方は、日付ボタンに紐づく小さな浮き出し (ポップオーバー)。
+    /// 以前は下から大きなシートで出していたが、日付ボタンから指の
+    /// 移動が大きく、大きすぎたため、ボタンのすぐ下から出す形に
+    /// 改めた (2026-11-28 のユーザー感想)。大きさはカレンダーとして
+    /// 必要十分な範囲に抑える。選べる範囲と、決定で反映する動きは
+    /// 以前と同じ。
     @objc private func dateButtonTapped() {
         let pickerController = UIViewController()
         pickerController.view.backgroundColor = AppPalette.background
@@ -1289,17 +1299,31 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             }
             self.dismiss(animated: true)
         }, for: .touchUpInside)
-        if let sheet = pickerController.sheetPresentationController {
-            // カレンダーとボタンの段が収まる、小さめの段にする。
-            sheet.detents = [.custom(identifier: UISheetPresentationController.Detent.Identifier("calendar")) { _ in 440 }]
-            sheet.prefersGrabberVisible = true
-            if #available(iOS 26.1, *) {
-                // 地をべた色に固定する (再生画面のシートと同じ対策。
-                // 指定しないと iOS 26 では半透明の浮いた窓になる)。
-                sheet.backgroundEffect = UIColorEffect()
-            }
+        // 日付ボタンのすぐ下から出す小さな浮き出しにする。
+        // iPhone でも全画面のシートに化けないよう、出し方の
+        // 引き受け側 (下の extension) で適応を止める。
+        pickerController.modalPresentationStyle = .popover
+        pickerController.preferredContentSize = CGSize(width: 340, height: 410)
+        if let popover = pickerController.popoverPresentationController {
+            popover.sourceView = dateButton
+            popover.sourceRect = dateButton.bounds
+            popover.permittedArrowDirections = [.up]
+            popover.delegate = self
+            popover.backgroundColor = AppPalette.background
         }
         present(pickerController, animated: true)
+    }
+}
+
+// MARK: - 日付の浮き出しの出し方
+
+extension TimeTableViewController: UIPopoverPresentationControllerDelegate {
+    /// iPhone でも浮き出しの形を保つ (全画面シートに適応させない)。
+    func adaptivePresentationStyle(
+        for controller: UIPresentationController,
+        traitCollection: UITraitCollection
+    ) -> UIModalPresentationStyle {
+        .none
     }
 }
 
