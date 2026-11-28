@@ -236,15 +236,10 @@ final class MiniPlayerOverlayController: NSObject {
         // 自動追随は切っておく (追随すると縮小の計算と取り合う)。
         navigation.view.autoresizingMask = []
         navigationController = navigation
-        // 広げた状態での戻り先は「小さい窓にする」。根元の再生画面には
-        // 戻るボタンが付かない (ナビゲーションの先頭のため) ため、
-        // 左上に下向きの印を置き、押したら小さい窓にする。
-        let minimizeItem = UIBarButtonItem(
-            image: UIImage(systemName: "chevron.down",
-                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
-            style: .plain, target: self, action: #selector(minimizeTapped))
-        minimizeItem.accessibilityLabel = "小さい窓にする"
-        player.navigationItem.leftBarButtonItem = minimizeItem
+        // 広げた状態での戻り先は「小さい窓にする」。上の帯
+        // (ナビゲーションバー) は再生画面側で隠す形になったため、
+        // 「⌄」は映像の左上に重ねて再生画面側が出す。押されたら
+        // 小さい窓にする受け口は bindPlayer で渡す。
         bindPlayer(player)
 
         host.addChild(navigation)
@@ -311,6 +306,7 @@ final class MiniPlayerOverlayController: NSObject {
         miniChromeFaded = false
         guard let navigation = navigationController else { return }
         currentPlayer?.miniPlayerPlayStateDidChange = nil
+        currentPlayer?.miniPlayerMinimizeRequested = nil
         currentPlayer?.miniPlayerSetMiniAppearance(false)
         currentPlayer = nil
         navigationController = nil
@@ -324,10 +320,6 @@ final class MiniPlayerOverlayController: NSObject {
     }
 
     // MARK: - 状態の切り替え
-
-    @objc private func minimizeTapped() {
-        minimize()
-    }
 
     /// 広げた状態から小さい窓へ収める。
     func minimize() {
@@ -626,6 +618,7 @@ final class MiniPlayerOverlayController: NSObject {
     /// 前面の再生画面への知らせ先を付け替える。
     private func bindPlayer(_ player: PlayerViewController?) {
         currentPlayer?.miniPlayerPlayStateDidChange = nil
+        currentPlayer?.miniPlayerMinimizeRequested = nil
         if let old = currentPlayer, old !== player {
             // 前面でなくなった再生画面は、広げた状態の出し分けへ
             // 戻しておく (前面へ戻ってきたときに付け直す)。
@@ -635,6 +628,10 @@ final class MiniPlayerOverlayController: NSObject {
         player?.miniPlayerPlayStateDidChange = { [weak self] in
             self?.refreshMiniPlayPauseIcon()
             self?.updateMiniChromeForPlayState()
+        }
+        // 映像の左上の「⌄」が押されたら小さい窓にする。
+        player?.miniPlayerMinimizeRequested = { [weak self] in
+            self?.minimize()
         }
         // 前面の再生画面が替わったら、小さい窓かどうかも引き継ぐ。
         player?.miniPlayerSetMiniAppearance(isMini)

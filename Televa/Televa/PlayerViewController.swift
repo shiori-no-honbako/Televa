@@ -287,6 +287,13 @@ final class PlayerViewController: UIViewController {
     /// 変わったことを知らせるための任意の受け口。入れ物側が
     /// 小さい窓のボタンの絵を合わせるために使う。
     var miniPlayerPlayStateDidChange: (() -> Void)?
+    /// 常駐の入れ物 (ミニプレーヤー) へ、小さい窓への切り替えを
+    /// 頼むための任意の受け口。入れ物側が用意する。映像の左上に
+    /// 重ねる「⌄」ボタンが押されたときに呼ぶ。受け口が無い開き方
+    /// (入れ物を介さない押し込み) では、ボタン自体を出さない。
+    var miniPlayerMinimizeRequested: (() -> Void)? {
+        didSet { refreshMinimizeOverlayButton() }
+    }
     /// 小さい窓 (ミニプレーヤー) の間かどうか。入れ物側が切り替えの
     /// たびに知らせる。小さい窓の間は、映像の中の一時的な知らせを
     /// 出さない (切り取られた小さい枠の中に知らせ文が入り込んで、
@@ -532,6 +539,10 @@ final class PlayerViewController: UIViewController {
     private let fsTopBar = UIStackView()
     private let fsTitleLabel = UILabel()
     private let fsExitButton = RippleButton()
+    /// 小さい窓へ移る「⌄」ボタン。上の帯 (ナビゲーションバー) を
+    /// 外したため、映像の左上に重ねて出す。操作帯と一緒に
+    /// 透明度で出し入れする (applyControlsVisibility)。
+    private let minimizeOverlayButton = UIButton(type: .system)
     /// 映像の右下に重ねる全画面ボタン (Web 版と同じ置き場所のアイコン)。
     /// 全画面の間は、元へ戻すアイコンに変える。
     private let fullscreenEnterButton = RippleButton()
@@ -749,12 +760,6 @@ final class PlayerViewController: UIViewController {
     /// refreshTimeDisplay() で1つの文字列へ組み合わせて出す。
     private var timeCurrentText = "0:00"
     private var timeDurationText = "0:00"
-    /// 見出し帯の右端に出す時計 (Web 版の上部帯の時計に相当)。
-    /// 設定「録画番組の再生中に元の放送時刻を表示する」が入っているときは、
-    /// 今の時刻ではなく、録画の開始時刻に再生位置を足した時刻を出す。
-    private let headerClockLabel = UILabel()
-    private let headerClockIconView = UIImageView()
-    private var headerClockTimer: Timer?
     /// 映像の下の情報欄 (Web 版パネルに相当)。中身が長いときはスクロールする。
     private let scrollView = UIScrollView()
     private let infoTitleLabel = UILabel()
@@ -950,7 +955,6 @@ final class PlayerViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = AppPalette.background
         buildLayout()
-        setupHeaderClock()
         // 情報欄のパネルの既定 (設定の「全般」の値) に、カードの
         // 出し分けを合わせる。出し分けで隠れているパネルが既定
         // だったら、番組情報に倒す。既定のパネルのシート自体は、
@@ -1158,15 +1162,12 @@ final class PlayerViewController: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        // 題名の出し方だけ Web 版ヘッダー (14px 太字・テーマの文字色) に合わせる。
-        // 戻る操作と題名の置き場所は、今までのナビゲーションバーのまま
-        // (一覧側が「押し込み先ではバーを戻す」作りのため、重ね物の戻るボタンは置かない)。
-        let bar = navigationController?.navigationBar
-        bar?.tintColor = AppPalette.text
-        bar?.titleTextAttributes = [
-            .font: UIFont.scaledSystemFont(ofSize: 14, weight: .bold),
-            .foregroundColor: AppPalette.text,
-        ]
+        // 上の帯 (ナビゲーションバー) は出さない。映像を画面の
+        // 上端から始め、番組名は下の情報欄で大きく出す形に
+        // そろえたため。帯の右端にあった時計も付けない (生放送の
+        // 再生画面には元々なく、画面上部の時計とも重なるため)。
+        // 小さい窓への「⌄」は、映像の左上に重ねて出す。
+        navigationController?.setNavigationBarHidden(true, animated: animated)
         // 別の画面から戻ってきたとき用に、消えるタイマーを仕掛け直す。
         if hasActiveEngine {
             scheduleHideControls()
@@ -1207,12 +1208,6 @@ final class PlayerViewController: UIViewController {
             reelActive = false
             updateReelBadge()
         }
-        // 見出し帯の時計を毎秒進める。
-        headerClockTimer?.invalidate()
-        headerClockTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.updateHeaderClock()
-        }
-        updateHeaderClock()
         // 小窓再生の最中に離れて、再生を続けたまま戻ってきた場合は、
         // 作り直しは要らないため、離れた扱いの印と保持の控えだけ
         // 消す (小窓から戻す操作で戻ってきた場合は、戻す側で
@@ -1234,14 +1229,11 @@ final class PlayerViewController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        // ナビゲーションバーの見た目を標準へ戻す (この画面の間だけ変えているため)。
-        let bar = navigationController?.navigationBar
-        bar?.tintColor = nil
-        bar?.titleTextAttributes = nil
+        // 隠していたナビゲーションバーを戻す (この画面の間だけ
+        // 隠しているため。押し込んだ先の画面では戻るボタンが要る)。
+        navigationController?.setNavigationBarHidden(false, animated: animated)
         hideTimer?.invalidate()
         hideTimer = nil
-        headerClockTimer?.invalidate()
-        headerClockTimer = nil
         // 全画面のまま離れる場合は、向きを戻す要求の出し先を控えておく
         // (離れた後はこの画面の窓が無くなるため)。
         if isFullscreen {
@@ -1819,6 +1811,40 @@ final class PlayerViewController: UIViewController {
             fsTopBar.trailingAnchor.constraint(equalTo: videoContainer.safeAreaLayoutGuide.trailingAnchor, constant: -12),
         ])
 
+        // 小さい窓へ移る「⌄」ボタン。以前は上の帯 (ナビゲーション
+        // バー) の左端にあったが、帯を外したため、映像の左上に
+        // 重ねて出す。操作帯と一緒に透明度で出し入れし、置き場所は
+        // 全画面の上部帯の左端にそろえる。小さい窓への受け口が
+        // 無い開き方では出さない (出し分けは
+        // refreshMinimizeOverlayButton)。
+        minimizeOverlayButton.setImage(
+            UIImage(systemName: "chevron.down",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)),
+            for: .normal)
+        minimizeOverlayButton.tintColor = .white
+        minimizeOverlayButton.accessibilityLabel = "小さい窓にする"
+        minimizeOverlayButton.addTarget(self, action: #selector(minimizeOverlayTapped), for: .touchUpInside)
+        minimizeOverlayButton.translatesAutoresizingMaskIntoConstraints = false
+        // 明るい映像の上でも絵が読めるよう、絵そのものに軽い影を
+        // 付ける (小さい窓のボタンと同じ)。
+        if let layer = minimizeOverlayButton.imageView?.layer {
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.55
+            layer.shadowRadius = 2.5
+            layer.shadowOffset = CGSize(width: 0, height: 1)
+        }
+        minimizeOverlayButton.isHidden = true
+        videoContainer.addSubview(minimizeOverlayButton)
+        NSLayoutConstraint.activate([
+            minimizeOverlayButton.topAnchor.constraint(
+                equalTo: videoContainer.safeAreaLayoutGuide.topAnchor, constant: 8),
+            minimizeOverlayButton.leadingAnchor.constraint(
+                equalTo: videoContainer.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            minimizeOverlayButton.widthAnchor.constraint(equalToConstant: 44),
+            minimizeOverlayButton.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        refreshMinimizeOverlayButton()
+
         // MARK: 映像の下の情報欄 (Web 版パネル)
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.backgroundColor = AppPalette.background
@@ -2323,43 +2349,6 @@ final class PlayerViewController: UIViewController {
             guard let data = try? await APIClient.shared.fetchChannelLogo(channelID: channelID),
                   let image = UIImage(data: data) else { return }
             self?.logoImageView.image = image
-        }
-    }
-
-    /// 見出し帯の右端に時計を置く (Web 版の上部帯の時計に相当)。
-    private func setupHeaderClock() {
-        headerClockIconView.image = UIImage(systemName: "clock.arrow.circlepath")
-        headerClockIconView.tintColor = AppPalette.secondary
-        headerClockIconView.contentMode = .scaleAspectFit
-        headerClockIconView.widthAnchor.constraint(equalToConstant: 14).isActive = true
-        headerClockIconView.heightAnchor.constraint(equalToConstant: 14).isActive = true
-        headerClockLabel.font = .scaledMonospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        headerClockLabel.textColor = AppPalette.text
-        let stack = UIStackView(arrangedSubviews: [headerClockIconView, headerClockLabel])
-        stack.axis = .horizontal
-        stack.spacing = 4
-        stack.alignment = .center
-        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: stack)
-        updateHeaderClock()
-    }
-
-    /// 時計の表示を更新する。元の放送時刻の表示が入っているときは
-    /// アイコンを添えて、録画開始時刻 (取れなければ番組の開始時刻) に
-    /// 再生位置を足した時刻を出す。止めている間は再生位置が動かないので
-    /// 表示もそのまま止まる (Web 版と同じ)。普段は今の時刻を出す。
-    private func updateHeaderClock() {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "M/d HH:mm:ss"
-        formatter.locale = Locale(identifier: "ja_JP")
-        if SyncedSettingsStore.shared.current.showOriginalBroadcastTimeDuringPlayback,
-           let base = program.recorded_video.recordingStartDate ?? program.startDate {
-            headerClockIconView.isHidden = false
-            let position = currentPosition()
-            let shown = base.addingTimeInterval(position.isFinite ? position : 0)
-            headerClockLabel.text = TimeFormat.apply28HourClock(formatter.string(from: shown))
-        } else {
-            headerClockIconView.isHidden = true
-            headerClockLabel.text = TimeFormat.apply28HourClock(formatter.string(from: Date()))
         }
     }
 
@@ -4780,6 +4769,10 @@ final class PlayerViewController: UIViewController {
             // (全画面でないときは隠したままなので、透明度は効かない)。
             self.fsTopGradient.alpha = shown ? 1 : 0
             self.fsTopBar.alpha = shown ? 1 : 0
+            // 映像の左上の「⌄」も、操作帯と一緒に透明度で出し
+            // 入れする (隠すかどうか自体は
+            // refreshMinimizeOverlayButton が決める)。
+            self.minimizeOverlayButton.alpha = shown ? 1 : 0
         }
         if animated {
             UIView.animate(withDuration: 0.25, animations: updates)
@@ -4790,6 +4783,8 @@ final class PlayerViewController: UIViewController {
         centerTransport.isUserInteractionEnabled = shown
         seekBarContainer.isUserInteractionEnabled = shown
         fsTopBar.isUserInteractionEnabled = shown
+        minimizeOverlayButton.isUserInteractionEnabled = shown
+            && miniPlayerMinimizeRequested != nil && !isFullscreen
     }
 
     /// 再生中だけ、しばらく触らなければ操作帯を消すタイマーを仕掛け直す。
@@ -6337,7 +6332,8 @@ final class PlayerViewController: UIViewController {
     private func enterFullscreen() {
         guard !isFullscreen else { return }
         isFullscreen = true
-        navigationController?.setNavigationBarHidden(true, animated: true)
+        // ナビゲーションバーは、この画面の間は常時隠している
+        // (viewWillAppear / viewWillDisappear で出し入れする)。
         // パネルのシートが開いていたら閉じる (全画面では情報欄は
         // 出さない。パネル類はシートの中にあるため、隠す対象は
         // 情報欄のスクロールだけ)。
@@ -6348,6 +6344,8 @@ final class PlayerViewController: UIViewController {
         NSLayoutConstraint.activate(videoContainerFullscreenConstraints)
         fsTopGradient.isHidden = false
         fsTopBar.isHidden = false
+        // 全画面では左上は上部帯の終了ボタンが使うため、「⌄」は隠す。
+        minimizeOverlayButton.isHidden = true
         refreshControlsHeight()
         // シークバーは全画面の置き方 (ボタンの列より上) へ。
         applySeekBarPlacement()
@@ -6373,7 +6371,8 @@ final class PlayerViewController: UIViewController {
     @objc private func exitFullscreen() {
         guard isFullscreen else { return }
         isFullscreen = false
-        navigationController?.setNavigationBarHidden(false, animated: true)
+        // ナビゲーションバーは引き続き隠したまま (この画面の間は
+        // 常時隠す。戻すのは viewWillDisappear)。
         // 情報欄は常に出す (パネル類はシートの中にある)。
         scrollView.isHidden = false
         NSLayoutConstraint.deactivate(videoContainerFullscreenConstraints)
@@ -6381,6 +6380,8 @@ final class PlayerViewController: UIViewController {
         videoHeightConstraint?.isActive = true
         fsTopGradient.isHidden = true
         fsTopBar.isHidden = true
+        // 「⌄」は通常の並びに戻ったら出し直す。
+        refreshMinimizeOverlayButton()
         refreshControlsHeight()
         // シークバーは通常の置き方 (映像の下の縁) へ戻す。
         applySeekBarPlacement()
@@ -6984,6 +6985,23 @@ extension PlayerViewController {
     /// はみ出すと、その文と番組名が小さい窓に入り込んでいた
     /// (0.3 の実機で確認)。情報欄ごと隠せば、切り取りの誤差が
     /// 残っても映像より下の物は窓に入らない。
+    /// 映像の左上の「⌄」ボタンの出し分けをそろえる。出せるのは、
+    /// 小さい窓への受け口があり、全画面でないときだけ (全画面では
+    /// 上部帯の終了ボタンが左上にあるため、重ねない)。
+    /// 濃さと受け付けは操作帯の出し分け (applyControlsVisibility)
+    /// に合わせる。
+    private func refreshMinimizeOverlayButton() {
+        minimizeOverlayButton.isHidden = miniPlayerMinimizeRequested == nil || isFullscreen
+        let shown = controlsVisible && !miniPlayerIsMiniAppearance
+        minimizeOverlayButton.alpha = shown ? 1 : 0
+        minimizeOverlayButton.isUserInteractionEnabled = shown
+            && miniPlayerMinimizeRequested != nil && !isFullscreen
+    }
+
+    @objc private func minimizeOverlayTapped() {
+        miniPlayerMinimizeRequested?()
+    }
+
     func miniPlayerSetMiniAppearance(_ mini: Bool) {
         guard mini != miniPlayerIsMiniAppearance else { return }
         miniPlayerIsMiniAppearance = mini
