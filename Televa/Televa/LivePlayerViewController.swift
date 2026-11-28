@@ -1,0 +1,3945 @@
+import UIKit
+
+#if canImport(MobileVLCKit)
+import MobileVLCKit
+#endif
+
+/// 生放送の再生画面。サーバーは MPEG-TS の流しっぱなし形式しか出していないため、
+/// AVPlayer ではなく VLCKit (MobileVLCKit) で再生する。
+/// MobileVLCKit が組み込まれていないビルドでは、その旨を表示するだけになる。
+final class LivePlayerViewController: UIViewController {
+    private let channel: LiveChannel
+    private var audioOnly = false
+    /// 再生を始めるときに決めた回線の区分。この再生の間は固定する
+    /// (途中で回線が変わっても画質は変えない)。ただし、再生画面での
+    /// 手動切り替え (モバイル回線向け画質) のときだけ、その場で変える。
+    private var profile: PlaybackProfile
+    /// 再生中の画質。初期値は設定のテレビ側の画質 (そのときの回線の区分の値)。
+    private var quality: String
+    /// 画質の切り替えが完了した時点で設定へ書き戻すための控え (録画再生と同じ)。
+    private var pendingQualityWriteBack: String?
+
+    /// 映像の枠。描画先と操作の重ね物を兄弟として持つ。
+    private let videoArea = UIView()
+    private let videoView = UIView()
+    /// 映像の下辺に重ねる操作帯 (グラデーション + 放送中の番組の時刻)。
+    private let bottomGradient = GradientView(direction: .bottom)
+    private let controlsContainer = UIView()
+    /// 操作ボタンは共通部品の波紋つきボタン (押したときの反応)。
+    private let playPauseButton = RippleButton()
+    private let liveTimeLabel = UILabel()
+    /// 映像の下の情報欄 (Web 版パネルに相当)。
+    private let scrollView = UIScrollView()
+    private let logoImageView = UIImageView()
+    private let channelNumberLabel = UILabel()
+    private let channelNameLabel = UILabel()
+    private let infoTitleLabel = UILabel()
+    private let infoTimeLabel = UILabel()
+    private let descriptionLabel = UILabel()
+    private let statusLabel = UILabel()
+    private let nextHeaderLabel = UILabel()
+    private let nextTitleLabel = UILabel()
+    private let nextTimeLabel = UILabel()
+    // 画質・モバイル回線向け画質・音声のみ再生は、本家と同じく
+    // 設定パネルの中だけに置くため、情報欄のボタンとしては持たない。
+    private let messageLabel = NoticeLabel()
+    private var videoHeightConstraint: NSLayoutConstraint?
+    // MARK: 全画面 (再生画面の中の状態)
+    /// 全画面表示中かどうか。全画面は別の画面へ移らず、この画面のまま
+    /// 向きとレイアウトを切り替えて行う (映像の枠も、データ放送・
+    /// コメント・字幕の重ね物も、置き場所を変えない)。
+    private var isFullscreen = false
+    /// 通常表示で映像の領域を画面の上端 (安全領域) へ固定する決まり。
+    /// 全画面へ移るときに外し、画面いっぱいの決まりへ切り替える。
+    private var videoAreaTopConstraint: NSLayoutConstraint?
+    /// 全画面で映像の領域を画面いっぱいに広げる決まり (通常は無効)。
+    private var videoAreaFullscreenConstraints: [NSLayoutConstraint] = []
+    /// 全画面の上部帯 (グラデーション + 終了ボタン + 局名)。
+    /// 全画面のときだけ出す。
+    private let fsTopGradient = GradientView(direction: .top)
+    private let fsTopBar = UIStackView()
+    private let fsNameLabel = UILabel()
+    private let fsExitButton = RippleButton()
+    /// 映像の右下に重ねる全画面ボタン (Web 版と同じ置き場所のアイコン)。
+    /// 全画面の間は、元へ戻すアイコンに変える。
+    private let fullscreenEnterButton = RippleButton()
+    /// 操作帯の設定ボタン (歯車)。再生中の設定パネルを開く。
+    private let settingsButton = RippleButton()
+    /// 操作帯の再起動ボタン。本家と同じく、右側のボタンの並びの
+    /// 一番左に置く。
+    private let restartButton = RippleButton()
+    /// 操作帯の撮影ボタン (カメラ)。フォークと同じく、切り替えの
+    /// 並びの先頭に置く。撮影の本体は VideoCaptureController。
+    private let captureButton = RippleButton()
+    private let captureController = VideoCaptureController()
+    /// 撮影の結果・失敗を伝える知らせ (映像の上に少しだけ出す)。
+    private let captureNoticeView = UIView()
+    private let captureNoticeLabel = UILabel()
+    private var captureNoticeDismissWork: DispatchWorkItem?
+    // MARK: 再生中の設定パネル
+    /// 再生中の設定を集めたパネル (録画再生と共通の部品)。
+    /// 縦向きの通常画面では画面の下に寄せて重ね (後ろは暗い覆いで
+    /// 薄暗くし、映像は上に出たまま)、横向きの通常画面では映像の
+    /// 下に固定 (映像は覆わない)、全画面では映像へ重ねて出す。
+    /// 開いている間も再生は続く。
+    private let settingsPanel = PlayerSettingsPanelView()
+    private var settingsPanelOpen = false
+    private var settingsPanelDockedConstraints: [NSLayoutConstraint] = []
+    private var settingsPanelOverlayConstraints: [NSLayoutConstraint] = []
+    /// 縦向きの通常画面で、画面の下に寄せて重ねる決まり (本家の
+    /// スマホ縦の形)。高さは中身に合わせ、上限は画面の 55%。
+    private var settingsPanelBottomConstraints: [NSLayoutConstraint] = []
+    /// 下に寄せる出し方でのパネルの高さ (中身に合わせ、上限は
+    /// 画面の 55%)。
+    private var settingsPanelBottomHeightConstraint: NSLayoutConstraint?
+    /// 縦向きで設定を開いたときに、後ろの画面を薄暗くする覆い
+    /// (本家の設定カバーと同じ、黒の半透明)。押すと設定を閉じる。
+    /// 他の置き方では出さない。
+    private let settingsCoverView = UIView()
+    private var settingsPanelDockedHeightConstraint: NSLayoutConstraint?
+    private var settingsPanelOverlayHeightConstraint: NSLayoutConstraint?
+    /// パネル類の上端の決まり。固定の出し方では設定パネルの下端に
+    /// 付け、下寄せと全画面では映像の下端に付ける (設定が
+    /// パネル類を押し下げないように)。
+    private var panelTopPanelConstraints: [NSLayoutConstraint] = []
+    private var panelTopVideoConstraints: [NSLayoutConstraint] = []
+    /// いま有効な通常画面の置き方が下寄せかどうか。回転で画面の
+    /// 縦横が替わったときに、置き直しが要るかどうかの判定に使う。
+    private var settingsPanelBottomApplied = false
+    /// L字画面のクロップの調整パネル。設定パネルと同じ場所へ重ねて
+    /// 出し、枠も設定パネル側の決まりに合わせる (下寄せのときも
+    /// 同じ枠に重なって付いてくる)。
+    private let cropPanel = LShapedScreenCropPanelView()
+    private var cropPanelOpen = false
+    /// リモコンの浮きボタンの下端の決まり。通常画面では情報欄の
+    /// タブの上、全画面では操作の帯の上の右下で入れ替える。
+    private var remoteButtonBottomNormalConstraint: NSLayoutConstraint?
+    private var remoteButtonBottomFullscreenConstraint: NSLayoutConstraint?
+    /// 全画面のまま画面を離れたときに、向きを戻す要求を出す先の控え。
+    private weak var fullscreenWindowScene: UIWindowScene?
+    /// 操作帯の出し入れ (録画再生と同じ作り)。
+    private var controlsVisible = true
+    private var hideTimer: Timer?
+
+#if canImport(MobileVLCKit)
+    private var vlcPlayer: VLCMediaPlayer?
+#endif
+    private var nowPlayingBegun = false
+    /// 開始の見張り (録画側と同じ作り)。再生が始まったら止める。
+    private var startWatchdog: Timer?
+    private var didStartPlaying = false
+    /// 配信の開始の世代。開始の用意 (中継の URL の解決) が非同期の
+    /// ため、遅れて届いた用意が、新しい開始や停止より後から効かない
+    /// ようにするために使う。
+    private var streamStartGeneration = 0
+    /// 開始の用意 (中継の URL の解決) を待っている間かどうか。
+    private var streamStartInFlight = false
+    /// 開始の用意を待つ間に、止める操作があったかどうか。画質の
+    /// 切り替えなどは「開始してから止める」順で書かれているため、
+    /// 開始が非同期になると、止める操作が再生部品の用意より先に
+    /// 来ることがある。その場合は印を残し、開始のときに再生を
+    /// 始めず、止めたままにするために使う。
+    private var pendingStreamStartPause = false
+    /// 開始の用意を待っている間の知らせ文。
+    private static let startLoadingMessage = "読み込んでいます…"
+
+    // MARK: - 字幕 (生放送)
+    /// 字幕の本体 (録画と同じ部品)。生放送では、流れの中の時刻印の差を
+    /// 再生位置に読み替えて蓄える (AribCaption.swift の ingestLivePackets)。
+    private let captionEngine = CaptionDisplayEngine()
+    /// 字幕の重ね物。映像の枠 (videoArea) の中に入れ、全画面でも
+    /// 置き場所は変えず、枠が広がるのに合わせて広がる
+    /// (データ放送の重ね合わせと同じ扱い)。
+    private let captionOverlayView = CaptionOverlayView()
+    /// 字幕表示のオン/オフ (操作帯の中。録画と同じ置き場所・同じ設定)。
+    private let captionButton = RippleButton()
+    /// 字幕の更新タイマー (0.25秒ごと)。再生部品の時計に合わせて字幕の
+    /// 絵を進める。
+    private var captionTimer: Timer?
+    /// 字幕の位置合わせの基準 (この接続での最初の映像の時刻印)。
+    /// 接続が替わって基準が変わったら、蓄えを作り直す。
+    private var liveCaptionBasePTS: Int64?
+    /// 字幕の時刻合わせの補正 (秒)。実機の確認でずれが無いことが
+    /// 分かったため、0 のままで確定。
+    private static let liveCaptionTimeOffset = 0.0
+
+    // MARK: - パネル (番組情報/チャンネル/コメント/Twitter) と実況コメント
+    /// パネルのタブ (本家と同じ4つ。値は利用者設定の保存名と同じ)。
+    private enum PanelTab: String {
+        case program = "Program"
+        case channel = "Channel"
+        case comment = "Comment"
+        case twitter = "Twitter"
+    }
+    private var selectedPanelTab: PanelTab = .program
+    /// この画面に実物があるタブ (本家の並び順どおり)。
+    private var availablePanelTabs: [PanelTab] { [.program, .channel, .comment, .twitter] }
+    private let panelTabBar = UIView()
+    /// タブボタンの並び。出し分けのたびに組み直す。
+    private let panelTabStack = UIStackView()
+    private let programTabButton = RippleButton()
+    private let programTabIconView = UIImageView()
+    private let programTabTitleLabel = UILabel()
+    private let channelTabButton = RippleButton()
+    private let channelTabIconView = UIImageView()
+    private let channelTabTitleLabel = UILabel()
+    private let commentTabButton = RippleButton()
+    private let commentTabIconView = UIImageView()
+    private let commentTabTitleLabel = UILabel()
+    private let twitterTabButton = RippleButton()
+    private let twitterTabIconView = UIImageView()
+    private let twitterTabTitleLabel = UILabel()
+    /// 選択中のタブの後ろに敷く地。選択中だけ出す。
+    private let programTabSelectionBackground = UIView()
+    private let channelTabSelectionBackground = UIView()
+    private let commentTabSelectionBackground = UIView()
+    private let twitterTabSelectionBackground = UIView()
+    /// Twitter タブの中身 (録画側と共用の部品)。
+    private let twitterPanel = TwitterPanelView()
+
+    // チャンネルパネル
+    private let channelPanel = UIView()
+    private let channelCategoryScrollView = UIScrollView()
+    private let channelCategoryStack = UIStackView()
+    private let channelStatusLabel = UILabel()
+    private var channelPanelStatusWrap: UIView?
+    private let channelTableView = UITableView(frame: .zero, style: .plain)
+    private var channelGroups: [(type: String, channels: [LiveChannel])] = []
+    private var channelResponse: LiveChannelsResponse?
+    private var selectedChannelGroupIndex = 0
+    private var channelPanelLoaded = false
+    private var channelPanelLoading = false
+    /// 一覧の左右スワイプで分類を切り替えるためのしぐさ (生放送一覧と
+    /// 同じ考え方で、横の動きだけを拾う)。
+    private let channelGroupSwipePan = UIPanGestureRecognizer()
+
+    // コメントパネルと実況コメント
+    private let commentPanel = UIView()
+    private let commentStatusLabel = UILabel()
+    private var commentPanelStatusWrap: UIView?
+    private let commentTableView = UITableView(frame: .zero, style: .plain)
+    private let commentEmptyLabel = UILabel()
+    private let commentJumpButton = RippleButton()
+    private let commentTextField = UITextField()
+    private let commentSendButton = RippleButton()
+    private var commentFormBottomConstraint: NSLayoutConstraint?
+    private var postColorButtons: [RippleButton] = []
+    private var selectedPostColorName = "white"
+    private let postPositionSegment = UISegmentedControl(items: ["上", "流れ", "下"])
+    private let postSizeSegment = UISegmentedControl(items: ["大", "中", "小"])
+    /// 届いた実況コメント (一覧の元。初回のまとめも含む)。
+    private var liveComments: [LiveJikkyoComment] = []
+    /// コメントの初期化に失敗したときの文 (無ければ nil)。
+    private var commentInitFailure: String?
+    /// 一覧が新しいコメントへ追随するかどうか (手で遡っている間は切る)。
+    private var commentFollow = true
+    /// 実況コメントの土台 (2本の窓口の管理)。
+    private var commentSession: LiveCommentSession?
+    /// コメントを映像の上に流す重ね物 (録画と同じ描き手)。
+    /// 映像の領域の中に置いたまま動かさず、全画面でも同じ場所で
+    /// 流れ続ける。
+    private let commentOverlay = JikkyoCommentOverlayView()
+    /// コメント表示のオン/オフ (操作帯の中。録画と同じ置き場所・設定)。
+    private let commentButton = RippleButton()
+    /// 流れる表示の仮想の時計 (秒)。再生中だけ進む (止まっている間は
+    /// コメントも止めるため)。liveCommentNow() で読む。
+    private var liveCommentClockOffset: Double = 0
+    private var liveCommentClockStart: Date?
+    /// 流れる表示を遅らせる量 (秒)。映像の溜めの量 (低遅延の設定で
+    /// 変わる) から startStream で決める。
+    private var liveCommentDelaySeconds: Double = 4
+
+    // MARK: - データ放送 (重ね合わせ)
+    /// リモコンの浮きボタン (情報欄の右下に浮かせ、押すとリモコンの
+    /// パネルが出る。Web 版の浮きボタンと同じ置き場所)。
+    /// 設定でデータ放送機能がオフのときは出さない。
+    private let remoteFloatingButton = RippleButton()
+    private var dataBroadcastOverlay: DataBroadcastOverlay?
+    private var isDataBroadcastActive = false
+    /// 知らせ欄にデータ放送の状態を出しているかどうか。
+    private var showingDataBroadcastStatus = false
+    /// 「データ」を押して開始したとき、常駐文書が開けたところで
+    /// データボタンの合図 (20) を送るための控え。
+    private var pendingDataKey = false
+    /// 常駐文書まで開けたかどうか (読み込み中かどうかの判定に使う)。
+    private var dataBroadcastLoaded = false
+    /// 開始が失敗したままかどうか。失敗のままなら、次の「データ」で
+    /// 作り直して開始し直す。
+    private var dataBroadcastStartFailed = false
+    /// リモコンのパネル (Web 版と同じ顔ぶれ) と、その後ろの幕。
+    /// 置き場所は出すたびに決める (通常画面では映像の下、全画面では
+    /// 右端) ため、置き場所の決まりは控えに分けて付け替える。
+    private var remoteBackdrop: UIView?
+    private var remotePanel: UIView?
+    private var remotePlacementConstraints: [NSLayoutConstraint] = []
+    /// リモコンのパネルをドラッグで動かした量 (置き場所の決まりからの
+    /// ずらし)。置き場所の種類が替わるか、全画面の入り抜けか、回転で
+    /// 既定へ戻す。同じ種類のまま閉じて開き直したときは保つ。
+    private var remotePanelDragOffset = CGPoint.zero
+    /// ずらしが属する置き場所の種類 (ドラッグの控え)。
+    private var remotePanelDragMode: RemotePanelMode?
+    /// ドラッグを始めた時点のずらし (移動量を足すための控え)。
+    private var remotePanelDragStartOffset = CGPoint.zero
+    /// ドラッグの指が触れ始めた場所 (パネルの中での位置の控え)。
+    /// ボタンの上で始まった指をドラッグにしないための判定に使う。
+    private var remotePanelDragTouchStart: CGPoint?
+    /// リモコンのパネルのドラッグのしぐさ。
+    private var remotePanelPanGesture: UIPanGestureRecognizer?
+    /// 前回の配置時点の画面の大きさ (回転の検出用)。
+    private var remotePanelLayoutSize = CGSize.zero
+    private var remoteSpinner: UIActivityIndicatorView?
+    /// 双方向の通信中かどうか (つなぎからの知らせで切り替わる)。
+    /// リモコンの読み込み中のぐるぐるの判定に使う。
+    private var dataBroadcastNetworkBusy = false
+    /// 「データ」以外のデータ放送キー (十字・戻る・色・数字) の置き場。
+    /// 始まっていない間と読み込み中は薄くして押せなくする
+    /// (Web 版の使えない間の見せ方と同じ)。
+    private var remoteDimmableViews: [UIView] = []
+    /// 重ね合わせを映像の領域へ固定する決まり (制約) の控え。
+    /// 止めるときに外すために持つ (置き場所自体は変えない)。
+    private var bmlConstraints: [NSLayoutConstraint] = []
+
+    init(channel: LiveChannel) {
+        self.channel = channel
+        // 回線の区分はこの時点で決める。手動切り替えの記憶があればそれを
+        // 優先し、無ければ現在の回線から決める (Web 版の優先順位と同じ)。
+        // 画質はテレビ側のその区分の値から始める。
+        let profile = SettingsStore.shared.initialPlaybackProfile()
+        self.profile = profile
+        self.quality = SettingsStore.shared.streamingQuality(media: .tv, profile: profile)
+        super.init(nibName: nil, bundle: nil)
+        title = channel.name
+        hidesBottomBarWhenPushed = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // 全画面の間だけ横向きに寄せる (別の画面へ移らないため、この画面
+    // 自身が向きを申告する)。全画面でないときは今までどおり制限しない。
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        isFullscreen ? .landscape : super.supportedInterfaceOrientations
+    }
+
+    // 全画面の間は、操作類が消えているときだけステータスバーも隠す
+    // (以前の全画面の画面と同じ扱い)。
+    override var prefersStatusBarHidden: Bool {
+        isFullscreen ? !controlsVisible : super.prefersStatusBarHidden
+    }
+
+    override var prefersHomeIndicatorAutoHidden: Bool {
+        isFullscreen || super.prefersHomeIndicatorAutoHidden
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = AppPalette.background
+        // 生放送の文字スーパーは、字幕の設定のテレビ側の項目に従う
+        // (Web 版の生放送の扱いと同じ)。
+        captionEngine.useTVSuperimposeSetting = true
+        // パネルのタブは、前回開いていたものを引き継ぐ (利用者設定)。
+        selectedPanelTab = PanelTab(
+            rawValue: SyncedSettingsStore.shared.current.tvPanelActiveTab) ?? .program
+        buildLayout()
+        applyCaptionDisplayState()
+        // 出し分けで隠れているタブが引き継がれていたら、番組情報に倒す。
+        refreshPanelTabVisibility()
+        applyPanelTab(selectedPanelTab, save: false)
+        // 実況コメントの流れる表示の用意 (録画と同じ描き手・同じ設定)。
+        commentOverlay.positionProvider = { [weak self] in self?.liveCommentNow() ?? 0 }
+        let synced = SyncedSettingsStore.shared.current
+        commentOverlay.displayOpacity = SettingsStore.shared.commentOpacity
+        commentOverlay.speedRate = synced.commentSpeedRate
+        commentOverlay.fontSizeReference = synced.commentFontSize
+        commentOverlay.unlimited = SettingsStore.shared.showCommentsUnlimited
+        commentOverlay.setDisplayEnabled(SettingsStore.shared.showComments && !audioOnly)
+        commentOverlay.start()
+        startStream()
+        // 実況コメントの接続は、画面が開ききってから始める
+        // (startCommentSession は viewDidAppear 側。開く処理の最中に
+        // 接続や一覧の更新が重なると、落ちる原因になりうるため)。
+    }
+
+    /// 実況コメントの接続を始めたかどうか (1回だけ始める)。
+    private var commentSessionStarted = false
+    /// 画面を離れるときに再生とコメント接続を止めたかどうか。
+    /// 戻ってきたときに再開するために使う。
+    private var stoppedOnDisappear = false
+    /// 離れる直前に再生中だったかどうか。戻ってきたときに、止めて
+    /// いた場合は作り直したあとも止めたままにするため。
+    private var wasPlayingBeforeStop = true
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if stoppedOnDisappear {
+            // 上に重ねた画面 (ミュート設定など) から戻ってきたときは、
+            // 離れるときに止めた再生と実況コメントを再開する。
+            // コメントの接続は、止めた側を使い回さず新しく張り直す
+            // (止めた側に残っている張り直しの予約と重ならないため)。
+            stoppedOnDisappear = false
+            commentOverlay.start()
+            startStream()
+            if !wasPlayingBeforeStop {
+                pauseStream()
+            }
+            startCommentSession()
+            return
+        }
+        guard !commentSessionStarted else { return }
+        commentSessionStarted = true
+        startCommentSession()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // 題名の出し方だけ Web 版ヘッダー (14px 太字・テーマの文字色) に合わせる。
+        // 戻る操作と題名の置き場所は、今までのナビゲーションバーのまま (録画再生と同じ判断)。
+        let bar = navigationController?.navigationBar
+        bar?.tintColor = AppPalette.text
+        bar?.titleTextAttributes = [
+            .font: UIFont.scaledSystemFont(ofSize: 14, weight: .bold),
+            .foregroundColor: AppPalette.text,
+        ]
+        // 設定でデータ放送機能のオン/オフが変わっていたら、入り口の
+        // 出し分けと実行中の重ね合わせに反映する。
+        refreshDataBroadcastAvailability()
+        // パネルのタブの出し分けを、設定の変更に追いつかせる。
+        // 選択中のタブが隠れたら、表示も番組情報に倒す。
+        let selectedBeforeRefresh = selectedPanelTab
+        refreshPanelTabVisibility()
+        if selectedPanelTab != selectedBeforeRefresh {
+            applyPanelTab(selectedPanelTab, save: false)
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // ナビゲーションバーの見た目を標準へ戻す (この画面の間だけ変えているため)。
+        let bar = navigationController?.navigationBar
+        bar?.tintColor = nil
+        bar?.titleTextAttributes = nil
+        hideTimer?.invalidate()
+        hideTimer = nil
+        // 全画面のまま離れる場合は、向きを戻す要求の出し先を控えておく
+        // (離れた後はこの画面の窓が無くなるため)。
+        if isFullscreen {
+            fullscreenWindowScene = view.window?.windowScene
+        }
+        // 再生を止めるのは、離れることが確定してから viewDidDisappear で
+        // 行う (下のコメント参照)。ここでは軽い片付けだけ行う。
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // 全画面のまま画面を離れたときは、全画面へ入るときに出した
+        // 横向きへの要求が残り続けるため、端末の向きへ戻す要求を出す
+        // (全画面を閉じて離れる場合は、閉じる側ですでに済んでいる)。
+        if isFullscreen {
+            isFullscreen = false
+            // 設定パネルの置き方とリモコンの浮きボタンの下端も、
+            // 通常画面の形へ戻しておく。
+            applySettingsPanelPlacement()
+            remoteButtonBottomFullscreenConstraint?.isActive = false
+            remoteButtonBottomNormalConstraint?.isActive = true
+            navigationController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            restoreOrientation(on: fullscreenWindowScene)
+            fullscreenWindowScene = nil
+        }
+        // 離れることが確定してから止める。以前は viewWillDisappear
+        // (切り替わりの先頭) で止めていて、VLC を止める呼び出しが先頭で
+        // 走るため切り替わりごと固まり、スワイプを途中でやめた場合でも
+        // 止まってしまっていた (録画再生と同じ直し)。
+        hideRemotePanelImmediately()
+        stopDataBroadcast()
+        // 戻ってきたときに再開できるよう、止めることと、再生中だった
+        // かどうかを控えておく。
+        stoppedOnDisappear = true
+#if canImport(MobileVLCKit)
+        wasPlayingBeforeStop = vlcPlayer?.isPlaying ?? false
+#else
+        wasPlayingBeforeStop = false
+#endif
+        // 実況コメントの接続と流れる表示も止める。
+        commentSession?.stop()
+        commentOverlay.stop()
+        stopStream()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // 映像の高さ: 幅なりの 16:9 が下の領域の最低限 (タブ 50pt +
+        // パネル 120pt) を残して収まるならそのまま、収まらない
+        // (主に横向き) なら収まる高さまで縮める。
+        // 映像は VLC 側で全体が収まるように描かれるため、切れることはない。
+        // 全画面の間は高さの決まり自体を外しているため、ここでは触らない。
+        if !isFullscreen, let heightConstraint = videoHeightConstraint {
+            let ideal = view.bounds.width * 9.0 / 16.0
+            let available = view.bounds.height
+                - view.safeAreaInsets.top
+                - view.safeAreaInsets.bottom
+                - 170
+            let target = max(120, min(ideal, available))
+            if abs(heightConstraint.constant - target) > 0.5 {
+                heightConstraint.constant = target
+            }
+        }
+        // 全画面で設定パネルを開いている間は、高さの上限 (画面の
+        // 55%) を画面の大きさに追いつかせる (回転で高さが変わるため)。
+        if isFullscreen, settingsPanelOpen,
+           let heightConstraint = settingsPanelOverlayHeightConstraint {
+            let target = min(panelContentHeight, view.bounds.height * 0.55)
+            if abs(heightConstraint.constant - target) > 0.5 {
+                heightConstraint.constant = target
+            }
+        }
+        // 全画面でないときに縦向きと横向きを行き来したら、設定
+        // パネルの置き方 (下寄せ/固定) も画面の形に合わせて
+        // 決め直す。開いている間だけが対象 (閉じている間は、次に
+        // 開くときに決め直される)。
+        if !isFullscreen, settingsPanelOpen,
+           settingsPanelUsesBottomPlacement != settingsPanelBottomApplied {
+            applySettingsPanelPlacement()
+        }
+        // クロップの変形は枠の大きさで決まるため、配置のたびに
+        // 掛け直す (回転や全画面の切り替えで大きさが変わるため)。
+        applyCropTransform()
+        // 画面の大きさが変わったら (回転)、リモコンのパネルの
+        // ドラッグのずらしは既定へ戻す。
+        if view.bounds.size != remotePanelLayoutSize {
+            remotePanelLayoutSize = view.bounds.size
+            if remotePanelDragOffset != .zero {
+                resetRemotePanelDragOffset()
+            }
+        }
+    }
+
+    private func buildLayout() {
+        // MARK: 映像まわり (映像 + 下辺に重ねる操作帯)
+        videoArea.backgroundColor = .black
+        videoArea.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(videoArea)
+
+        videoView.backgroundColor = .black
+        videoView.translatesAutoresizingMaskIntoConstraints = false
+        videoArea.addSubview(videoView)
+        // 映像をタップしたら操作帯を出し入れする (Web 版と同じ作り)。
+        let tap = UITapGestureRecognizer(target: self, action: #selector(toggleControls))
+        videoView.addGestureRecognizer(tap)
+
+        // 再生・一時停止は下の帯から出し、映像の真ん中に置く
+        // (本家 Web 版の中央の並びと同じ置き場所。生放送には少し戻る/
+        // 少し進むの土台が無いため、真ん中に置くのはこの1つだけ)。
+        // 絵は 36、当たり判定は 64x64。
+        playPauseButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_pause", pointSize: 36, fallbackSystemName: "pause.fill"),
+            for: .normal
+        )
+        playPauseButton.tintColor = .white
+        playPauseButton.addTarget(self, action: #selector(togglePlayPause), for: .touchUpInside)
+        playPauseButton.translatesAutoresizingMaskIntoConstraints = false
+
+        // 操作帯には、放送中の番組の時刻 (左) と字幕・コメントの
+        // 切り替え (右) を置く (Web 版の操作帯の並びに相当。
+        // 字幕・コメントのボタンは録画と同じ顔ぶれ)。
+        liveTimeLabel.text = channel.program_present.map { programTimeText($0) } ?? ""
+        liveTimeLabel.textColor = AppPalette.text
+        liveTimeLabel.font = .scaledSystemFont(ofSize: 13, weight: .medium)
+        captionButton.addTarget(self, action: #selector(toggleCaptions), for: .touchUpInside)
+        updateCaptionButton()
+        commentButton.addTarget(self, action: #selector(toggleComments), for: .touchUpInside)
+        updateCommentButton()
+        // 全画面ボタンは、Web 版と同じく映像の右下 (操作帯の右端) に
+        // 重ねるアイコンボタンにする。全画面の間は元へ戻すアイコンに
+        // 変える (updateFullscreenEnterButton)。
+        fullscreenEnterButton.addTarget(self, action: #selector(toggleFullscreen), for: .touchUpInside)
+        updateFullscreenEnterButton()
+        // 設定ボタン (歯車)。再生中の設定パネルを開く。
+        settingsButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_setting", pointSize: 24,
+                                        fallbackSystemName: "gearshape.fill"),
+            for: .normal)
+        settingsButton.tintColor = .white
+        settingsButton.accessibilityLabel = "再生中の設定"
+        settingsButton.addTarget(self, action: #selector(toggleSettingsPanel), for: .touchUpInside)
+        // 再起動ボタン。本家 (PlayerController) は右側のボタンの
+        // 並びの一番左へ足しているため、アプリでも並びの先頭に置く。
+        restartButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_player_restart", pointSize: 24,
+                                        fallbackSystemName: "arrow.clockwise"),
+            for: .normal)
+        restartButton.tintColor = .white
+        restartButton.accessibilityLabel = "プレイヤーを再起動"
+        restartButton.addTarget(self, action: #selector(restartPlayer), for: .touchUpInside)
+        // 操作帯のボタンの箱は、本家 (DPlayer) と同じ 40pt 四方に
+        // する (当たり判定もこの箱が担う)。絵は右側のボタン群の
+        // 寸法 (24pt 相当) で各ボタンに設定する。箱同士の間隔は
+        // 本家と同じく置かない (並び側の spacing 0)。
+        for button in [restartButton, captureButton, captionButton, commentButton,
+                       settingsButton, fullscreenEnterButton] {
+            button.widthAnchor.constraint(equalToConstant: 40).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        }
+        // 撮影ボタン (カメラ)。切り替えの並びの先頭に置く。
+        // 撮影の結果・失敗は、映像の上の知らせで伝える。
+        captureButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_camera", pointSize: 24,
+                                        fallbackSystemName: "camera"),
+            for: .normal)
+        captureButton.tintColor = .white
+        captureButton.accessibilityLabel = "キャプチャ"
+        captureButton.addTarget(self, action: #selector(captureVideo), for: .touchUpInside)
+        captureController.onStateChanged = { [weak self] in self?.updateCaptureButton() }
+        captureController.onError = { [weak self] message in self?.showCaptureNotice(message) }
+        captureController.onResult = { [weak self] message in self?.showCaptureNotice(message) }
+        updateCaptureButton()
+        // 撮影の知らせの置き場所 (映像の上端寄り、操作の邪魔をしない)。
+        captureNoticeView.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+        captureNoticeView.layer.cornerRadius = 8
+        captureNoticeView.alpha = 0
+        captureNoticeView.isUserInteractionEnabled = false
+        captureNoticeView.translatesAutoresizingMaskIntoConstraints = false
+        captureNoticeLabel.textColor = .white
+        captureNoticeLabel.font = .scaledSystemFont(ofSize: 13, weight: .medium)
+        captureNoticeLabel.numberOfLines = 0
+        captureNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
+        captureNoticeView.addSubview(captureNoticeLabel)
+        videoArea.addSubview(captureNoticeView)
+        NSLayoutConstraint.activate([
+            captureNoticeView.topAnchor.constraint(equalTo: videoArea.topAnchor, constant: 12),
+            captureNoticeView.centerXAnchor.constraint(equalTo: videoArea.centerXAnchor),
+            captureNoticeView.leadingAnchor.constraint(
+                greaterThanOrEqualTo: videoArea.leadingAnchor, constant: 16),
+            captureNoticeView.trailingAnchor.constraint(
+                lessThanOrEqualTo: videoArea.trailingAnchor, constant: -16),
+            captureNoticeLabel.topAnchor.constraint(equalTo: captureNoticeView.topAnchor, constant: 8),
+            captureNoticeLabel.bottomAnchor.constraint(equalTo: captureNoticeView.bottomAnchor, constant: -8),
+            captureNoticeLabel.leadingAnchor.constraint(equalTo: captureNoticeView.leadingAnchor, constant: 12),
+            captureNoticeLabel.trailingAnchor.constraint(equalTo: captureNoticeView.trailingAnchor, constant: -12),
+        ])
+        let controlsRow = UIStackView(arrangedSubviews: [liveTimeLabel, UIView(), restartButton, captureButton, captionButton, commentButton, settingsButton, fullscreenEnterButton])
+        controlsRow.axis = .horizontal
+        // 本家はボタンの箱 (40pt) がそのまま並んで間隔を決める
+        // ため、並び自体の間隔は置かない。
+        controlsRow.spacing = 0
+        controlsRow.alignment = .center
+        controlsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        bottomGradient.translatesAutoresizingMaskIntoConstraints = false
+        videoArea.addSubview(bottomGradient)
+        controlsContainer.translatesAutoresizingMaskIntoConstraints = false
+        controlsContainer.addSubview(controlsRow)
+        videoArea.addSubview(controlsContainer)
+        // 真ん中の再生・一時停止は操作帯より上に置く (映像が低いときでも
+        // 帯に触れて押せなくならないように)。
+        videoArea.addSubview(playPauseButton)
+
+        // 字幕の重ね物 (映像の上に重ねる。操作は受けない)。
+        // 置き場所は変えないため、決まりは最初から有効にするだけ
+        // (全画面では領域が広がるのに合わせて、そのまま広がる)。
+        captionOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        videoArea.addSubview(captionOverlayView)
+        NSLayoutConstraint.activate([
+            captionOverlayView.topAnchor.constraint(equalTo: videoArea.topAnchor),
+            captionOverlayView.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            captionOverlayView.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            captionOverlayView.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+        ])
+
+        // 実況コメントの流れる表示の重ね物 (映像の上に重ねる。
+        // 操作は受けない)。字幕より下に置く (字幕が一番上)。
+        commentOverlay.translatesAutoresizingMaskIntoConstraints = false
+        videoArea.addSubview(commentOverlay)
+        NSLayoutConstraint.activate([
+            commentOverlay.topAnchor.constraint(equalTo: videoArea.topAnchor),
+            commentOverlay.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            commentOverlay.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            commentOverlay.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+        ])
+        // 字幕をコメントより上に戻す (この後ろに足した分だけ)。
+        videoArea.bringSubviewToFront(captionOverlayView)
+
+        // 全画面の上部帯 (終了ボタン + 局名)。全画面のときだけ出し、
+        // 操作帯と一緒に透明度で出し入れする (setControlsVisible)。
+        // 映像の領域の中で一番上に置く。
+        fsExitButton.setImage(
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)),
+            for: .normal
+        )
+        fsExitButton.tintColor = .white
+        fsExitButton.addTarget(self, action: #selector(exitFullscreen), for: .touchUpInside)
+        fsExitButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            fsExitButton.widthAnchor.constraint(equalToConstant: 44),
+            fsExitButton.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        fsNameLabel.text = channel.name
+        fsNameLabel.textColor = .white
+        fsNameLabel.font = .scaledSystemFont(ofSize: 16, weight: .bold)
+        fsNameLabel.numberOfLines = 1
+        fsNameLabel.lineBreakMode = .byTruncatingTail
+        fsNameLabel.shadowColor = UIColor.black.withAlphaComponent(0.6)
+        fsNameLabel.shadowOffset = CGSize(width: 0, height: 1)
+        fsTopGradient.translatesAutoresizingMaskIntoConstraints = false
+        fsTopGradient.isHidden = true
+        videoArea.addSubview(fsTopGradient)
+        fsTopBar.axis = .horizontal
+        fsTopBar.spacing = 12
+        fsTopBar.alignment = .center
+        fsTopBar.addArrangedSubview(fsExitButton)
+        fsTopBar.addArrangedSubview(fsNameLabel)
+        fsTopBar.translatesAutoresizingMaskIntoConstraints = false
+        fsTopBar.isHidden = true
+        videoArea.addSubview(fsTopBar)
+        NSLayoutConstraint.activate([
+            fsTopGradient.topAnchor.constraint(equalTo: videoArea.topAnchor),
+            fsTopGradient.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            fsTopGradient.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+            fsTopGradient.heightAnchor.constraint(equalToConstant: 66),
+            fsTopBar.topAnchor.constraint(equalTo: videoArea.safeAreaLayoutGuide.topAnchor, constant: 8),
+            fsTopBar.leadingAnchor.constraint(equalTo: videoArea.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            fsTopBar.trailingAnchor.constraint(equalTo: videoArea.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+        ])
+
+        // MARK: 映像の下の情報欄 (Web 版パネル)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.backgroundColor = AppPalette.background
+        view.addSubview(scrollView)
+
+        messageLabel.textColor = .systemYellow
+        messageLabel.font = .scaledSystemFont(ofSize: 12.5)
+        messageLabel.numberOfLines = 0
+        messageLabel.isHidden = true
+
+        // 局の並び (生放送パネルでは先頭): ロゴ 58x32 (角丸 3pt) + Ch 番号 16.5pt + 局名 18pt。
+        logoImageView.backgroundColor = AppPalette.placeholder
+        logoImageView.contentMode = .scaleAspectFill
+        logoImageView.clipsToBounds = true
+        logoImageView.layer.cornerRadius = 3
+        channelNumberLabel.text = channel.channel_number.map { "Ch: \($0)" } ?? "Ch: --"
+        channelNumberLabel.textColor = AppPalette.text
+        channelNumberLabel.font = .scaledSystemFont(ofSize: 16.5)
+        channelNumberLabel.setContentHuggingPriority(.required, for: .horizontal)
+        channelNameLabel.text = channel.name
+        channelNameLabel.textColor = AppPalette.text
+        channelNameLabel.font = .scaledSystemFont(ofSize: 18)
+        channelNameLabel.numberOfLines = 1
+        channelNameLabel.lineBreakMode = .byTruncatingTail
+        let broadcasterRow = UIStackView(arrangedSubviews: [logoImageView, channelNumberLabel, channelNameLabel])
+        broadcasterRow.axis = .horizontal
+        broadcasterRow.spacing = 5
+        broadcasterRow.alignment = .center
+        broadcasterRow.setCustomSpacing(12, after: logoImageView)
+        NSLayoutConstraint.activate([
+            logoImageView.widthAnchor.constraint(equalToConstant: 58),
+            logoImageView.heightAnchor.constraint(equalToConstant: 32),
+        ])
+        loadChannelLogo()
+
+        // 番組名: パネルの見出し (19pt 太字)。
+        infoTitleLabel.text = channel.program_present?.title
+        infoTitleLabel.textColor = AppPalette.text
+        infoTitleLabel.font = .scaledSystemFont(ofSize: 19, weight: .bold)
+        infoTitleLabel.numberOfLines = 0
+
+        // 番組の時刻: 14pt、色は text-darken-1。
+        infoTimeLabel.text = channel.program_present.map { programTimeText($0) } ?? ""
+        infoTimeLabel.textColor = AppPalette.metaText
+        infoTimeLabel.font = .scaledSystemFont(ofSize: 14)
+
+        // 説明: 12pt、行間 168% 相当、色は text-darken-1。
+        if let description = channel.program_present?.description, !description.isEmpty {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 12 * 0.68
+            descriptionLabel.attributedText = NSAttributedString(string: description, attributes: [
+                .font: UIFont.scaledSystemFont(ofSize: 12),
+                .foregroundColor: AppPalette.metaText,
+                .paragraphStyle: paragraph,
+            ])
+        }
+        descriptionLabel.numberOfLines = 0
+
+        // 勢い・視聴数: 12.5pt、色は text-darken-1。
+        var statusParts: [String] = []
+        statusParts.append("勢い: \(channel.jikkyo_force.map(String.init) ?? "--") コメ/分")
+        statusParts.append("視聴数: \(channel.viewer_count.map(String.init) ?? "--")")
+        statusLabel.text = statusParts.joined(separator: "　")
+        statusLabel.textColor = AppPalette.metaText
+        statusLabel.font = .scaledSystemFont(ofSize: 12.5)
+        statusLabel.numberOfLines = 0
+
+        // 次の番組 (NEXT): 見出し + 題名 + 時刻。
+        nextHeaderLabel.text = "NEXT"
+        nextHeaderLabel.textColor = AppPalette.text
+        nextHeaderLabel.font = .scaledSystemFont(ofSize: 12.5, weight: .bold)
+        nextTitleLabel.text = channel.program_following?.title
+        nextTitleLabel.textColor = AppPalette.text
+        nextTitleLabel.font = .scaledSystemFont(ofSize: 13.5)
+        nextTitleLabel.numberOfLines = 0
+        nextTimeLabel.text = channel.program_following.map { programTimeText($0) } ?? ""
+        nextTimeLabel.textColor = AppPalette.metaText
+        nextTimeLabel.font = .scaledSystemFont(ofSize: 12)
+        let hasNext = channel.program_following != nil
+        for label in [nextHeaderLabel, nextTitleLabel, nextTimeLabel] {
+            label.isHidden = !hasNext
+        }
+
+        // 画質・モバイル回線向け画質・音声のみ再生は、本家と同じく
+        // 設定パネル (歯車) の中だけに置き、情報欄にはボタンを出さない
+        // (パネル側の行は buildSettingsPanelRows に同じ受け口がある)。
+
+        // データ放送の重ね合わせ。入り口は情報欄の右下に浮かせた丸ボタン
+        // (Web 版の浮きボタンと同じ: 48x48 の円、地は panel、余白 16)。
+        // 押すとリモコンのパネルが出る。データ放送の開始はパネルの
+        // 「データ」ボタンから行う (テレビで dボタンを押して開くのと
+        // 同じ入り口)。パネル本体は buildRemotePanel() で作る。
+        // データ放送は素のサーバーの機能なので、改造版サーバーの
+        // 機能のトグルの対象にはしない。ただし設定 (設定 → データ放送)
+        // でデータ放送機能がオフのときは、入り口自体を出さない。
+        remoteFloatingButton.setImage(
+            UIImage(systemName: "appletvremote.gen4.fill",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 25))
+                ?? UIImage(systemName: "tv", withConfiguration: UIImage.SymbolConfiguration(pointSize: 25)),
+            for: .normal
+        )
+        remoteFloatingButton.tintColor = AppPalette.text
+        remoteFloatingButton.backgroundColor = AppPalette.panel
+        remoteFloatingButton.layer.cornerRadius = 24
+        remoteFloatingButton.layer.shadowColor = UIColor.black.cgColor
+        remoteFloatingButton.layer.shadowOpacity = 0.3
+        remoteFloatingButton.layer.shadowRadius = 6
+        remoteFloatingButton.layer.shadowOffset = CGSize(width: 0, height: 3)
+        remoteFloatingButton.accessibilityLabel = "リモコン"
+        remoteFloatingButton.addTarget(self, action: #selector(showRemotePanel), for: .touchUpInside)
+        remoteFloatingButton.translatesAutoresizingMaskIntoConstraints = false
+        remoteFloatingButton.isHidden = !SettingsStore.shared.dataBroadcastingEnabled
+
+        let infoStack = UIStackView(arrangedSubviews: [
+            messageLabel, broadcasterRow, infoTitleLabel, infoTimeLabel, descriptionLabel,
+            statusLabel, nextHeaderLabel, nextTitleLabel, nextTimeLabel,
+        ])
+        infoStack.axis = .vertical
+        infoStack.spacing = 12
+        infoStack.isLayoutMarginsRelativeArrangement = true
+        infoStack.layoutMargins = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
+        infoStack.translatesAutoresizingMaskIntoConstraints = false
+        // Web 版パネルの余白: 番組名は局の並びから 16pt、時刻は 8pt、説明は 12pt。
+        infoStack.setCustomSpacing(16, after: broadcasterRow)
+        infoStack.setCustomSpacing(8, after: infoTitleLabel)
+        infoStack.setCustomSpacing(16, after: statusLabel)
+        infoStack.setCustomSpacing(4, after: nextHeaderLabel)
+        infoStack.setCustomSpacing(2, after: nextTitleLabel)
+        infoStack.setCustomSpacing(16, after: nextTimeLabel)
+        scrollView.addSubview(infoStack)
+
+        // 映像の高さは viewDidLayoutSubviews で決める (16:9 と画面に収まる高さの小さい方)。
+        let heightConstraint = videoArea.heightAnchor.constraint(equalToConstant: 200)
+        videoHeightConstraint = heightConstraint
+
+        // 映像の枠は置き場所を変えないため、決まりは最初から
+        // 有効にするだけ (全画面では領域が広がるのに合わせて広がる)。
+        NSLayoutConstraint.activate([
+            videoView.topAnchor.constraint(equalTo: videoArea.topAnchor),
+            videoView.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            videoView.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            videoView.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+        ])
+
+        // MARK: パネルのタブと、チャンネル/コメントのパネル
+        // パネル本体は、置き場所の決まり (この後の activate) より先に
+        // 画面へ足しておく。足す前に決まりだけを有効にすると、共通の
+        // 親を持たない部品同士の決まりとして例外になり、画面を開いた
+        // 直後に落ちる (0.17〜0.20 で発生した不具合の原因)。
+        buildPanelTabBar()
+        buildChannelPanel()
+        buildCommentPanel()
+        // Twitter タブの中身 (録画側と共用の部品)。お知らせはこの
+        // 画面のメッセージ表示へつなぐ。局タグの初期値のため、
+        // 文脈には今のチャンネル名を渡す。
+        twitterPanel.isHidden = true
+        twitterPanel.translatesAutoresizingMaskIntoConstraints = false
+        twitterPanel.context = TwitterPanelView.Context(channelName: channel.name)
+        twitterPanel.onNotice = { [weak self] text in
+            self?.messageLabel.text = text
+        }
+        view.addSubview(twitterPanel)
+
+        // 縦向きで設定を開いたときに後ろを薄暗くする覆い。設定
+        // パネルより先に足し、パネルの下に重なるようにする。
+        // 最初は隠しておき、下寄せの置き方で開いたときだけ出す。
+        settingsCoverView.backgroundColor = UIColor(white: 0, alpha: 0.5)
+        settingsCoverView.translatesAutoresizingMaskIntoConstraints = false
+        settingsCoverView.isHidden = true
+        settingsCoverView.addGestureRecognizer(
+            UITapGestureRecognizer(target: self, action: #selector(settingsCoverTapped)))
+        view.addSubview(settingsCoverView)
+        NSLayoutConstraint.activate([
+            settingsCoverView.topAnchor.constraint(equalTo: view.topAnchor),
+            settingsCoverView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            settingsCoverView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            settingsCoverView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+
+        // 再生中の設定パネル。リモコンの部品よりは下、パネル類よりは
+        // 上に出るよう、この時点で画面へ足す。置き場所は3通り
+        // (横向きの通常画面では映像の下へ固定、縦向きの通常画面では
+        // 画面の下に寄せて重ね、全画面では映像へ重ねる浮き箱) を
+        // 控えに持ち、開閉と画面の形に合わせて入れ替える
+        // (applySettingsPanelPlacement)。
+        settingsPanel.translatesAutoresizingMaskIntoConstraints = false
+        settingsPanel.isHidden = true
+        settingsPanel.clipsToBounds = true
+        settingsPanel.onClose = { [weak self] in self?.closeSettingsPanel() }
+        view.addSubview(settingsPanel)
+        let dockedHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
+        settingsPanelDockedHeightConstraint = dockedHeight
+        settingsPanelDockedConstraints = [
+            settingsPanel.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            settingsPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            settingsPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            dockedHeight,
+        ]
+        let overlayHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
+        settingsPanelOverlayHeightConstraint = overlayHeight
+        settingsPanelOverlayConstraints = [
+            // 全画面の浮き箱は、本家 (DPlayer) の設定箱の寸法
+            // (幅 210pt・下 64pt) に合わせる。右側はリモコンの
+            // 浮きボタンの居場所を空けるため、本家の右 20pt では
+            // なく 80pt のままにする。
+            settingsPanel.widthAnchor.constraint(equalToConstant: 210),
+            settingsPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -80),
+            settingsPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -64),
+            settingsPanel.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 64),
+            overlayHeight,
+        ]
+        let bottomHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
+        settingsPanelBottomHeightConstraint = bottomHeight
+        settingsPanelBottomConstraints = [
+            // 縦向きの下寄せは、本家のスマホ縦の形 (画面の下側に
+            // 重なり、後ろは暗い覆い、映像は上に出たまま) に合わせ、
+            // 左右いっぱい・下はセーフエリア分・高さは中身に合わせる。
+            settingsPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            settingsPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            settingsPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottomHeight,
+        ]
+        // パネル類の上端は、固定の出し方では設定パネルの下端に
+        // 付け、下寄せと全画面では映像の下端に付ける。
+        panelTopPanelConstraints = [
+            scrollView.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+            channelPanel.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+            commentPanel.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+            twitterPanel.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+        ]
+        panelTopVideoConstraints = [
+            scrollView.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            channelPanel.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            commentPanel.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            twitterPanel.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
+        ]
+
+        // L字画面のクロップの調整パネル。設定パネルと全く同じ枠に
+        // 重ねて出す (枠の決まりは設定パネル側が持つ)。
+        cropPanel.translatesAutoresizingMaskIntoConstraints = false
+        cropPanel.isHidden = true
+        cropPanel.clipsToBounds = true
+        cropPanel.onBack = { [weak self] in self?.closeCropPanel() }
+        cropPanel.onValuesChanged = { [weak self] values in
+            guard let self else { return }
+            SettingsStore.shared.lshapedScreenCrop = values
+            self.applyCropTransform()
+        }
+        view.addSubview(cropPanel)
+        NSLayoutConstraint.activate([
+            cropPanel.topAnchor.constraint(equalTo: settingsPanel.topAnchor),
+            cropPanel.bottomAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+            cropPanel.leadingAnchor.constraint(equalTo: settingsPanel.leadingAnchor),
+            cropPanel.trailingAnchor.constraint(equalTo: settingsPanel.trailingAnchor),
+        ])
+
+        // 映像の領域の上端の決まりは控えに持ち、全画面へ移るときに
+        // 画面いっぱいの決まり (下) へ切り替える。
+        let areaTop = videoArea.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor)
+        videoAreaTopConstraint = areaTop
+        videoAreaFullscreenConstraints = [
+            videoArea.topAnchor.constraint(equalTo: view.topAnchor),
+            videoArea.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ]
+        NSLayoutConstraint.activate([
+            areaTop,
+            videoArea.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            videoArea.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            heightConstraint,
+            bottomGradient.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            bottomGradient.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+            bottomGradient.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            // グラデーションの影は、本家のスマホ向けの値 (66pt)
+            // まで。ぼかしは使わない。
+            bottomGradient.heightAnchor.constraint(equalToConstant: 66),
+            controlsContainer.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            controlsContainer.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+            controlsContainer.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            // 操作帯は本家 (DPlayer) と同じく 50pt + 下の余白 6pt。
+            controlsContainer.heightAnchor.constraint(equalToConstant: 56),
+            controlsRow.leadingAnchor.constraint(equalTo: controlsContainer.leadingAnchor, constant: 16),
+            controlsRow.trailingAnchor.constraint(equalTo: controlsContainer.trailingAnchor, constant: -16),
+            controlsRow.centerYAnchor.constraint(equalTo: controlsContainer.centerYAnchor),
+            playPauseButton.centerXAnchor.constraint(equalTo: videoArea.centerXAnchor),
+            playPauseButton.centerYAnchor.constraint(equalTo: videoArea.centerYAnchor),
+            playPauseButton.widthAnchor.constraint(equalToConstant: 64),
+            playPauseButton.heightAnchor.constraint(equalToConstant: 64),
+            // パネルのタブは画面の最下部に固定する。
+            panelTabBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            panelTabBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            panelTabBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            panelTabBar.heightAnchor.constraint(equalToConstant: 50),
+            // パネル類は、映像 (固定の出し方では開いた設定パネル) の
+            // 下からタブの上までの間を使う。上端の決まりは置き方に
+            // 合わせて入れ替えるため、ここには入れない。
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: panelTabBar.topAnchor),
+            channelPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            channelPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            channelPanel.bottomAnchor.constraint(equalTo: panelTabBar.topAnchor),
+            commentPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            commentPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            commentPanel.bottomAnchor.constraint(equalTo: panelTabBar.topAnchor),
+            twitterPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            twitterPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            twitterPanel.bottomAnchor.constraint(equalTo: panelTabBar.topAnchor),
+            infoStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            infoStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            infoStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            infoStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            infoStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+        ])
+
+        // 設定パネルの固定の決まりは、閉じている間 (高さ 0) も有効に
+        // しておく (パネル類の上端が設定パネルの下端に付くため)。
+        // パネル類の上端も、最初は固定の出し方に合わせた決まりを
+        // 有効にする (置き方が替わるたびに入れ替える)。
+        NSLayoutConstraint.activate(settingsPanelDockedConstraints)
+        NSLayoutConstraint.activate(panelTopPanelConstraints)
+
+        // リモコンの浮きボタンは情報欄の右下に浮かせる (映像には重ねない)。
+        // タブが画面の最下部へ移ったため、通常画面ではタブの上の右下に
+        // 置く (情報欄の中での相対位置は今までと同じ)。全画面では、
+        // 映像の下端に重なる操作の帯 (高さ 56) の右端に全画面ボタンが
+        // あるため、同じ右下に置くと重なって全画面ボタンが半分隠れて
+        // しまう。帯の1段上 (帯の上端の 16 上) の右下に浮かせ、
+        // 全画面の入り抜けで入れ替える。
+        let remoteBottomNormal = remoteFloatingButton.bottomAnchor.constraint(
+            equalTo: panelTabBar.topAnchor, constant: -16)
+        remoteButtonBottomNormalConstraint = remoteBottomNormal
+        let remoteBottomFullscreen = remoteFloatingButton.bottomAnchor.constraint(
+            equalTo: controlsContainer.topAnchor, constant: -16)
+        remoteButtonBottomFullscreenConstraint = remoteBottomFullscreen
+        view.addSubview(remoteFloatingButton)
+        NSLayoutConstraint.activate([
+            remoteFloatingButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            remoteBottomNormal,
+            remoteFloatingButton.widthAnchor.constraint(equalToConstant: 48),
+            remoteFloatingButton.heightAnchor.constraint(equalToConstant: 48),
+        ])
+
+        // リモコンのパネルと幕は、開いたときに一番上へ来るよう最後に足す。
+        buildRemotePanel()
+    }
+
+    /// 局ロゴを読み込む (取れなければ読み込み前の地のまま)。
+    private func loadChannelLogo() {
+        let channelID = channel.id
+        Task { [weak self] in
+            guard let data = try? await APIClient.shared.fetchChannelLogo(channelID: channelID),
+                  let image = UIImage(data: data) else { return }
+            self?.logoImageView.image = image
+        }
+    }
+
+    /// 番組の時刻表示 (Web 版パネルの時刻と同じ形)。
+    private func programTimeText(_ program: LiveProgram) -> String {
+        guard let start = program.startDate, let end = program.endDate else {
+            return program.timeRangeText
+        }
+        return "\(TimeFormat.dateTime(start)) ～ \(TimeFormat.hourMinute(end))"
+    }
+
+    // MARK: - パネルのタブ (番組情報/チャンネル/コメント)
+
+    /// パネルのタブの帯を作る (録画再生の情報欄のタブと同じ形:
+    /// 絵の上に文字の縦並び、選択中は primary の色と地)。
+    private func buildPanelTabBar() {
+        panelTabBar.backgroundColor = AppPalette.background
+        panelTabBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(panelTabBar)
+        buildPanelTabButton(programTabButton, iconView: programTabIconView,
+                            titleLabel: programTabTitleLabel,
+                            selectionBackground: programTabSelectionBackground,
+                            assetName: "ic_fa_info_circle", fallbackSymbol: "info.circle",
+                            title: "番組情報",
+                            action: #selector(selectProgramTab))
+        buildPanelTabButton(channelTabButton, iconView: channelTabIconView,
+                            titleLabel: channelTabTitleLabel,
+                            selectionBackground: channelTabSelectionBackground,
+                            assetName: "ic_fa_broadcast_tower", fallbackSymbol: "antenna.radiowaves.left.and.right",
+                            title: "チャンネル",
+                            action: #selector(selectChannelTab))
+        buildPanelTabButton(commentTabButton, iconView: commentTabIconView,
+                            titleLabel: commentTabTitleLabel,
+                            selectionBackground: commentTabSelectionBackground,
+                            assetName: "ic_bi_chat_left_text_fill", fallbackSymbol: "text.bubble.fill",
+                            title: "コメント",
+                            action: #selector(selectCommentTab))
+        buildPanelTabButton(twitterTabButton, iconView: twitterTabIconView,
+                            titleLabel: twitterTabTitleLabel,
+                            selectionBackground: twitterTabSelectionBackground,
+                            assetName: "ic_fa_twitter", fallbackSymbol: "at",
+                            title: "Twitter",
+                            action: #selector(selectTwitterTab))
+        panelTabStack.axis = .horizontal
+        panelTabStack.distribution = .fillEqually
+        panelTabStack.translatesAutoresizingMaskIntoConstraints = false
+        panelTabBar.addSubview(panelTabStack)
+        let divider = UIView()
+        divider.backgroundColor = AppPalette.pressed
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        panelTabBar.addSubview(divider)
+        NSLayoutConstraint.activate([
+            panelTabStack.topAnchor.constraint(equalTo: panelTabBar.topAnchor),
+            panelTabStack.leadingAnchor.constraint(equalTo: panelTabBar.leadingAnchor),
+            panelTabStack.trailingAnchor.constraint(equalTo: panelTabBar.trailingAnchor),
+            panelTabStack.bottomAnchor.constraint(equalTo: panelTabBar.bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: panelTabBar.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: panelTabBar.trailingAnchor),
+            // 区切り線はタブの上辺に引く (タブは画面の最下部に固定する
+            // ため、上に来るパネルとの境が上辺になる)。
+            divider.topAnchor.constraint(equalTo: panelTabBar.topAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 1),
+        ])
+    }
+
+    /// パネルのタブボタンの中身 (絵の上に文字の縦並び) を作る。
+    private func buildPanelTabButton(_ button: RippleButton, iconView: UIImageView,
+                                     titleLabel: UILabel, selectionBackground: UIView,
+                                     assetName: String, fallbackSymbol: String,
+                                     title: String,
+                                     action: Selector) {
+        // 選択中のタブの後ろに敷く地 (Web 版 Panel.vue のスマホ縦の
+        // 指定: ボタンの箱 幅 77px・高さ 38px・角丸 5px、地 #5B2D3C)。
+        // 選択中だけ出す (出し分けは updatePanelTabButtons)。
+        selectionBackground.backgroundColor = AppPalette.panelTabSelection
+        selectionBackground.layer.cornerRadius = 5
+        selectionBackground.isHidden = true
+        selectionBackground.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(selectionBackground)
+        // 絵は本家のパネルのタブと同じ絵を同梱素材から出す
+        // (大きさは従来のまま)。
+        iconView.image = UIImage.bundledTemplateIcon(
+            named: assetName, pointSize: 19, fallbackSystemName: fallbackSymbol)
+        iconView.contentMode = .scaleAspectFit
+        titleLabel.text = title
+        titleLabel.font = .scaledSystemFont(ofSize: 10.5)
+        titleLabel.textAlignment = .center
+        let stack = UIStackView(arrangedSubviews: [iconView, titleLabel])
+        stack.axis = .vertical
+        stack.spacing = 2
+        stack.alignment = .center
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(stack)
+        NSLayoutConstraint.activate([
+            selectionBackground.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            selectionBackground.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            selectionBackground.widthAnchor.constraint(equalToConstant: 77),
+            selectionBackground.heightAnchor.constraint(equalToConstant: 38),
+            stack.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+        ])
+        button.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    /// タブごとのボタン一式 (並びの組み直しと色の付け直しで使う)。
+    private func panelTabParts(_ tab: PanelTab)
+        -> (button: RippleButton, iconView: UIImageView, titleLabel: UILabel, selectionBackground: UIView) {
+        switch tab {
+        case .program:
+            return (programTabButton, programTabIconView, programTabTitleLabel, programTabSelectionBackground)
+        case .channel:
+            return (channelTabButton, channelTabIconView, channelTabTitleLabel, channelTabSelectionBackground)
+        case .comment:
+            return (commentTabButton, commentTabIconView, commentTabTitleLabel, commentTabSelectionBackground)
+        case .twitter:
+            return (twitterTabButton, twitterTabIconView, twitterTabTitleLabel, twitterTabSelectionBackground)
+        }
+    }
+
+    /// タブを設定の出し分けで出すかどうか。番組情報はパネルの
+    /// 土台として常に出す。追加タブ (Twitter) は、段階的な公開の
+    /// 解放が済んだ端末でのみ出す。
+    private func isPanelTabVisible(_ tab: PanelTab) -> Bool {
+        switch tab {
+        case .program: return true
+        case .channel: return SettingsStore.shared.panelShowChannelTab
+        case .comment: return SettingsStore.shared.panelShowCommentTab
+        case .twitter: return SettingsStore.shared.extraPanelTabsUnlocked
+            && SettingsStore.shared.panelShowTwitterTab
+        }
+    }
+
+    /// タブの並びを、実物があるタブ × 設定の出し分けで組み直す。
+    /// 選択中のタブが隠れたら、番組情報に倒す (番組情報は常に出る)。
+    private func refreshPanelTabVisibility() {
+        for arranged in panelTabStack.arrangedSubviews {
+            panelTabStack.removeArrangedSubview(arranged)
+            arranged.removeFromSuperview()
+        }
+        for tab in availablePanelTabs where isPanelTabVisible(tab) {
+            panelTabStack.addArrangedSubview(panelTabParts(tab).button)
+        }
+        if !availablePanelTabs.contains(selectedPanelTab) || !isPanelTabVisible(selectedPanelTab) {
+            selectedPanelTab = .program
+        }
+        updatePanelTabButtons()
+    }
+
+    /// タブの色と地を選択状態に合わせる (選択中は primary の色と
+    /// 地 #5B2D3C、他は通常の文字色で地なし)。
+    private func updatePanelTabButtons() {
+        for tab in availablePanelTabs {
+            let parts = panelTabParts(tab)
+            let color = tab == selectedPanelTab ? AppPalette.accent : AppPalette.text
+            parts.iconView.tintColor = color
+            parts.titleLabel.textColor = color
+            parts.selectionBackground.isHidden = tab != selectedPanelTab
+        }
+    }
+
+    @objc private func selectProgramTab() { applyPanelTab(.program) }
+    @objc private func selectChannelTab() { applyPanelTab(.channel) }
+    @objc private func selectCommentTab() { applyPanelTab(.comment) }
+    @objc private func selectTwitterTab() { applyPanelTab(.twitter) }
+
+    /// パネルを切り替える。切り替えの状態は利用者設定に保存し、
+    /// 次に開いたとき (と Web 版) に引き継ぐ。
+    private func applyPanelTab(_ tab: PanelTab, save: Bool = true) {
+        selectedPanelTab = tab
+        if save {
+            var settings = SyncedSettingsStore.shared.current
+            if settings.tvPanelActiveTab != tab.rawValue {
+                settings.tvPanelActiveTab = tab.rawValue
+                SyncedSettingsStore.shared.update(settings)
+            }
+        }
+        scrollView.isHidden = tab != .program
+        channelPanel.isHidden = tab != .channel
+        commentPanel.isHidden = tab != .comment
+        twitterPanel.isHidden = tab != .twitter
+        twitterPanel.setActive(tab == .twitter)
+        updatePanelTabButtons()
+        updateRemoteButtonVisibility()
+        if tab == .channel {
+            loadChannelPanelIfNeeded()
+        }
+        if tab == .comment {
+            commentFollow = true
+            commentJumpButton.isHidden = true
+            scrollCommentListToBottom(animated: false)
+        }
+    }
+
+    /// リモコンの浮きボタンの出し分け。Web 版と同じく、番組情報か
+    /// チャンネルのパネルを開いているときだけ出す (コメントと
+    /// Twitter のパネルでは出さない)。データ放送機能がオフのときは
+    /// 常に出さない。
+    private func updateRemoteButtonVisibility() {
+        let showsPanel = selectedPanelTab == .program || selectedPanelTab == .channel
+        remoteFloatingButton.isHidden =
+            !(SettingsStore.shared.dataBroadcastingEnabled && showsPanel)
+    }
+
+    // MARK: - チャンネルパネル
+
+    private func buildChannelPanel() {
+        channelPanel.backgroundColor = AppPalette.background
+        channelPanel.isHidden = true
+        channelPanel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(channelPanel)
+
+        channelCategoryScrollView.showsHorizontalScrollIndicator = false
+        channelCategoryScrollView.translatesAutoresizingMaskIntoConstraints = false
+        channelCategoryStack.axis = .horizontal
+        channelCategoryStack.spacing = 8
+        channelCategoryStack.alignment = .center
+        channelCategoryStack.isLayoutMarginsRelativeArrangement = true
+        channelCategoryStack.layoutMargins = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        channelCategoryStack.translatesAutoresizingMaskIntoConstraints = false
+        channelCategoryScrollView.addSubview(channelCategoryStack)
+
+        channelStatusLabel.textColor = AppPalette.metaText
+        channelStatusLabel.font = .scaledSystemFont(ofSize: 12.5)
+        channelStatusLabel.numberOfLines = 0
+        let statusWrap = UIView()
+        statusWrap.isHidden = true
+        statusWrap.translatesAutoresizingMaskIntoConstraints = false
+        channelStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusWrap.addSubview(channelStatusLabel)
+        NSLayoutConstraint.activate([
+            channelStatusLabel.topAnchor.constraint(equalTo: statusWrap.topAnchor, constant: 4),
+            channelStatusLabel.bottomAnchor.constraint(equalTo: statusWrap.bottomAnchor, constant: -4),
+            channelStatusLabel.leadingAnchor.constraint(equalTo: statusWrap.leadingAnchor, constant: 16),
+            channelStatusLabel.trailingAnchor.constraint(equalTo: statusWrap.trailingAnchor, constant: -16),
+        ])
+        channelPanelStatusWrap = statusWrap
+
+        channelTableView.dataSource = self
+        channelTableView.delegate = self
+        channelTableView.register(LiveChannelCell.self, forCellReuseIdentifier: LiveChannelCell.reuseID)
+        channelTableView.rowHeight = UITableView.automaticDimension
+        channelTableView.estimatedRowHeight = 172
+        channelTableView.backgroundColor = AppPalette.background
+        channelTableView.separatorStyle = .none
+        channelTableView.translatesAutoresizingMaskIntoConstraints = false
+
+        // 一覧の左右スワイプでも分類を切り替えられるようにする
+        // (生放送一覧と揃える)。しぐさは一覧に付け、縦スクロールは
+        // このしぐさが不成立になるまで待つ (横のときだけ成立する
+        // 判定は gestureRecognizerShouldBegin 側)。
+        channelGroupSwipePan.addTarget(self, action: #selector(handleChannelGroupSwipe(_:)))
+        channelGroupSwipePan.delegate = self
+        channelTableView.addGestureRecognizer(channelGroupSwipePan)
+        channelTableView.panGestureRecognizer.require(toFail: channelGroupSwipePan)
+
+        let stack = UIStackView(arrangedSubviews: [
+            channelCategoryScrollView, statusWrap, channelTableView,
+        ])
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        channelPanel.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: channelPanel.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: channelPanel.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: channelPanel.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: channelPanel.trailingAnchor),
+            channelCategoryScrollView.heightAnchor.constraint(equalToConstant: 44),
+            channelCategoryStack.topAnchor.constraint(
+                equalTo: channelCategoryScrollView.contentLayoutGuide.topAnchor),
+            channelCategoryStack.bottomAnchor.constraint(
+                equalTo: channelCategoryScrollView.contentLayoutGuide.bottomAnchor),
+            channelCategoryStack.leadingAnchor.constraint(
+                equalTo: channelCategoryScrollView.contentLayoutGuide.leadingAnchor),
+            channelCategoryStack.trailingAnchor.constraint(
+                equalTo: channelCategoryScrollView.contentLayoutGuide.trailingAnchor),
+            channelCategoryStack.heightAnchor.constraint(
+                equalTo: channelCategoryScrollView.frameLayoutGuide.heightAnchor),
+        ])
+    }
+
+    /// チャンネルパネルの状態の文を出す (nil で消す)。
+    private func setChannelStatus(_ text: String?) {
+        channelStatusLabel.text = text
+        channelPanelStatusWrap?.isHidden = text == nil
+    }
+
+    /// チャンネルパネルを初めて開いたときに、一覧を取りに行く。
+    /// 取得済みの印は成功したときにだけ立てる。失敗しても取得済みに
+    /// してしまうと、この画面を開いている間は二度と取り直せず、
+    /// パネルが空のままになるため。取得中の重なりは別の印で防ぐ。
+    private func loadChannelPanelIfNeeded() {
+        guard !channelPanelLoaded, !channelPanelLoading else { return }
+        channelPanelLoading = true
+        setChannelStatus("読み込み中…")
+        Task { [weak self] in
+            do {
+                let response = try await APIClient.shared.fetchChannels()
+                guard let self else { return }
+                self.channelPanelLoading = false
+                self.channelPanelLoaded = true
+                self.channelResponse = response
+                self.setChannelStatus(nil)
+                self.rebuildChannelGroups()
+            } catch {
+                self?.channelPanelLoading = false
+                self?.setChannelStatus("チャンネルを取得できませんでした。")
+            }
+        }
+    }
+
+    /// 取得したチャンネルを、ピン留め + 放送の種類ごとの分類に組み直す
+    /// (生放送一覧の画面と同じ並び・絞り込み)。
+    private func rebuildChannelGroups() {
+        guard let response = channelResponse else { return }
+        let synced = SyncedSettingsStore.shared.current
+        let sortByForce = synced.tvChannelSortByJikkyoForce
+        let allChannels = response.groups.flatMap { $0.channels }
+        var pinned = synced.pinnedChannelIDs.compactMap { id in
+            allChannels.first { $0.id == id }
+        }
+        if sortByForce {
+            pinned = pinned.enumerated().sorted { lhs, rhs in
+                let lhsForce = lhs.element.jikkyo_force ?? 0
+                let rhsForce = rhs.element.jikkyo_force ?? 0
+                if lhsForce != rhsForce { return lhsForce > rhsForce }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        }
+        var newGroups: [(type: String, channels: [LiveChannel])] = [("PINNED", pinned)]
+        for group in response.groups {
+            var channels = group.channels.filter { $0.is_display ?? true }
+            if sortByForce {
+                channels = channels.enumerated().sorted { lhs, rhs in
+                    let lhsForce = lhs.element.jikkyo_force ?? 0
+                    let rhsForce = rhs.element.jikkyo_force ?? 0
+                    if lhsForce != rhsForce { return lhsForce > rhsForce }
+                    return lhs.offset < rhs.offset
+                }.map(\.element)
+            }
+            if !channels.isEmpty {
+                newGroups.append((type: group.type, channels: channels))
+            }
+        }
+        // 表示中の分類はなるべく保つ。最初は、今見ているチャンネルの
+        // 分類を出す。
+        let previousType = channelGroups.indices.contains(selectedChannelGroupIndex)
+            ? channelGroups[selectedChannelGroupIndex].type : nil
+        channelGroups = newGroups
+        if let previousType, let index = newGroups.firstIndex(where: { $0.type == previousType }) {
+            selectedChannelGroupIndex = index
+        } else if let index = newGroups.firstIndex(where: { group in
+            group.channels.contains { $0.id == channel.id }
+        }) {
+            selectedChannelGroupIndex = index
+        } else {
+            selectedChannelGroupIndex = 0
+        }
+        rebuildChannelCategoryChips()
+        channelTableView.reloadData()
+    }
+
+    /// 分類の切り替えの帯を作り直す。
+    private func rebuildChannelCategoryChips() {
+        for arranged in channelCategoryStack.arrangedSubviews {
+            channelCategoryStack.removeArrangedSubview(arranged)
+            arranged.removeFromSuperview()
+        }
+        for (index, group) in channelGroups.enumerated() {
+            let button = RippleButton()
+            button.setTitle(Self.channelGroupTitle(group.type), for: .normal)
+            button.titleLabel?.font = .scaledSystemFont(ofSize: 13.5, weight: .medium)
+            button.setTitleColor(
+                index == selectedChannelGroupIndex ? AppPalette.accent : AppPalette.text,
+                for: .normal)
+            button.backgroundColor =
+                index == selectedChannelGroupIndex ? AppPalette.pressed : .clear
+            button.layer.cornerRadius = 16
+            button.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+            button.tag = index
+            button.addTarget(self, action: #selector(selectChannelGroup(_:)), for: .touchUpInside)
+            channelCategoryStack.addArrangedSubview(button)
+        }
+    }
+
+    @objc private func selectChannelGroup(_ sender: RippleButton) {
+        applyChannelGroupSelection(sender.tag)
+    }
+
+    /// 分類の切り替えを反映する (タップとスワイプで共用)。
+    /// 帯を作り直して一覧を読み直し、先頭から出す (生放送一覧で
+    /// ページを移ったときと同じ)。
+    private func applyChannelGroupSelection(_ index: Int) {
+        guard channelGroups.indices.contains(index) else { return }
+        selectedChannelGroupIndex = index
+        rebuildChannelCategoryChips()
+        channelTableView.reloadData()
+        channelTableView.contentOffset = CGPoint(
+            x: 0, y: -channelTableView.adjustedContentInset.top)
+        // 帯の中で、選んだ分類が見える位置まで寄せる。
+        if channelCategoryStack.arrangedSubviews.indices.contains(index) {
+            let chip = channelCategoryStack.arrangedSubviews[index]
+            channelCategoryScrollView.scrollRectToVisible(
+                chip.frame.insetBy(dx: -12, dy: 0), animated: true)
+        }
+    }
+
+    /// 一覧の左右スワイプ。左へ払えば次の分類、右へ払えば前の分類で、
+    /// 端ではそれ以上進まない (生放送一覧と同じ)。切り替えは、指を
+    /// 離したときに移動量と勢いで決める。
+    @objc private func handleChannelGroupSwipe(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .ended else { return }
+        let translation = pan.translation(in: channelTableView)
+        let velocity = pan.velocity(in: channelTableView)
+        // ある程度の移動か勢いがあるときだけ切り替える
+        // (触れただけで切り替わらないように)。
+        guard abs(translation.x) > 40 || abs(velocity.x) > 300 else { return }
+        // 向きは移動量を優先し、読み取れないときは速度で決める。
+        let directionX = abs(translation.x) > 2 ? translation.x : velocity.x
+        let step = directionX < 0 ? 1 : -1
+        let target = selectedChannelGroupIndex + step
+        guard channelGroups.indices.contains(target) else { return }
+        applyChannelGroupSelection(target)
+        // 新しい分類の一覧が、進む向きから滑り込んでくるように見せる
+        // (生放送一覧のページ送りに寄せた動き)。
+        channelTableView.transform = CGAffineTransform(
+            translationX: CGFloat(step) * 40, y: 0)
+        channelTableView.alpha = 0.35
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
+            self.channelTableView.transform = .identity
+            self.channelTableView.alpha = 1
+        }
+    }
+
+    /// API の種別名を表示用の名前にする (生放送一覧と同じ)。
+    private static func channelGroupTitle(_ type: String) -> String {
+        switch type {
+        case "PINNED": return "ピン留め"
+        case "GR": return "地デジ"
+        default: return type
+        }
+    }
+
+    /// チャンネルのピン留めを付け外しする (生放送一覧と同じ動き)。
+    private func toggleChannelPin(_ target: LiveChannel) {
+        var settings = SyncedSettingsStore.shared.current
+        if settings.pinnedChannelIDs.contains(target.id) {
+            settings.pinnedChannelIDs.removeAll { $0 == target.id }
+        } else {
+            settings.pinnedChannelIDs.append(target.id)
+        }
+        SyncedSettingsStore.shared.update(settings)
+        rebuildChannelGroups()
+    }
+
+    /// その場で別のチャンネルへ切り替える。今の再生画面を、新しい
+    /// チャンネルの再生画面に入れ替える (再生は作り直しになる)。
+    private func switchChannel(to target: LiveChannel) {
+        guard target.id != channel.id else { return }
+        if AppEdition.tunerInUseEnabled, !target.isTunerViewable {
+            setChannelStatus("チューナーに空きがないため、このチャンネルは視聴できません。録画中のチャンネルは視聴できます。")
+            return
+        }
+        setChannelStatus(nil)
+        let next = LivePlayerViewController(channel: target)
+        guard let navigationController else { return }
+        var stack = navigationController.viewControllers
+        guard let index = stack.firstIndex(of: self) else { return }
+        stack[index] = next
+        navigationController.setViewControllers(stack, animated: false)
+    }
+
+    // MARK: - コメントパネル
+
+    private func buildCommentPanel() {
+        commentPanel.backgroundColor = AppPalette.background
+        commentPanel.isHidden = true
+        commentPanel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(commentPanel)
+
+        // 見出しの行: 「コメント」 + ミュート設定への入口 (Web 版と同じ)。
+        let titleLabel = UILabel()
+        titleLabel.text = "コメント"
+        titleLabel.textColor = AppPalette.text
+        titleLabel.font = .scaledSystemFont(ofSize: 15, weight: .bold)
+        let muteButton = RippleButton()
+        muteButton.setTitle("ミュート設定", for: .normal)
+        muteButton.addTarget(self, action: #selector(openCommentMuteSettings), for: .touchUpInside)
+        stylePlayerChip(muteButton)
+        let headerRow = UIStackView(arrangedSubviews: [titleLabel, UIView(), muteButton])
+        headerRow.axis = .horizontal
+        headerRow.alignment = .center
+        headerRow.isLayoutMarginsRelativeArrangement = true
+        headerRow.layoutMargins = UIEdgeInsets(top: 6, left: 16, bottom: 6, right: 16)
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        commentStatusLabel.textColor = .systemYellow
+        commentStatusLabel.font = .scaledSystemFont(ofSize: 12.5)
+        commentStatusLabel.numberOfLines = 0
+        commentStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        let statusWrap = UIView()
+        statusWrap.isHidden = true
+        statusWrap.translatesAutoresizingMaskIntoConstraints = false
+        statusWrap.addSubview(commentStatusLabel)
+        NSLayoutConstraint.activate([
+            commentStatusLabel.topAnchor.constraint(equalTo: statusWrap.topAnchor, constant: 2),
+            commentStatusLabel.bottomAnchor.constraint(equalTo: statusWrap.bottomAnchor, constant: -2),
+            commentStatusLabel.leadingAnchor.constraint(equalTo: statusWrap.leadingAnchor, constant: 16),
+            commentStatusLabel.trailingAnchor.constraint(equalTo: statusWrap.trailingAnchor, constant: -16),
+        ])
+        commentPanelStatusWrap = statusWrap
+
+        commentTableView.dataSource = self
+        commentTableView.delegate = self
+        commentTableView.register(
+            LiveCommentListCell.self, forCellReuseIdentifier: LiveCommentListCell.reuseID)
+        commentTableView.rowHeight = UITableView.automaticDimension
+        commentTableView.estimatedRowHeight = 34
+        commentTableView.backgroundColor = AppPalette.background
+        commentTableView.separatorStyle = .none
+        commentTableView.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = UIStackView(arrangedSubviews: [headerRow, statusWrap, commentTableView])
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        commentPanel.addSubview(stack)
+
+        // 一覧を遡っているときに出る「最新へ戻る」ボタン。
+        commentJumpButton.setImage(
+            UIImage(systemName: "arrow.down",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)),
+            for: .normal)
+        commentJumpButton.tintColor = AppPalette.text
+        commentJumpButton.backgroundColor = AppPalette.panel
+        commentJumpButton.layer.cornerRadius = 20
+        commentJumpButton.layer.shadowColor = UIColor.black.cgColor
+        commentJumpButton.layer.shadowOpacity = 0.3
+        commentJumpButton.layer.shadowRadius = 6
+        commentJumpButton.layer.shadowOffset = CGSize(width: 0, height: 3)
+        commentJumpButton.isHidden = true
+        commentJumpButton.addTarget(self, action: #selector(jumpToLatestComments), for: .touchUpInside)
+        commentJumpButton.translatesAutoresizingMaskIntoConstraints = false
+        commentPanel.addSubview(commentJumpButton)
+
+        let form = buildCommentForm()
+        commentPanel.addSubview(form)
+
+        let formBottom = form.bottomAnchor.constraint(equalTo: commentPanel.bottomAnchor)
+        commentFormBottomConstraint = formBottom
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: commentPanel.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: commentPanel.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: commentPanel.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: form.topAnchor),
+            form.leadingAnchor.constraint(equalTo: commentPanel.leadingAnchor),
+            form.trailingAnchor.constraint(equalTo: commentPanel.trailingAnchor),
+            formBottom,
+            commentJumpButton.trailingAnchor.constraint(
+                equalTo: commentPanel.trailingAnchor, constant: -12),
+            commentJumpButton.bottomAnchor.constraint(equalTo: form.topAnchor, constant: -12),
+            commentJumpButton.widthAnchor.constraint(equalToConstant: 40),
+            commentJumpButton.heightAnchor.constraint(equalToConstant: 40),
+        ])
+        updateCommentEmptyState()
+        updateCommentFormState()
+        // キーボードの出し入れに投稿欄を追随させる。
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardWillChangeFrame(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+    }
+
+    /// 投稿欄 (入力欄 + 送信ボタン + 色・位置・大きさの選択) を作る。
+    private func buildCommentForm() -> UIView {
+        let form = UIView()
+        form.backgroundColor = AppPalette.background
+        form.translatesAutoresizingMaskIntoConstraints = false
+
+        commentTextField.placeholder = "コメントを入力"
+        commentTextField.textColor = AppPalette.text
+        commentTextField.font = .scaledSystemFont(ofSize: 14)
+        commentTextField.backgroundColor = AppPalette.panel
+        commentTextField.layer.cornerRadius = 8
+        commentTextField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+        commentTextField.leftViewMode = .always
+        commentTextField.returnKeyType = .send
+        commentTextField.delegate = self
+        commentTextField.translatesAutoresizingMaskIntoConstraints = false
+
+        commentSendButton.setTitle("送信", for: .normal)
+        commentSendButton.addTarget(self, action: #selector(sendCommentTapped), for: .touchUpInside)
+        stylePlayerChip(commentSendButton)
+
+        let inputRow = UIStackView(arrangedSubviews: [commentTextField, commentSendButton])
+        inputRow.axis = .horizontal
+        inputRow.spacing = 8
+        inputRow.alignment = .center
+
+        // 色の選択 (Web 版の入力欄と同じ8色)。
+        let colorsStack = UIStackView()
+        colorsStack.axis = .horizontal
+        colorsStack.spacing = 8
+        colorsStack.alignment = .center
+        for (index, color) in NicoCommentCommand.postingColors.enumerated() {
+            let button = RippleButton()
+            button.backgroundColor = Self.colorFromHex(color.hex)
+            button.layer.cornerRadius = 13
+            button.tag = index
+            button.addTarget(self, action: #selector(postColorTapped(_:)), for: .touchUpInside)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(equalToConstant: 26),
+                button.heightAnchor.constraint(equalToConstant: 26),
+            ])
+            colorsStack.addArrangedSubview(button)
+            postColorButtons.append(button)
+        }
+        updatePostColorSelection()
+
+        postPositionSegment.selectedSegmentIndex = 1
+        postSizeSegment.selectedSegmentIndex = 1
+        let optionsRow = UIStackView(arrangedSubviews: [
+            colorsStack, UIView(), postPositionSegment, postSizeSegment,
+        ])
+        optionsRow.axis = .horizontal
+        optionsRow.spacing = 10
+        optionsRow.alignment = .center
+
+        let stack = UIStackView(arrangedSubviews: [inputRow, optionsRow])
+        stack.axis = .vertical
+        stack.spacing = 8
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 8, left: 12, bottom: 10, right: 12)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        form.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: form.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: form.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: form.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: form.trailingAnchor),
+            commentTextField.heightAnchor.constraint(equalToConstant: 38),
+        ])
+        return form
+    }
+
+    /// "#RRGGBB" を UIColor に直す。解釈できなければ白。
+    private static func colorFromHex(_ hex: String) -> UIColor {
+        var s = hex
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let value = UInt32(s, radix: 16) else { return .white }
+        return UIColor(
+            red: CGFloat((value >> 16) & 0xFF) / 255,
+            green: CGFloat((value >> 8) & 0xFF) / 255,
+            blue: CGFloat(value & 0xFF) / 255,
+            alpha: 1)
+    }
+
+    @objc private func postColorTapped(_ sender: RippleButton) {
+        guard NicoCommentCommand.postingColors.indices.contains(sender.tag) else { return }
+        selectedPostColorName = NicoCommentCommand.postingColors[sender.tag].name
+        updatePostColorSelection()
+    }
+
+    /// 色の選択の見た目 (選んでいる色に枠を付ける)。
+    private func updatePostColorSelection() {
+        for (index, button) in postColorButtons.enumerated() {
+            let selected = NicoCommentCommand.postingColors.indices.contains(index)
+                && NicoCommentCommand.postingColors[index].name == selectedPostColorName
+            button.layer.borderWidth = selected ? 2.5 : 0
+            button.layer.borderColor = AppPalette.accent.cgColor
+        }
+    }
+
+    @objc private func openCommentMuteSettings() {
+        navigationController?.pushViewController(
+            CommentMuteSettingsViewController(), animated: true)
+    }
+
+    /// コメントパネルの知らせを出す (nil で消す)。
+    private func showCommentStatus(_ text: String?) {
+        commentStatusLabel.text = text
+        commentPanelStatusWrap?.isHidden = text == nil
+    }
+
+    /// コメント一覧の空表示を、状態に合わせて出し分ける
+    /// (Web 版コメントパネルの案内の文に合わせる)。
+    private func updateCommentEmptyState() {
+        guard liveComments.isEmpty else {
+            commentTableView.backgroundView = nil
+            return
+        }
+        if let failure = commentInitFailure {
+            commentEmptyLabel.text = "コメントがありません。\n\(failure)"
+        } else {
+            commentEmptyLabel.text = "まだコメントがありません。\nこのチャンネルに対応するニコニコ実況のコメントが、リアルタイムで表示されます。"
+        }
+        if commentTableView.backgroundView == nil {
+            let container = UIView()
+            commentEmptyLabel.textColor = AppPalette.metaText
+            commentEmptyLabel.font = .scaledSystemFont(ofSize: 13)
+            commentEmptyLabel.numberOfLines = 0
+            commentEmptyLabel.textAlignment = .center
+            commentEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(commentEmptyLabel)
+            NSLayoutConstraint.activate([
+                commentEmptyLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                commentEmptyLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 32),
+                commentEmptyLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -32),
+            ])
+            commentTableView.backgroundView = container
+        }
+    }
+
+    /// 投稿欄の有効・無効を、初期化の成否に合わせる。
+    private func updateCommentFormState() {
+        let failed = commentInitFailure != nil
+        commentTextField.isEnabled = !failed
+        commentSendButton.isEnabled = !failed
+        commentTextField.placeholder = failed
+            ? "このチャンネルではコメントできません"
+            : "コメントを入力"
+    }
+
+    /// コメントを送信する。成否は知らせに出し、成功したら入力を消す。
+    /// 「送信後にフォームを閉じる」設定がオンなら、キーボードも閉じる。
+    @objc private func sendCommentTapped() {
+        let text = commentTextField.text?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty, let session = commentSession else { return }
+        let position = ["ue", "naka", "shita"][postPositionSegment.selectedSegmentIndex]
+        let size = ["big", "medium", "small"][postSizeSegment.selectedSegmentIndex]
+        commentSendButton.isEnabled = false
+        session.postComment(
+            text: text, colorName: selectedPostColorName,
+            position: position, size: size
+        ) { [weak self] error in
+            guard let self else { return }
+            self.commentSendButton.isEnabled = true
+            if let error {
+                self.showCommentStatus(error)
+            } else {
+                self.commentTextField.text = ""
+                self.showCommentStatus(nil)
+                if SyncedSettingsStore.shared.current.closeCommentFormAfterSending {
+                    self.commentTextField.resignFirstResponder()
+                }
+            }
+        }
+    }
+
+    @objc private func jumpToLatestComments() {
+        commentFollow = true
+        commentJumpButton.isHidden = true
+        scrollCommentListToBottom(animated: true)
+    }
+
+    private func scrollCommentListToBottom(animated: Bool) {
+        guard !liveComments.isEmpty, commentTableView.bounds.height > 0 else { return }
+        commentTableView.scrollToRow(
+            at: IndexPath(row: liveComments.count - 1, section: 0),
+            at: .bottom, animated: animated)
+    }
+
+    /// キーボードの出し入れに合わせて、投稿欄の位置を持ち上げる。
+    @objc private func keyboardWillChangeFrame(_ note: Notification) {
+        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              let constraint = commentFormBottomConstraint else { return }
+        let overlap = max(
+            0, view.bounds.height - frame.origin.y - view.safeAreaInsets.bottom)
+        constraint.constant = -overlap
+        UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+    }
+
+    /// コメント1件の操作 (Web 版のコメント一覧のドロップダウンと同じ顔ぶれ)。
+    private func showCommentMenu(for comment: LiveJikkyoComment) {
+        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "クリップボードにコピー", style: .default) { _ in
+            UIPasteboard.general.string = comment.text
+        })
+        sheet.addAction(UIAlertAction(title: "このコメントのユーザー ID をコピー", style: .default) { _ in
+            UIPasteboard.general.string = comment.userID
+        })
+        sheet.addAction(UIAlertAction(title: "このコメントをミュート", style: .default) { [weak self] _ in
+            self?.muteComment(comment)
+        })
+        sheet.addAction(UIAlertAction(title: "このコメントの投稿者をミュート", style: .default) { [weak self] _ in
+            self?.muteCommentAuthor(comment)
+        })
+        sheet.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+        present(sheet, animated: true)
+    }
+
+    /// コメント本文を、そのままの完全一致のキーワードとしてミュートに足す
+    /// (Web 版の「このコメントをミュート」と同じ)。
+    private func muteComment(_ comment: LiveJikkyoComment) {
+        var settings = SyncedSettingsStore.shared.current
+        guard !settings.mutedCommentKeywords.contains(
+            where: { $0.match == "exact" && $0.pattern == comment.text }) else { return }
+        settings.mutedCommentKeywords.append(
+            MutedCommentKeyword(match: "exact", pattern: comment.text))
+        SyncedSettingsStore.shared.update(settings)
+        showCommentStatus("このコメントをミュートしました。")
+    }
+
+    /// 投稿者の ID をミュートに足す (Web 版と同じ)。
+    private func muteCommentAuthor(_ comment: LiveJikkyoComment) {
+        var settings = SyncedSettingsStore.shared.current
+        guard !settings.mutedNiconicoUserIDs.contains(comment.userID) else { return }
+        settings.mutedNiconicoUserIDs.append(comment.userID)
+        SyncedSettingsStore.shared.update(settings)
+        showCommentStatus("このコメントの投稿者をミュートしました。")
+    }
+
+    // MARK: - 実況コメントの土台と時計
+
+    /// 実況コメントの接続を始める (画面を開いたときに1回だけ)。
+    private func startCommentSession() {
+        let session = LiveCommentSession(channelID: channel.id)
+        session.nowProvider = { [weak self] in self?.liveCommentNow() ?? 0 }
+        session.delayProvider = { [weak self] in self?.liveCommentDelaySeconds ?? 0 }
+        session.onComments = { [weak self] comments, isInitial in
+            self?.receiveLiveComments(comments, isInitial: isInitial)
+        }
+        session.onNotice = { [weak self] text in
+            // 知らせは、番組情報パネルの知らせ欄とコメントパネルの
+            // 両方に出す (開いているパネルで気付けるように)。
+            self?.messageLabel.text = text
+            self?.showCommentStatus(text)
+        }
+        session.onInitFailure = { [weak self] message in
+            self?.commentInitFailure = message
+            self?.updateCommentEmptyState()
+            self?.updateCommentFormState()
+        }
+        commentSession = session
+        session.start()
+    }
+
+    /// 届いたコメントを、一覧と流れる表示へ回す。
+    /// 初回のまとめは一覧にだけ出す (Web 版と同じ)。
+    private func receiveLiveComments(_ comments: [LiveJikkyoComment], isInitial: Bool) {
+        var incoming = comments
+        if isInitial {
+            // 再接続などで初回のまとめが届いたとき、すでに一覧にある
+            // コメントと重なる分は足さない。コメント番号があるものは
+            // 番号で、番号が無いものは投稿者・時刻・本文の組み合わせで
+            // 照合する。
+            let knownIDs = Set(liveComments.map { $0.id }.filter { $0 != 0 })
+            let knownKeys = Set(liveComments.map {
+                "\($0.userID)|\($0.date.timeIntervalSince1970)|\($0.text)"
+            })
+            incoming = incoming.filter { comment in
+                if comment.id != 0, knownIDs.contains(comment.id) { return false }
+                return !knownKeys.contains(
+                    "\(comment.userID)|\(comment.date.timeIntervalSince1970)|\(comment.text)")
+            }
+            // 初回のまとめの中どうしの重なりも落とす。
+            var seenIDs = Set<Int>()
+            var seenKeys = Set<String>()
+            incoming = incoming.filter { comment in
+                let key = "\(comment.userID)|\(comment.date.timeIntervalSince1970)|\(comment.text)"
+                if comment.id != 0, !seenIDs.insert(comment.id).inserted { return false }
+                return seenKeys.insert(key).inserted
+            }
+        }
+        liveComments.append(contentsOf: incoming)
+        // 一覧が際限なく伸びないよう、古い分から少しずつ落とす。
+        if liveComments.count > 1200 {
+            liveComments.removeFirst(liveComments.count - 1000)
+        }
+        if !isInitial {
+            commentOverlay.appendComments(comments.map { $0.asJikkyoComment })
+            commentOverlay.pruneSpawnedComments(before: liveCommentNow() - 30)
+        }
+        // 一覧の更新は、行を1つずつ足す形ではなく、まとめて読み直す形に
+        // 統一する。行数の帳尻が合わないとアプリが落ちる事故が起きるため、
+        // その余地自体を無くす (実機で生放送の再生画面へ入ると落ちる
+        // 症状への守り)。
+        commentTableView.reloadData()
+        updateCommentEmptyState()
+        if commentFollow {
+            scrollCommentListToBottom(animated: false)
+        } else if selectedPanelTab == .comment {
+            commentJumpButton.isHidden = false
+        }
+    }
+
+    /// 流れる表示の仮想の時計 (秒)。再生中だけ進む。
+    private func liveCommentNow() -> Double {
+        var now = liveCommentClockOffset
+        if let start = liveCommentClockStart {
+            now += Date().timeIntervalSince(start)
+        }
+        return now
+    }
+
+    /// 再生の状態に合わせて、仮想の時計の進みを切り替える
+    /// (再生部品の状態変化の合図から呼ばれる)。
+    private func updateCommentClock() {
+#if canImport(MobileVLCKit)
+        let playing = vlcPlayer?.isPlaying ?? false
+#else
+        let playing = false
+#endif
+        if playing, liveCommentClockStart == nil {
+            liveCommentClockStart = Date()
+        } else if !playing, let start = liveCommentClockStart {
+            liveCommentClockOffset += Date().timeIntervalSince(start)
+            liveCommentClockStart = nil
+        }
+    }
+
+    /// コメント表示の切り替え (録画と同じ。設定は端末に保存する)。
+    @objc private func toggleComments() {
+        SettingsStore.shared.showComments.toggle()
+        updateCommentButton()
+        applyCommentDisplayState()
+        scheduleHideControls()
+    }
+
+    /// コメント切り替えボタンの見た目を、現在の設定に合わせる (録画と同じ)。
+    private func updateCommentButton() {
+        let on = SettingsStore.shared.showComments
+        commentButton.setImage(
+            UIImage.bundledTemplateIcon(
+                named: on ? "ic_dplayer_comment" : "ic_dplayer_comment_off", pointSize: 24,
+                fallbackSystemName: on ? "text.bubble.fill" : "text.bubble"),
+            for: .normal)
+        commentButton.tintColor = .white
+        commentButton.alpha = on ? 1 : 0.4
+        commentButton.accessibilityLabel = on ? "コメント表示オン" : "コメント表示オフ"
+    }
+
+    /// コメントを流すかどうかを、重ね物へ反映する。
+    /// 音声のみの間は映像が出ていないので、コメントも流さない (録画と同じ)。
+    private func applyCommentDisplayState() {
+        commentOverlay.setDisplayEnabled(SettingsStore.shared.showComments && !audioOnly)
+    }
+
+    // MARK: - 操作帯の出し入れ
+
+    @objc private func toggleControls() {
+        setControlsVisible(!controlsVisible)
+        if controlsVisible {
+            scheduleHideControls()
+        }
+    }
+
+    private func setControlsVisible(_ visible: Bool) {
+        // 状態が変わるときだけ動かす。
+        guard visible != controlsVisible else { return }
+        controlsVisible = visible
+        UIView.animate(withDuration: 0.25) {
+            self.bottomGradient.alpha = visible ? 1 : 0
+            self.controlsContainer.alpha = visible ? 1 : 0
+            self.playPauseButton.alpha = visible ? 1 : 0
+            // 全画面の上部帯も、操作帯と一緒に透明度で出し入れする
+            // (全画面でないときは隠したままなので、透明度は効かない)。
+            self.fsTopGradient.alpha = visible ? 1 : 0
+            self.fsTopBar.alpha = visible ? 1 : 0
+            // 全画面の間は、リモコンの浮きボタンも操作類と一緒に
+            // 出し入れする (通常画面では常に出したまま)。
+            if self.isFullscreen {
+                self.remoteFloatingButton.alpha = visible ? 1 : 0
+            }
+        }
+        controlsContainer.isUserInteractionEnabled = visible
+        playPauseButton.isUserInteractionEnabled = visible
+        fsTopBar.isUserInteractionEnabled = visible
+        if isFullscreen {
+            remoteFloatingButton.isUserInteractionEnabled = visible
+            setNeedsStatusBarAppearanceUpdate()
+        }
+        if !visible {
+            hideTimer?.invalidate()
+            hideTimer = nil
+        }
+    }
+
+    /// 再生中だけ、しばらく触らなければ操作帯を消すタイマーを仕掛け直す。
+    private func scheduleHideControls() {
+        hideTimer?.invalidate()
+        hideTimer = nil
+#if canImport(MobileVLCKit)
+        guard vlcPlayer?.isPlaying ?? false else { return }
+        hideTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
+            self?.setControlsVisible(false)
+        }
+#endif
+    }
+
+    // MARK: - 再生中の設定パネル
+
+    /// いまの設定パネルが、縦向きの下寄せの置き方になるかどうか
+    /// (全画面でなく、画面が縦長なとき)。
+    private var settingsPanelUsesBottomPlacement: Bool {
+        !isFullscreen && view.bounds.height >= view.bounds.width
+    }
+
+    /// 下寄せの閉じた位置へのずらし (パネルの高さ分だけ下へずらし、
+    /// 画面の下端の外へ出す)。パネルの高さがまだ決まっていない
+    /// ときは、高さの決まりの値から出す。
+    private var settingsPanelBottomClosedOffset: CGFloat {
+        if settingsPanel.bounds.height > 0 {
+            return settingsPanel.bounds.height
+        }
+        if let constant = settingsPanelBottomHeightConstraint?.constant, constant > 0 {
+            return constant
+        }
+        return view.bounds.height * 0.4
+    }
+
+    /// 後ろの暗い覆いが押されたとき (本家と同じく、設定を閉じる)。
+    @objc private func settingsCoverTapped() {
+        closeSettingsPanel()
+    }
+
+    /// 設定ボタンの受け口。開いていれば閉じ、閉じていれば開く。
+    /// 開いている間も再生は背後で続く (画面遷移はしない)。
+    /// クロップの調整パネルが出ている間は、両方まとめて閉じる。
+    @objc private func toggleSettingsPanel() {
+        if cropPanelOpen {
+            closeSettingsPanel()
+            return
+        }
+        if settingsPanelOpen {
+            closeSettingsPanel()
+            return
+        }
+        settingsPanelOpen = true
+        refreshSettingsPanelRows()
+        settingsPanel.isHidden = false
+        applySettingsPanelPlacement()
+        setControlsVisible(true)
+        scheduleHideControls()
+        if settingsPanelUsesBottomPlacement {
+            // 下寄せは、本家と同じく下からせり上がる形で出し、
+            // 後ろの暗い覆いは薄く出しながら重ねる。枠を先に
+            // 確定させてから、閉じた位置のずらしを掛けて動かす
+            // (クロップの調整パネルも同じ枠のため一緒に動く)。
+            view.layoutIfNeeded()
+            let closed = CGAffineTransform(
+                translationX: 0, y: settingsPanelBottomClosedOffset)
+            settingsPanel.transform = closed
+            cropPanel.transform = closed
+            settingsCoverView.alpha = 0
+            UIView.animate(withDuration: 0.25) {
+                self.settingsPanel.transform = .identity
+                self.cropPanel.transform = .identity
+                self.settingsCoverView.alpha = 1
+                self.view.layoutIfNeeded()
+            }
+        } else {
+            UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        }
+    }
+
+    /// 設定パネルを閉じる (パネルの閉じるボタンからも呼ばれる)。
+    /// クロップの調整パネルが出ていれば一緒に閉じる。
+    private func closeSettingsPanel() {
+        guard settingsPanelOpen else { return }
+        settingsPanelOpen = false
+        cropPanelOpen = false
+        if settingsPanelUsesBottomPlacement {
+            // 下寄せは下へ滑らせてから隠し、後ろの暗い覆いも
+            // 一緒に薄く消す。滑り終わる前に開き直されたときは、
+            // 隠す片付けをしない。
+            applySettingsPanelPlacement()
+            let closed = CGAffineTransform(
+                translationX: 0, y: settingsPanelBottomClosedOffset)
+            UIView.animate(withDuration: 0.25, animations: {
+                self.settingsPanel.transform = closed
+                self.cropPanel.transform = closed
+                self.settingsCoverView.alpha = 0
+            }, completion: { _ in
+                guard !self.settingsPanelOpen else { return }
+                self.cropPanel.isHidden = true
+                self.settingsPanel.isHidden = true
+                self.settingsCoverView.isHidden = true
+                self.settingsCoverView.alpha = 1
+            })
+        } else {
+            cropPanel.isHidden = true
+            settingsPanel.isHidden = true
+            applySettingsPanelPlacement()
+            UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        }
+        scheduleHideControls()
+    }
+
+    /// パネルに出ている中身の高さ (クロップの調整パネルを重ねて
+    /// いる間はそちら)。
+    private var panelContentHeight: CGFloat {
+        cropPanelOpen ? cropPanel.contentHeight : settingsPanel.contentHeight
+    }
+
+    /// L字画面のクロップの調整パネルを開く (設定パネルに重ねる)。
+    /// スライダーを動かすと、その場で映像の切り取りが変わる
+    /// (パネル側の onValuesChanged から applyCropTransform が走る)。
+    private func openCropPanel() {
+        cropPanel.setValues(SettingsStore.shared.lshapedScreenCrop)
+        cropPanelOpen = true
+        cropPanel.isHidden = false
+        applySettingsPanelPlacement()
+        setControlsVisible(true)
+        scheduleHideControls()
+        UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+    }
+
+    /// クロップの調整パネルを閉じて、設定パネルに戻る。
+    private func closeCropPanel() {
+        guard cropPanelOpen else { return }
+        cropPanelOpen = false
+        cropPanel.isHidden = true
+        refreshSettingsPanelRows()
+        UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        scheduleHideControls()
+    }
+
+    /// L字画面のクロップを映像まわりへ反映する。映像・字幕・実況
+    /// コメントの重ね物へ同じ変形を掛け、一緒に切り取る。クロップ
+    /// が効いている間は映像の領域で範囲外を隠す (拡大した分が
+    /// 情報欄へはみ出さないように)。
+    /// データ放送の間は、文書側の画面 (映像の上に重なる Web の
+    /// 表示) と映像の位置がずれないよう、クロップを止める。
+    private func applyCropTransform() {
+        let values = SettingsStore.shared.lshapedScreenCrop
+        let effective = isDataBroadcastActive ? LShapedScreenCropValues.defaults : values
+        effective.applyTransform(to: videoView)
+        effective.applyTransform(to: captionOverlayView)
+        effective.applyTransform(to: commentOverlay)
+        videoArea.clipsToBounds = !effective.isIdentityTransform
+    }
+
+    /// 設定パネルの置き方を、画面の形に合わせて決め直す。
+    /// 全画面では映像へ重ねて出す (映像を確認しながら操作できる
+    /// よう、画面の下側へ寄せた浮きパネルにし、中身はスクロール
+    /// できる)。右側はリモコンの浮きボタンの居場所を空けてある
+    /// (置き場所の決まり側)。縦向きの通常画面では、本家のスマホ
+    /// 縦の形に合わせ、画面の下に寄せて重ねる (高さは中身に合わせ、
+    /// 後ろは暗い覆いで薄暗くし、映像は上に出たままにする。
+    /// パネル類は映像の下に付けたまま動かさず、開いている間の
+    /// スクロールの位置も保たれる)。横向きの通常画面では映像の下へ
+    /// 固定する (映像は覆わず、パネル類がその分下がる)。
+    private func applySettingsPanelPlacement() {
+        if isFullscreen {
+            settingsPanelBottomApplied = false
+            NSLayoutConstraint.deactivate(settingsPanelDockedConstraints)
+            NSLayoutConstraint.deactivate(settingsPanelBottomConstraints)
+            NSLayoutConstraint.deactivate(panelTopVideoConstraints)
+            NSLayoutConstraint.activate(panelTopPanelConstraints)
+            // 下寄せのずらしが残っていると浮き箱の位置がずれるため、
+            // 置き方が替わるときは戻す。暗い覆いも消す。
+            settingsPanel.transform = .identity
+            cropPanel.transform = .identity
+            settingsCoverView.isHidden = true
+            settingsCoverView.alpha = 1
+            // 浮き箱の形 (角丸 7pt、地は本家の設定箱と同じ
+            // 半透明の黒)。クロップの調整パネルも同じ枠に重なる
+            // ため、地を揃える。
+            settingsPanel.layer.cornerRadius = 7
+            settingsPanel.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
+            cropPanel.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
+            if settingsPanelOpen {
+                settingsPanelOverlayHeightConstraint?.constant =
+                    min(panelContentHeight, view.bounds.height * 0.55)
+                NSLayoutConstraint.activate(settingsPanelOverlayConstraints)
+            } else {
+                NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
+            }
+        } else if settingsPanelUsesBottomPlacement {
+            settingsPanelBottomApplied = true
+            NSLayoutConstraint.deactivate(settingsPanelDockedConstraints)
+            NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
+            NSLayoutConstraint.deactivate(panelTopPanelConstraints)
+            NSLayoutConstraint.activate(panelTopVideoConstraints)
+            NSLayoutConstraint.activate(settingsPanelBottomConstraints)
+            settingsPanelBottomHeightConstraint?.constant =
+                min(panelContentHeight, view.bounds.height * 0.55)
+            // 下寄せの地は、本家のスマホ縦の箱と同じテーマの
+            // 背景色。角丸は付けない。クロップの調整パネルも
+            // 同じ枠に重なるため、地を揃える。
+            settingsPanel.layer.cornerRadius = 0
+            settingsPanel.backgroundColor = AppPalette.background
+            cropPanel.backgroundColor = AppPalette.background
+            if settingsPanelOpen {
+                // 暗い覆い・設定パネル・クロップの調整パネルの
+                // 順に前面へ出す。リモコンの浮きボタンやパネルは
+                // 覆いの下になり (縦向きではボタン自体は映像の
+                // 領域にあって箱とは重ならない)、リモコンの
+                // パネルを開いたまま設定を開いたときも設定が
+                // 上になる。
+                settingsCoverView.isHidden = false
+                view.bringSubviewToFront(settingsCoverView)
+                view.bringSubviewToFront(settingsPanel)
+                view.bringSubviewToFront(cropPanel)
+            }
+        } else {
+            settingsPanelBottomApplied = false
+            NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
+            NSLayoutConstraint.deactivate(settingsPanelBottomConstraints)
+            NSLayoutConstraint.deactivate(panelTopVideoConstraints)
+            NSLayoutConstraint.activate(panelTopPanelConstraints)
+            settingsPanel.transform = .identity
+            cropPanel.transform = .identity
+            settingsCoverView.isHidden = true
+            settingsCoverView.alpha = 1
+            settingsPanel.layer.cornerRadius = 0
+            settingsPanel.backgroundColor = AppPalette.panel
+            cropPanel.backgroundColor = AppPalette.panel
+            NSLayoutConstraint.activate(settingsPanelDockedConstraints)
+            settingsPanelDockedHeightConstraint?.constant =
+                settingsPanelOpen ? min(panelContentHeight, 336) : 0
+        }
+    }
+
+    /// 設定パネルの行を、今の状態で組み直す。
+    private func refreshSettingsPanelRows() {
+        settingsPanel.setRows(buildSettingsPanelRows())
+        if settingsPanelOpen {
+            applySettingsPanelPlacement()
+        }
+    }
+
+    /// 設定パネルの中身。番組情報パネルのボタン群と同じ受け口へ
+    /// つなぎ、状態の持ち方は今までと変えない。
+    private func buildSettingsPanelRows() -> [PlayerSettingsPanelView.Row] {
+        let store = SettingsStore.shared
+        return [
+            .init(key: "quality", title: "画質", control: .value(
+                text: SettingsStore.qualityDisplayName(
+                    quality, dataSaverMode: store.dataSaverMode(media: .tv, profile: profile)),
+                menu: makeQualityMenu())),
+            .init(key: "profile", title: "モバイル回線向け画質", control: .toggle(
+                isOn: profile == .cellular,
+                onChange: { [weak self] on in
+                    guard let self, on != (self.profile == .cellular) else { return }
+                    self.toggleProfile()
+                    self.refreshSettingsPanelRows()
+                })),
+            .init(key: "audioOnly", title: "音声のみ再生", control: .toggle(
+                isOn: audioOnly,
+                onChange: { [weak self] on in
+                    guard let self, on != self.audioOnly else { return }
+                    self.toggleAudioOnly()
+                    self.refreshSettingsPanelRows()
+                })),
+            .init(key: "comments", title: "実況コメント表示", control: .toggle(
+                isOn: store.showComments,
+                onChange: { [weak self] on in
+                    guard let self, on != SettingsStore.shared.showComments else { return }
+                    self.toggleComments()
+                })),
+            .init(key: "captions", title: "字幕表示", control: .toggle(
+                isOn: store.showCaptions,
+                onChange: { [weak self] on in
+                    guard let self, on != SettingsStore.shared.showCaptions else { return }
+                    self.toggleCaptions()
+                })),
+            .init(key: "captureSaveMode", title: "キャプチャの保存先", control: .value(
+                text: SyncedSettingsStore.shared.current.captureSaveMode.title,
+                menu: makeCaptureSaveModeMenu())),
+            .init(key: "captureCaptionMode", title: "キャプチャの字幕", control: .value(
+                text: SyncedSettingsStore.shared.current.captureCaptionMode.title,
+                menu: makeCaptureCaptionModeMenu())),
+            .init(key: "lshapedCrop", title: "L字画面のクロップ", control: .disclosure(
+                text: SettingsStore.shared.lshapedScreenCropEnabled ? "オン" : "オフ",
+                handler: { [weak self] in self?.openCropPanel() })),
+        ]
+    }
+
+    /// キャプチャの保存先の選択肢 (同期設定 capture_save_mode)。
+    /// アプリでは端末内にも必ず残るため、ここで変わるのは
+    /// サーバーへも送るかどうか。
+    private func makeCaptureSaveModeMenu() -> UIMenu {
+        let current = SyncedSettingsStore.shared.current.captureSaveMode
+        return UIMenu(children: CaptureSaveMode.allCases.map { mode in
+            UIAction(title: mode.title, state: mode == current ? .on : .off) { [weak self] _ in
+                var settings = SyncedSettingsStore.shared.current
+                settings.captureSaveMode = mode
+                SyncedSettingsStore.shared.update(settings)
+                self?.refreshSettingsPanelRows()
+            }
+        })
+    }
+
+    /// キャプチャの字幕の合成方法の選択肢 (同期設定
+    /// capture_caption_mode)。再生中の設定パネルからも確認・変更
+    /// できるように置く。
+    private func makeCaptureCaptionModeMenu() -> UIMenu {
+        let current = SyncedSettingsStore.shared.current.captureCaptionMode
+        return UIMenu(children: CaptureCaptionMode.allCases.map { mode in
+            UIAction(title: mode.title, state: mode == current ? .on : .off) { [weak self] _ in
+                var settings = SyncedSettingsStore.shared.current
+                settings.captureCaptionMode = mode
+                SyncedSettingsStore.shared.update(settings)
+                self?.refreshSettingsPanelRows()
+            }
+        })
+    }
+
+    // MARK: - キャプチャ
+
+    /// 撮影できる状態かどうか。音声のみ・データ放送の間は映像が
+    /// 得られない (データ放送の間は字幕の置き場所も変わる) ため
+    /// 対象外にする。撮影の間も再生は止めない。
+    private var canCaptureVideo: Bool {
+        guard !audioOnly, !isDataBroadcastActive, !captureController.isCapturing else {
+            return false
+        }
+#if canImport(MobileVLCKit)
+        return vlcPlayer?.hasVideoOut == true
+#else
+        return false
+#endif
+    }
+
+    private func updateCaptureButton() {
+        let enabled = canCaptureVideo
+        captureButton.isEnabled = enabled
+        captureButton.alpha = enabled ? 1 : 0.35
+    }
+
+    /// 映像の上に知らせを出して、少し経ったら消す。
+    private func showCaptureNotice(_ text: String) {
+        captureNoticeLabel.text = text
+        captureNoticeDismissWork?.cancel()
+        UIView.animate(withDuration: 0.2) { self.captureNoticeView.alpha = 1 }
+        let work = DispatchWorkItem { [weak self] in
+            UIView.animate(withDuration: 0.3) { self?.captureNoticeView.alpha = 0 }
+        }
+        captureNoticeDismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    @objc private func captureVideo() {
+        guard canCaptureVideo else { return }
+        let capturedAt = Date()
+        // 番組情報は放送中の番組から作る。番組が無い局では、
+        // 局名だけを題名にして時刻は撮影時刻で受ける
+        // (本家の「番組情報なし」の形)。
+        let metadata: CaptureMetadata
+        if let program = channel.program_present {
+            let position = program.startDate.map {
+                max(0, capturedAt.timeIntervalSince($0))
+            } ?? 0
+            metadata = CaptureMetadata(
+                capturedAt: capturedAt, playbackPosition: position,
+                networkID: channel.network_id, serviceID: channel.service_id,
+                eventID: nil, title: program.title,
+                description: program.description,
+                startTime: program.start_time, endTime: program.end_time,
+                duration: program.duration ?? 0)
+        } else {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let now = formatter.string(from: capturedAt)
+            metadata = CaptureMetadata(
+                capturedAt: capturedAt, playbackPosition: 0,
+                networkID: channel.network_id, serviceID: channel.service_id,
+                eventID: nil, title: channel.name, description: nil,
+                startTime: now, endTime: now, duration: 0)
+        }
+        let generation = streamStartGeneration
+        var request = VideoCaptureController.Request(
+            playerItem: nil,
+            caption: SettingsStore.shared.showCaptions
+                ? captionEngine.currentCaptionImage : nil,
+            superimpose: captionEngine.currentSuperimposeImage,
+            metadata: metadata, capturedAt: capturedAt,
+            channelName: channel.name,
+            videoID: nil, filePosition: 0,
+            isCurrent: { [weak self] in
+                guard let self else { return false }
+                return self.streamStartGeneration == generation
+                    && !self.isDataBroadcastActive
+            })
+#if canImport(MobileVLCKit)
+        request.vlcPlayer = vlcPlayer
+#endif
+        captureController.capture(request)
+        updateCaptureButton()
+    }
+
+    private func startStream() {
+#if canImport(MobileVLCKit)
+        guard let url = APIClient.shared.liveStreamURL(
+            displayChannelID: channel.display_channel_id,
+            quality: quality,
+            profile: profile
+        ) else {
+            messageLabel.text = "接続先が設定されていません。"
+            return
+        }
+        stopStream()
+        streamStartGeneration += 1
+        let generation = streamStartGeneration
+        // 新しい開始が来たら、前の開始待ちへの「止める」印は引き継がない
+        // (この開始の後に来た止める操作だけが、この開始に効く)。
+        pendingStreamStartPause = false
+        streamStartInFlight = true
+        showStartLoadingMessage()
+        // 中継の URL の解決は非同期に行い、画面を止めずに待つ
+        // (用意ができたら再生を始める)。
+        StreamRelayServer.shared.relayURL(for: url) { [weak self] relayedURL in
+            guard let self, self.streamStartGeneration == generation else { return }
+            self.streamStartInFlight = false
+            self.clearStartLoadingMessage()
+            // 中継が必須の構成 (認証方式が「なし」以外) では、中継の用意が
+            // できていないときに直接再生へ落ちない (合言葉が届かず、どうせ
+            // 弾かれるため)。失敗として知らせ、再生ボタンでやり直せる
+            // ようにする (この場合は再生部品を作らないため、再生ボタンが
+            // 始め直しの受け口になる)。
+            if relayedURL == nil && SettingsStore.shared.vlcPlaybackRequiresRelay {
+                self.pendingStreamStartPause = false
+                self.messageLabel.text = "中継の用意ができず、再生を開始できませんでした。再生ボタンでもう一度お試しください。"
+                return
+            }
+            self.beginStreamPlayback(originURL: url, relayedURL: relayedURL)
+        }
+#else
+        messageLabel.text = "このビルドには生放送の再生部品 (VLCKit) が組み込まれていません。"
+#endif
+    }
+
+    /// 中継の用意を待つ間、知らせ欄が空いていれば読み込み中を出す
+    /// (実況コメントの知らせ等が出ているときは、そちらを優先する)。
+    private func showStartLoadingMessage() {
+        if (messageLabel.text ?? "").isEmpty {
+            messageLabel.text = Self.startLoadingMessage
+        }
+    }
+
+    /// 読み込み中の知らせを出していたら消す
+    /// (他の知らせに替わっていたら触らない)。
+    private func clearStartLoadingMessage() {
+        if messageLabel.text == Self.startLoadingMessage {
+            messageLabel.text = nil
+        }
+    }
+
+#if canImport(MobileVLCKit)
+    /// 中継の URL が決まった後の、再生部品の用意と再生の開始
+    /// (startStream から呼ばれる)。
+    private func beginStreamPlayback(originURL url: URL, relayedURL: URL?) {
+        let player = VLCMediaPlayer()
+        player.delegate = self
+        player.drawable = videoView
+        // 渡す URL は、アプリ内の中継 (StreamRelayServer) 経由にする。
+        // VLCKit には再生の取りに行く処理へ任意のヘッダーを付ける公式の
+        // 入口が無く、Cloudflare Access の合言葉が届かないため、外回線
+        // では開始すらできない (0.25 で実機確認済み。録画の H.265 と
+        // 同じ弱点で、直し方も同じ)。中継が合言葉付きで取りに行き、
+        // 届いた分からそのまま流す。中継が必須でない構成で中継が
+        // 使えないときは元の URL に落ちる。録画側の扱いに揃え、接続先が
+        // 内・外どちらでも中継を通す (合言葉が未設定なら、中継は素通しになる)。
+        let media = VLCMedia(url: relayedURL ?? url)
+        // 受け取りの溜め (ネットワークキャッシュ) の量で、低遅延の設定を
+        // 近づける。Web 版の低遅延は再生バッファを 0.9 秒 / 通常 4.0 秒に
+        // 切り替える仕組みで、VLCKit には同じ仕組みが無いため、受け取りの
+        // 溜めを 低遅延オン = 1000ms / オフ = 4000ms に切り替えて近づける。
+        // 効き具合 (遅れの減り方と止まりやすさ) は実機確認が要る。
+        let networkCaching = SettingsStore.shared.lowLatencyMode(profile: profile) ? 1000 : 4000
+        // 実況コメントを流れる表示へ出すまでの遅れは、再生の溜めの量に
+        // 合わせる (Web 版と同じ考え方)。
+        liveCommentDelaySeconds = Double(networkCaching) / 1000
+        media.addOption(":network-caching=\(networkCaching)")
+        if audioOnly {
+            media.addOption(":no-video")
+        }
+        // 認証の合言葉をヘッダーとして付ける
+        // (中継を使わない場合の補い。単独では届かないことが分かっている)。
+        for (key, value) in SettingsStore.shared.serverAuthHeaders {
+            media.addOption(":http-header=\(key): \(value)")
+        }
+        player.media = media
+        vlcPlayer = player
+        // 開始の見張り: 30秒たっても再生が始まらなければ、その旨を表示する
+        // (エラーの合図が来ないまま止まる場合でも無言にしないため。
+        // 録画側と同じ30秒。生放送はサーバー側の用意に時間がかかることが
+        // あるため、短すぎる見張りは避ける)。
+        didStartPlaying = false
+        startWatchdog?.invalidate()
+        startWatchdog = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
+            guard let self, let vlcPlayer = self.vlcPlayer, !self.didStartPlaying else { return }
+            if vlcPlayer.state != .playing && vlcPlayer.state != .paused {
+                self.messageLabel.text = "再生を開始できませんでした。"
+            }
+        }
+        // 開始の用意を待つ間に止める操作があった場合は、再生を始めず
+        // 止めたままにする (画質の切り替えなどで、止めていたものを
+        // つなぎ直したときの扱いを保つため)。
+        let startPaused = pendingStreamStartPause
+        pendingStreamStartPause = false
+        if !startPaused {
+            player.play()
+        }
+        beginNowPlaying()
+        startLiveCaptions()
+        if startPaused {
+            pauseStream()
+        }
+    }
+#endif
+
+    private func stopStream() {
+        // 開始の用意を待っている最中なら、その用意は無効にする
+        // (遅れて届いても、止めた後に再生が始まらないように)。
+        streamStartGeneration += 1
+        streamStartInFlight = false
+        pendingStreamStartPause = false
+        startWatchdog?.invalidate()
+        startWatchdog = nil
+        // 字幕の抜き取り口と更新タイマーも止める (中継は他の再生と共用の
+        // ため、残しておくと関係ない経路でも読み取りが続いてしまう)。
+        StreamRelayServer.shared.setLiveCaptionTap(nil)
+        captionTimer?.invalidate()
+        captionTimer = nil
+#if canImport(MobileVLCKit)
+        if let oldPlayer = vlcPlayer {
+            vlcPlayer = nil
+            // 止める呼び出しは、終わるまで呼び出し側の処理が返って
+            // こない形のため、裏へ渡す (画面の切り替えや作り直しの
+            // 最中で呼んでも、画面側が固まらないようにするため。
+            // 録画再生と同じ扱い)。
+            DispatchQueue.global(qos: .userInitiated).async {
+                oldPlayer.stop()
+            }
+        }
+#endif
+        if nowPlayingBegun {
+            NowPlayingManager.shared.end(owner: self)
+            nowPlayingBegun = false
+        }
+    }
+
+    // MARK: - 字幕 (生放送)
+
+    /// 字幕の用意: 蓄えを空にし直し、アプリ内の中継へ生放送用の
+    /// 抜き取り口を登録して、更新タイマーを回し始める
+    /// (録画の H.265 経路と同じ作り)。
+    private func startLiveCaptions() {
+        captionEngine.resetForNewPlayback()
+        liveCaptionBasePTS = nil
+        let marker = "/api/streams/live/\(channel.display_channel_id)/"
+        StreamRelayServer.shared.setLiveCaptionTap(StreamRelayServer.LiveCaptionTap(
+            pathMarker: marker,
+            onPackets: { [weak self] packets, firstVideoPTS, latestVideoPTS in
+                DispatchQueue.main.async {
+                    self?.ingestLiveCaptionPackets(
+                        packets, firstVideoPTS: firstVideoPTS, latestVideoPTS: latestVideoPTS)
+                }
+            }))
+        captionTimer?.invalidate()
+        captionTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.refreshLiveCaptions()
+        }
+        applyCaptionDisplayState()
+    }
+
+    /// 中継から届いた字幕の包みを蓄える。接続が替わって基準の時刻印が
+    /// 変わっていたら、蓄えを作り直してから受ける。
+    private func ingestLiveCaptionPackets(
+        _ packets: [TSID3Extractor.Packet], firstVideoPTS: Int64?, latestVideoPTS: Int64?
+    ) {
+        guard let firstVideoPTS else { return }
+        if liveCaptionBasePTS != firstVideoPTS {
+            captionEngine.resetForNewPlayback()
+            liveCaptionBasePTS = firstVideoPTS
+        }
+        guard !packets.isEmpty else { return }
+        captionEngine.ingestLivePackets(packets, firstVideoPTS: firstVideoPTS)
+    }
+
+    /// 再生部品の時計に合わせて字幕の絵を進める
+    /// (0.25秒ごとのタイマーから呼ばれる)。
+    private func refreshLiveCaptions() {
+        let vlcSeconds = currentVLCTimeSeconds()
+        if !captionOverlayView.isHidden {
+            if captionEngine.update(position: vlcSeconds + Self.liveCaptionTimeOffset) {
+                captionOverlayView.setImage(captionEngine.currentImage)
+            }
+            // 映像の描画側が字幕より上に重なることがあるため、通常画面
+            // では字幕を映像の枠の中で一番上に保つ (録画と同じ扱い)。
+            if captionOverlayView.superview === videoArea {
+                videoArea.bringSubviewToFront(captionOverlayView)
+            }
+        }
+    }
+
+    /// 再生部品 (VLCKit) の時計 (秒)。取れないときは 0。
+    private func currentVLCTimeSeconds() -> Double {
+#if canImport(MobileVLCKit)
+        guard let vlcPlayer else { return 0 }
+        let ms = vlcPlayer.time.intValue
+        return ms > 0 ? Double(ms) / 1000 : 0
+#else
+        return 0
+#endif
+    }
+
+    /// 字幕表示の切り替え (録画と同じ。設定は端末に保存する)。
+    @objc private func toggleCaptions() {
+        SettingsStore.shared.showCaptions.toggle()
+        updateCaptionButton()
+        applyCaptionDisplayState()
+        scheduleHideControls()
+    }
+
+    /// 字幕切り替えボタンの見た目を、現在の設定に合わせる (録画と同じ)。
+    private func updateCaptionButton() {
+        let on = SettingsStore.shared.showCaptions
+        captionButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_subtitle", pointSize: 24,
+                                        fallbackSystemName: on ? "captions.bubble.fill" : "captions.bubble"),
+            for: .normal)
+        captionButton.tintColor = .white
+        captionButton.alpha = on ? 1 : 0.4
+        captionButton.accessibilityLabel = on ? "字幕表示オン" : "字幕表示オフ"
+    }
+
+    /// 字幕を出すかどうかを、重ね物へ反映する。
+    /// 音声のみの間は映像が出ていないので、字幕も出さない (録画と同じ)。
+    private func applyCaptionDisplayState() {
+        captionOverlayView.isHidden = !(SettingsStore.shared.showCaptions && !audioOnly)
+        if !captionOverlayView.isHidden {
+            refreshLiveCaptions()
+        }
+    }
+
+    // MARK: - ロック画面の「再生中」表示
+
+    /// ロック画面やコントロールセンターへの表示と、そちらからの操作の受け付けを始める。
+    /// 生放送では位置や長さは出さず、再生・一時停止だけを受け付ける。
+    private func beginNowPlaying() {
+        if !nowPlayingBegun {
+            NowPlayingManager.shared.begin(owner: self, handlers: .init(
+                play: { [weak self] in
+                    self?.playStream()
+                },
+                pause: { [weak self] in
+                    self?.pauseStream()
+                },
+                togglePlayPause: { [weak self] in
+                    self?.togglePlayPause()
+                },
+                skipForward: nil,
+                skipBackward: nil,
+                seekTo: nil,
+                nextChapter: nil,
+                previousChapter: nil
+            ))
+            nowPlayingBegun = true
+        }
+        updateNowPlaying()
+    }
+
+    private func updateNowPlaying() {
+        guard nowPlayingBegun else { return }
+        let playing: Bool = {
+#if canImport(MobileVLCKit)
+            return vlcPlayer?.isPlaying ?? false
+#else
+            return false
+#endif
+        }()
+        NowPlayingManager.shared.updateLive(
+            owner: self,
+            title: channel.name,
+            subtitle: channel.program_present?.title,
+            isPlaying: playing
+        )
+    }
+
+    private func playStream() {
+#if canImport(MobileVLCKit)
+        // 明示的に再生する操作が来たら、開始待ちへの「止める」印は消す
+        // (開始の用意ができたときに、そのまま再生が始まるように)。
+        pendingStreamStartPause = false
+        vlcPlayer?.play()
+        playPauseButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_pause", pointSize: 36, fallbackSystemName: "pause.fill"),
+            for: .normal
+        )
+        NowPlayingManager.shared.updateLive(
+            owner: self, title: channel.name,
+            subtitle: channel.program_present?.title, isPlaying: true
+        )
+#endif
+    }
+
+    private func pauseStream() {
+#if canImport(MobileVLCKit)
+        // 開始の用意 (中継の URL の解決) を待っている間に止める操作が
+        // 来たら、印を残す。再生部品がまだ無いのでここで止める対象は
+        // まだ無く、開始のときに再生を始めないようにするために使う。
+        if streamStartInFlight {
+            pendingStreamStartPause = true
+        }
+        vlcPlayer?.pause()
+        playPauseButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_play", pointSize: 36, fallbackSystemName: "play.fill"),
+            for: .normal
+        )
+        NowPlayingManager.shared.updateLive(
+            owner: self, title: channel.name,
+            subtitle: channel.program_present?.title, isPlaying: false
+        )
+#endif
+    }
+
+    /// プレイヤーの再起動 (操作帯のボタン)。今の流れを作り直して
+    /// 再生し直す。生放送側には設定パネルに再起動の項目が無いため、
+    /// このボタンが唯一の入口になる。作り直しの経路は画質の
+    /// 切り替えと同じ (startStream のやり直し) で、止めていた
+    /// 場合は作り直した後も止めたままにする。知らせの文は
+    /// 録画再生の再起動と同じ。
+    @objc private func restartPlayer() {
+#if canImport(MobileVLCKit)
+        let wasPlaying = vlcPlayer?.isPlaying ?? false
+#else
+        let wasPlaying = false
+#endif
+        startStream()
+        if wasPlaying {
+            playPauseButton.setImage(
+                UIImage.bundledTemplateIcon(named: "ic_dplayer_pause", pointSize: 36, fallbackSystemName: "pause.fill"),
+                for: .normal
+            )
+        } else {
+            pauseStream()
+        }
+        showCaptureNotice("プレイヤーを再起動しました。")
+        setControlsVisible(true)
+        scheduleHideControls()
+    }
+
+    @objc private func togglePlayPause() {
+#if canImport(MobileVLCKit)
+        guard let player = vlcPlayer else {
+            // 再生部品が無い (中継の用意ができずに始められなかった等)
+            // 場合は、再生ボタンで始め直す。
+            startStream()
+            return
+        }
+        if player.isPlaying {
+            pauseStream()
+        } else {
+            playStream()
+        }
+        scheduleHideControls()
+#endif
+    }
+
+    private func makeQualityMenu() -> UIMenu {
+        // 選択肢の表示は設定画面と同じく、データ量と平均ビットレート付き。
+        // 数値は現在の区分の通信節約モードの有無で切り替わる。
+        let dataSaver = SettingsStore.shared.dataSaverMode(media: .tv, profile: profile)
+        return UIMenu(children: SettingsStore.qualities.map { q in
+            UIAction(title: SettingsStore.qualityDisplayName(q, dataSaverMode: dataSaver),
+                     state: q == quality ? .on : .off) { [weak self] _ in
+                self?.userSwitchQuality(q)
+            }
+        })
+    }
+
+    /// 利用者が画質を選んだときの切り替え。切り替えた画質は、現在の区分の
+    /// 既定画質として設定へ書き戻す (次回も最後に選んだ画質で始まるように
+    /// するため。Web 版 (改造) の効き方と同じ)。書き戻しは切り替え開始時点と、
+    /// 切り替えが完了して再生が始まった時点の両方で行う
+    /// (本番 Web 版の追加の直しに合わせた)。音声のみの切り替えのような
+    /// 内部の画質変更は、ここを通らないので書き戻しの対象にならない。
+    private func userSwitchQuality(_ newQuality: String) {
+        guard newQuality != quality else { return }
+        SettingsStore.shared.setStreamingQuality(newQuality, media: .tv, profile: profile)
+        pendingQualityWriteBack = newQuality
+        switchQuality(newQuality)
+    }
+
+    @objc private func toggleProfile() {
+        switchProfile(to: profile == .cellular ? .wifi : .cellular)
+    }
+
+    /// 画質プロファイルを手で切り替える (Web 版プレイヤーの設定パネルの
+    /// 「モバイル回線向け画質」トグルと同じ)。切り替えた瞬間に選択を
+    /// 端末へ保存し (last_quality_profile_type)、次に開くときも引き継ぐ。
+    /// 再生は、切り替え後の区分の既定画質でつなぎ直す (再生中の画質は
+    /// 引き継がない。Web 版の should_resume_quality: false と同じ)。
+    /// 低遅延の効き方も区分ごとに違うため、つなぎ直しで一緒に切り替わる。
+    private func switchProfile(to newProfile: PlaybackProfile) {
+        guard newProfile != profile else { return }
+        // 止めている間の切り替えで勝手に再開しないよう、つなぎ直す前に
+        // 再生中だったかを控える (画質・音声のみの切り替えと同じ)。
+#if canImport(MobileVLCKit)
+        let wasPlaying = vlcPlayer?.isPlaying ?? false
+#else
+        let wasPlaying = false
+#endif
+        profile = newProfile
+        SettingsStore.shared.lastQualityProfileType = newProfile
+        // 設定パネルを開いていれば、表示も追いつかせる。
+        refreshSettingsPanelRows()
+        // プロファイル切り替え自体は画質の変更ではないので、書き戻しの
+        // 控えは持たない。
+        pendingQualityWriteBack = nil
+        quality = SettingsStore.shared.streamingQuality(media: .tv, profile: newProfile)
+        startStream()
+        if wasPlaying {
+            playPauseButton.setImage(
+                UIImage.bundledTemplateIcon(named: "ic_dplayer_pause", pointSize: 36, fallbackSystemName: "pause.fill"),
+                for: .normal
+            )
+        } else {
+            // 止めていた場合は、つなぎ直した後も止めたままにする。
+            pauseStream()
+        }
+        messageLabel.text = newProfile == .cellular
+            ? "モバイル回線向けの画質プロファイルに切り替えました。"
+            : "Wi-Fi 回線向けの画質プロファイルに切り替えました。"
+    }
+
+    /// 画質の切り替え: VLC の読み込み先を新しい画質の流れに替えて再生し直す。
+    /// 音声のみの最中でも、映像を止めたまま切り替わる (startStream が状態を見て付ける)。
+    private func switchQuality(_ newQuality: String) {
+        guard newQuality != quality else { return }
+        // 止めている間の切り替えで勝手に再開しないよう、つなぎ直す前に
+        // 再生中だったかを控える。
+#if canImport(MobileVLCKit)
+        let wasPlaying = vlcPlayer?.isPlaying ?? false
+#else
+        let wasPlaying = false
+#endif
+        quality = newQuality
+        startStream()
+        if wasPlaying {
+            playPauseButton.setImage(
+                UIImage.bundledTemplateIcon(named: "ic_dplayer_pause", pointSize: 36, fallbackSystemName: "pause.fill"),
+                for: .normal
+            )
+        } else {
+            pauseStream()
+        }
+        // 設定パネルを開いていれば、値の表示も追いつかせる。
+        refreshSettingsPanelRows()
+    }
+
+    /// 音声のみ: 映像の通り道を止めて繋ぎ直す (通信量も減る)。
+    @objc private func toggleAudioOnly() {
+        // 止めている間の切り替えで勝手に再開しないよう、つなぎ直す前に
+        // 再生中だったかを控える (画質の切り替えと同じ)。
+#if canImport(MobileVLCKit)
+        let wasPlaying = vlcPlayer?.isPlaying ?? false
+#else
+        let wasPlaying = false
+#endif
+        audioOnly.toggle()
+        videoView.isHidden = audioOnly
+        applyCaptionDisplayState()
+        applyCommentDisplayState()
+        startStream()
+        if wasPlaying {
+            playPauseButton.setImage(
+                UIImage.bundledTemplateIcon(named: "ic_dplayer_pause", pointSize: 36, fallbackSystemName: "pause.fill"),
+                for: .normal
+            )
+        } else {
+            pauseStream()
+        }
+        // 設定パネルを開いていれば、トグルの表示も追いつかせる。
+        refreshSettingsPanelRows()
+    }
+
+    // MARK: - データ放送 (重ね合わせ)
+
+    /// リモコンのパネルを作る (Web 版の Remocon.vue と同じ顔ぶれ)。
+    /// 十字キーは円形、操作キーと数字キーの送る合図 (ARIB のキーコード)
+    /// は Web 版と同一。パネルと幕の置き場所は、作る時点では仮置きし、
+    /// 出すたびに applyRemotePanelPlacement で決め直す (通常画面では
+    /// 映像の下、全画面では右端)。
+    /// 「データ」ボタンがデータ放送の入り口で、それ以外のキーは
+    /// dataBroadcastRemoteKey がそのまま合図を送る。
+    private func buildRemotePanel() {
+        // パネルのボタン1つを作る (tag に ARIB のキーコードを入れる)。
+        func makePanelButton(_ title: String, _ keyCode: Int, fontSize: CGFloat) -> RippleButton {
+            let button = RippleButton()
+            button.setTitle(title, for: .normal)
+            button.setTitleColor(AppPalette.text, for: .normal)
+            button.titleLabel?.font = .scaledSystemFont(ofSize: fontSize, weight: .bold)
+            button.backgroundColor = AppPalette.panel
+            button.layer.cornerRadius = 5
+            button.tag = keyCode
+            button.addTarget(self, action: #selector(dataBroadcastRemoteKey(_:)), for: .touchUpInside)
+            return button
+        }
+        // 色ボタンは Web 版の色 (Vuetify の blue-darken-3 など) に寄せる。
+        func makeColorButton(_ title: String, _ keyCode: Int, _ color: UIColor) -> RippleButton {
+            let button = makePanelButton(title, keyCode, fontSize: 15)
+            button.backgroundColor = color
+            button.setTitleColor(.white, for: .normal)
+            return button
+        }
+        // 横1列の並びを作る (中身は同じ幅で広がる)。
+        func makePanelRow(_ buttons: [UIView], height: CGFloat) -> UIStackView {
+            let row = UIStackView(arrangedSubviews: buttons)
+            row.axis = .horizontal
+            row.spacing = 8
+            row.distribution = .fillEqually
+            row.translatesAutoresizingMaskIntoConstraints = false
+            row.heightAnchor.constraint(equalToConstant: height).isActive = true
+            return row
+        }
+
+        // 十字キー: 160x160 の円形の台に、矢印4つと中央の「決定」 (90x90)。
+        let dPad = UIView()
+        dPad.backgroundColor = AppPalette.panel
+        dPad.layer.cornerRadius = 80
+        dPad.clipsToBounds = true
+        dPad.translatesAutoresizingMaskIntoConstraints = false
+        func makeArrowButton(_ symbol: String, _ keyCode: Int) -> RippleButton {
+            let button = RippleButton()
+            button.setImage(
+                UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .bold)),
+                for: .normal
+            )
+            button.tintColor = AppPalette.text
+            button.tag = keyCode
+            button.addTarget(self, action: #selector(dataBroadcastRemoteKey(_:)), for: .touchUpInside)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            return button
+        }
+        let upButton = makeArrowButton("chevron.up", 1)
+        let downButton = makeArrowButton("chevron.down", 2)
+        let leftButton = makeArrowButton("chevron.left", 3)
+        let rightButton = makeArrowButton("chevron.right", 4)
+        let selectButton = RippleButton()
+        selectButton.setTitle("決定", for: .normal)
+        selectButton.setTitleColor(AppPalette.text, for: .normal)
+        selectButton.titleLabel?.font = .scaledSystemFont(ofSize: 14, weight: .bold)
+        selectButton.backgroundColor = AppPalette.background
+        selectButton.layer.cornerRadius = 45
+        selectButton.tag = 18
+        selectButton.addTarget(self, action: #selector(dataBroadcastRemoteKey(_:)), for: .touchUpInside)
+        selectButton.translatesAutoresizingMaskIntoConstraints = false
+        for button in [upButton, downButton, leftButton, rightButton, selectButton] {
+            dPad.addSubview(button)
+        }
+        NSLayoutConstraint.activate([
+            dPad.widthAnchor.constraint(equalToConstant: 160),
+            dPad.heightAnchor.constraint(equalToConstant: 160),
+            upButton.topAnchor.constraint(equalTo: dPad.topAnchor),
+            upButton.centerXAnchor.constraint(equalTo: dPad.centerXAnchor),
+            upButton.widthAnchor.constraint(equalToConstant: 90),
+            upButton.heightAnchor.constraint(equalToConstant: 35),
+            downButton.bottomAnchor.constraint(equalTo: dPad.bottomAnchor),
+            downButton.centerXAnchor.constraint(equalTo: dPad.centerXAnchor),
+            downButton.widthAnchor.constraint(equalToConstant: 90),
+            downButton.heightAnchor.constraint(equalToConstant: 35),
+            leftButton.leadingAnchor.constraint(equalTo: dPad.leadingAnchor),
+            leftButton.centerYAnchor.constraint(equalTo: dPad.centerYAnchor),
+            leftButton.widthAnchor.constraint(equalToConstant: 35),
+            leftButton.heightAnchor.constraint(equalToConstant: 90),
+            rightButton.trailingAnchor.constraint(equalTo: dPad.trailingAnchor),
+            rightButton.centerYAnchor.constraint(equalTo: dPad.centerYAnchor),
+            rightButton.widthAnchor.constraint(equalToConstant: 35),
+            rightButton.heightAnchor.constraint(equalToConstant: 90),
+            selectButton.centerXAnchor.constraint(equalTo: dPad.centerXAnchor),
+            selectButton.centerYAnchor.constraint(equalTo: dPad.centerYAnchor),
+            selectButton.widthAnchor.constraint(equalToConstant: 90),
+            selectButton.heightAnchor.constraint(equalToConstant: 90),
+        ])
+
+        // 「データ」ボタン: Web 版と同じ「d」のロゴを左に置く。
+        // ロゴは Web 版の Remocon.vue に埋め込まれた SVG をそのまま
+        // 素材化したもの (data_broadcast_d_logo)。
+        let dataButton = RippleButton()
+        dataButton.setTitle("データ", for: .normal)
+        dataButton.setTitleColor(AppPalette.text, for: .normal)
+        dataButton.titleLabel?.font = .scaledSystemFont(ofSize: 15, weight: .bold)
+        dataButton.backgroundColor = AppPalette.panel
+        dataButton.layer.cornerRadius = 5
+        dataButton.tintColor = AppPalette.text
+        dataButton.setImage(UIImage(named: "data_broadcast_d_logo"), for: .normal)
+        dataButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: -4)
+        dataButton.addTarget(self, action: #selector(remoteDataKeyPressed), for: .touchUpInside)
+        // 「戻る」ボタン: Web 版と同じく、小さい矢印+文字。
+        let backButton = RippleButton()
+        backButton.setTitle("戻る", for: .normal)
+        backButton.setTitleColor(AppPalette.text, for: .normal)
+        backButton.titleLabel?.font = .scaledSystemFont(ofSize: 15, weight: .bold)
+        backButton.backgroundColor = AppPalette.panel
+        backButton.layer.cornerRadius = 5
+        backButton.tintColor = AppPalette.text
+        backButton.setImage(
+            UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)),
+            for: .normal
+        )
+        backButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: -4)
+        backButton.tag = 19
+        backButton.addTarget(self, action: #selector(dataBroadcastRemoteKey(_:)), for: .touchUpInside)
+
+        let controlRow1 = makePanelRow([dataButton, backButton], height: 35)
+        let controlRow2 = makePanelRow([
+            makeColorButton("青", 21, UIColor(red: 0x15 / 255, green: 0x65 / 255, blue: 0xC0 / 255, alpha: 1)),
+            makeColorButton("赤", 22, UIColor(red: 0xC6 / 255, green: 0x28 / 255, blue: 0x28 / 255, alpha: 1)),
+            makeColorButton("緑", 23, UIColor(red: 0x2E / 255, green: 0x7D / 255, blue: 0x32 / 255, alpha: 1)),
+            makeColorButton("黄", 24, UIColor(red: 0xF9 / 255, green: 0xA8 / 255, blue: 0x25 / 255, alpha: 1)),
+        ], height: 35)
+        for row in [controlRow1, controlRow2] {
+            row.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        }
+
+        // 数字キー (Web 版は 1〜12 を3列に並べる。送る合図は 6〜17)。
+        let numberStack = UIStackView()
+        numberStack.axis = .vertical
+        numberStack.spacing = 8
+        numberStack.translatesAutoresizingMaskIntoConstraints = false
+        let numberTitles = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]
+        for startIndex in stride(from: 0, to: numberTitles.count, by: 3) {
+            let rowButtons = (0 ..< 3).map { offset in
+                makePanelButton(numberTitles[startIndex + offset], 6 + startIndex + offset, fontSize: 26)
+            }
+            numberStack.addArrangedSubview(makePanelRow(rowButtons, height: 44))
+        }
+        numberStack.widthAnchor.constraint(equalToConstant: 200).isActive = true
+
+        // データ放送の部分 (十字+操作キー)。読み込み中のぐるぐるは
+        // この部分の真ん中に重ねる (Web 版と同じ置き場所)。
+        let broadcastSection = UIStackView(arrangedSubviews: [dPad, controlRow1, controlRow2])
+        broadcastSection.axis = .vertical
+        broadcastSection.alignment = .center
+        broadcastSection.setCustomSpacing(12, after: dPad)
+        broadcastSection.setCustomSpacing(8, after: controlRow1)
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.color = AppPalette.secondaryText
+        spinner.hidesWhenStopped = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        broadcastSection.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: broadcastSection.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: broadcastSection.centerYAnchor),
+        ])
+        remoteSpinner = spinner
+        // 「データ」以外のキーは、始まっていない間と読み込み中は
+        // 薄くして押せなくする。
+        remoteDimmableViews = [dPad, backButton, controlRow2, numberStack]
+
+        // パネルの中身 (縦の並び)。画面が低いときはパネルの中で滑らせる。
+        let contentStack = UIStackView(arrangedSubviews: [broadcastSection, numberStack])
+        contentStack.axis = .vertical
+        contentStack.alignment = .center
+        contentStack.setCustomSpacing(16, after: broadcastSection)
+        contentStack.isLayoutMarginsRelativeArrangement = true
+        contentStack.layoutMargins = UIEdgeInsets(top: 24, left: 16, bottom: 24, right: 16)
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let panelScroll = UIScrollView()
+        panelScroll.backgroundColor = .clear
+        panelScroll.showsVerticalScrollIndicator = false
+        panelScroll.translatesAutoresizingMaskIntoConstraints = false
+        panelScroll.addSubview(contentStack)
+
+        let panel = UIView()
+        panel.backgroundColor = AppPalette.background
+        panel.layer.cornerRadius = 8
+        panel.layer.shadowColor = UIColor.black.cgColor
+        panel.layer.shadowOpacity = 0.35
+        panel.layer.shadowRadius = 12
+        panel.layer.shadowOffset = CGSize(width: 0, height: 6)
+        panel.isHidden = true
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(panelScroll)
+
+        // 閉じるボタン (パネルの右上、Web 版と同じ)。
+        let closeButton = RippleButton()
+        closeButton.setImage(
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)),
+            for: .normal
+        )
+        closeButton.tintColor = AppPalette.text
+        closeButton.layer.cornerRadius = 18
+        closeButton.addTarget(self, action: #selector(hideRemotePanel), for: .touchUpInside)
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(closeButton)
+
+        // 幕: 画面全体に薄くかぶさり、押すとパネルを閉じる (Web 版と同じ)。
+        let backdrop = UIView()
+        backdrop.backgroundColor = UIColor(red: 0x1E / 255, green: 0x13 / 255, blue: 0x10 / 255, alpha: 0.5)
+        backdrop.isHidden = true
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        backdrop.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(hideRemotePanel)))
+
+        view.addSubview(backdrop)
+        view.addSubview(panel)
+        // パネルの高さは Web 版と同じ 514pt を目安にし、置き場所側の
+        // 上限 (画面に収まる高さ) で縮む場合は中身を滑らせて見せる。
+        // 幅は置き場所によらず 234pt で固定する。
+        let panelHeight = panel.heightAnchor.constraint(equalToConstant: 514)
+        panelHeight.priority = .defaultHigh
+        panelHeight.isActive = true
+        panel.widthAnchor.constraint(equalToConstant: 234).isActive = true
+        NSLayoutConstraint.activate([
+            panelScroll.topAnchor.constraint(equalTo: panel.topAnchor),
+            panelScroll.bottomAnchor.constraint(equalTo: panel.bottomAnchor),
+            panelScroll.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
+            panelScroll.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
+            contentStack.topAnchor.constraint(equalTo: panelScroll.contentLayoutGuide.topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: panelScroll.contentLayoutGuide.bottomAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: panelScroll.contentLayoutGuide.leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: panelScroll.contentLayoutGuide.trailingAnchor),
+            contentStack.widthAnchor.constraint(equalTo: panelScroll.frameLayoutGuide.widthAnchor),
+            closeButton.topAnchor.constraint(equalTo: panel.topAnchor, constant: 10),
+            closeButton.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -10),
+            closeButton.widthAnchor.constraint(equalToConstant: 36),
+            closeButton.heightAnchor.constraint(equalToConstant: 36),
+        ])
+        remoteBackdrop = backdrop
+        remotePanel = panel
+        // パネルはドラッグで動かせるようにする。しぐさはパネルに付け、
+        // 中身の滑らせはこのしぐさが不成立になるまで待つ (チャンネル
+        // パネルの左右スワイプと同じ作り)。ボタンの上で始まった指は
+        // ドラッグにしない (判定は gestureRecognizerShouldBegin 側)。
+        let panelPan = UIPanGestureRecognizer(target: self, action: #selector(handleRemotePanelPan(_:)))
+        panelPan.delegate = self
+        panelPan.maximumNumberOfTouches = 1
+        panel.addGestureRecognizer(panelPan)
+        panelScroll.panGestureRecognizer.require(toFail: panelPan)
+        remotePanelPanGesture = panelPan
+        // 仮置き (通常画面の置き場所)。出すたびに決め直す。
+        applyRemotePanelPlacement(host: view, mode: .belowVideo)
+        updateRemotePanelState()
+    }
+
+    /// リモコンのパネルの置き場所の種類。
+    /// - belowVideo: 縦向きの通常画面。幕は映像の下の領域だけに敷き、
+    ///   パネルは画面の下端に寄せる (映像には被せない)。
+    /// - rightEdge: 全画面と、横向きの通常画面。幕は曇らせない (透明) で、
+    ///   パネルは画面の右端に寄せる。
+    private enum RemotePanelMode {
+        case belowVideo
+        case rightEdge
+    }
+
+    /// リモコンのパネルと幕の置き場所を決める。今までの置き場所の
+    /// 決まりは外し、置き先のビューへ移してから新しい決まりを付ける。
+    private func applyRemotePanelPlacement(host: UIView, mode: RemotePanelMode) {
+        guard let backdrop = remoteBackdrop, let panel = remotePanel else { return }
+        // 置き場所の種類が替わったら、ドラッグのずらしは既定へ戻す
+        // (回転や全画面の入り抜けを挟んで出し直すときはこちらに来る)。
+        // 同じ種類のまま閉じて開き直したときは、ずらしを保つ。
+        if remotePanelDragMode != mode {
+            remotePanelDragMode = mode
+            remotePanelDragOffset = .zero
+        }
+        panel.transform = CGAffineTransform(
+            translationX: remotePanelDragOffset.x,
+            y: remotePanelDragOffset.y)
+        NSLayoutConstraint.deactivate(remotePlacementConstraints)
+        remotePlacementConstraints = []
+        if backdrop.superview !== host {
+            backdrop.removeFromSuperview()
+            host.addSubview(backdrop)
+        }
+        if panel.superview !== host {
+            panel.removeFromSuperview()
+            host.addSubview(panel)
+        }
+        switch mode {
+        case .belowVideo:
+            backdrop.backgroundColor = UIColor(red: 0x1E / 255, green: 0x13 / 255, blue: 0x10 / 255, alpha: 0.5)
+            remotePlacementConstraints = [
+                backdrop.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
+                backdrop.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                backdrop.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                backdrop.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+                panel.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+                panel.bottomAnchor.constraint(equalTo: host.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+                panel.topAnchor.constraint(greaterThanOrEqualTo: videoArea.bottomAnchor, constant: 12),
+            ]
+        case .rightEdge:
+            backdrop.backgroundColor = .clear
+            remotePlacementConstraints = [
+                backdrop.topAnchor.constraint(equalTo: host.topAnchor),
+                backdrop.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                backdrop.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                backdrop.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+                panel.trailingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+                panel.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+                panel.topAnchor.constraint(greaterThanOrEqualTo: host.safeAreaLayoutGuide.topAnchor, constant: 12),
+                panel.bottomAnchor.constraint(lessThanOrEqualTo: host.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            ]
+        }
+        NSLayoutConstraint.activate(remotePlacementConstraints)
+    }
+
+    /// リモコンのパネルのドラッグのずらしを既定へ戻す。
+    private func resetRemotePanelDragOffset() {
+        remotePanelDragOffset = .zero
+        remotePanelDragMode = nil
+        if let panel = remotePanel {
+            panel.transform = .identity
+        }
+    }
+
+    /// リモコンのパネルのドラッグ。置き場所の決まりはそのままに、
+    /// 変形でずらして動かす (決め直しのときに変形も合わせて掛け直す
+    /// ため、置き直しと競合しない)。パネル全体が画面の安全領域に
+    /// 収まる範囲でだけ動かす。
+    @objc private func handleRemotePanelPan(_ gesture: UIPanGestureRecognizer) {
+        guard let panel = remotePanel, let host = panel.superview else { return }
+        switch gesture.state {
+        case .began:
+            remotePanelDragStartOffset = remotePanelDragOffset
+        case .changed:
+            let translation = gesture.translation(in: host)
+            let candidate = CGPoint(
+                x: remotePanelDragStartOffset.x + translation.x,
+                y: remotePanelDragStartOffset.y + translation.y)
+            remotePanelDragOffset = clampedRemotePanelDragOffset(candidate, panel: panel, host: host)
+            panel.transform = CGAffineTransform(
+                translationX: remotePanelDragOffset.x,
+                y: remotePanelDragOffset.y)
+        default:
+            break
+        }
+    }
+
+    /// ドラッグのずらしを、パネル全体が画面の安全領域に収まる範囲へ
+    /// 丸める。パネルの中心と大きさは変形に依らないため、そこから
+    /// ずらしを足した先の枠を出して収める。
+    private func clampedRemotePanelDragOffset(_ offset: CGPoint, panel: UIView, host: UIView) -> CGPoint {
+        let size = panel.bounds.size
+        guard size.width > 0, size.height > 0 else { return offset }
+        let area = host.safeAreaLayoutGuide.layoutFrame
+        let centerX = panel.center.x + offset.x
+        let centerY = panel.center.y + offset.y
+        let minCenterX = area.minX + size.width / 2
+        let maxCenterX = area.maxX - size.width / 2
+        let minCenterY = area.minY + size.height / 2
+        let maxCenterY = area.maxY - size.height / 2
+        let clampedCenterX = minCenterX <= maxCenterX
+            ? min(max(centerX, minCenterX), maxCenterX) : area.midX
+        let clampedCenterY = minCenterY <= maxCenterY
+            ? min(max(centerY, minCenterY), maxCenterY) : area.midY
+        return CGPoint(x: clampedCenterX - panel.center.x, y: clampedCenterY - panel.center.y)
+    }
+
+    /// リモコンのパネルを出す。データ放送が始まっていなくても出せる
+    /// (開始はパネルの「データ」ボタンから行うため)。
+    /// 縦向きなら映像の下に、横向き (全画面を含む) なら右端に出す。
+    @objc private func showRemotePanel() {
+        let landscape = view.bounds.width > view.bounds.height
+        presentRemotePanel(mode: landscape ? .rightEdge : .belowVideo)
+    }
+
+    /// 指定の置き場所でリモコンのパネルを出す。
+    private func presentRemotePanel(mode: RemotePanelMode) {
+        guard let backdrop = remoteBackdrop, let panel = remotePanel else { return }
+        applyRemotePanelPlacement(host: view, mode: mode)
+        updateRemotePanelState()
+        backdrop.isHidden = false
+        panel.isHidden = false
+        backdrop.alpha = 0
+        panel.alpha = 0
+        UIView.animate(withDuration: 0.2) {
+            backdrop.alpha = 1
+            panel.alpha = 1
+        }
+    }
+
+    /// リモコンのパネルを、動きなしで隠す。
+    private func hideRemotePanelImmediately() {
+        guard let backdrop = remoteBackdrop, let panel = remotePanel else { return }
+        backdrop.layer.removeAllAnimations()
+        panel.layer.removeAllAnimations()
+        backdrop.isHidden = true
+        panel.isHidden = true
+    }
+
+    /// 設定 (設定 → データ放送) の「データ放送機能を利用する」に
+    /// 合わせて、入り口の出し分けと実行中の重ね合わせを切り替える。
+    /// 画面に戻ってくるたびに確かめる。
+    private func refreshDataBroadcastAvailability() {
+        let enabled = SettingsStore.shared.dataBroadcastingEnabled
+        updateRemoteButtonVisibility()
+        if !enabled {
+            hideRemotePanelImmediately()
+            if isDataBroadcastActive {
+                stopDataBroadcast()
+            }
+        }
+    }
+
+    @objc private func hideRemotePanel() {
+        guard let backdrop = remoteBackdrop, let panel = remotePanel, !panel.isHidden else { return }
+        UIView.animate(withDuration: 0.2, animations: {
+            backdrop.alpha = 0
+            panel.alpha = 0
+        }, completion: { _ in
+            backdrop.isHidden = true
+            panel.isHidden = true
+        })
+    }
+
+    /// パネルの状態の見せ方を今の状態に合わせる。
+    /// 始まっていて常駐文書まで開けていればキーをそのまま、
+    /// それ以外は「データ」以外のキーを薄くして押せなくし、
+    /// 読み込み中はぐるぐるを出す (Web 版の見せ方と同じ)。
+    private func updateRemotePanelState() {
+        let running = isDataBroadcastActive && dataBroadcastLoaded && !dataBroadcastStartFailed
+        let loading = isDataBroadcastActive && !dataBroadcastLoaded && !dataBroadcastStartFailed
+        for target in remoteDimmableViews {
+            target.alpha = running ? 1 : 0.4
+            target.isUserInteractionEnabled = running
+        }
+        // 読み込み中と、双方向の通信中はぐるぐるを出す (Web 版は
+        // 通信中もリモコンの読み込み表示にしている)。
+        if loading || dataBroadcastNetworkBusy {
+            remoteSpinner?.startAnimating()
+        } else {
+            remoteSpinner?.stopAnimating()
+        }
+    }
+
+    /// 「データ」ボタン。まだ始まっていなければ材料の受け取りから
+    /// 始めて、常駐文書が開けたところでデータボタンの合図 (20) を
+    /// 送って中身の画面を開く。すでに開いているときの再押しは、
+    /// 合図を送るだけにして文書側の作法に任せる (Web 版・テレビと同じ)。
+    @objc private func remoteDataKeyPressed() {
+        if isDataBroadcastActive && dataBroadcastLoaded {
+            dataBroadcastOverlay?.sendKey(20)
+        } else if isDataBroadcastActive && !dataBroadcastStartFailed {
+            // 読み込み中にもう一度押されたら、開けたところで送り直す。
+            pendingDataKey = true
+        } else {
+            // まだ始まっていないか、開始が失敗したままのときは、
+            // 作り直して開始する。
+            if dataBroadcastOverlay != nil {
+                stopDataBroadcast()
+            }
+            pendingDataKey = true
+            startDataBroadcast()
+        }
+    }
+
+    /// データ放送の重ね合わせを始める。透明な WebView を映像の真上に置き、
+    /// 中のデータ放送ブラウザへ、材料の口 (アプリ内の中継経由) を渡す。
+    private func startDataBroadcast() {
+        guard let originURL = APIClient.shared.psiArchivedDataURL(
+            displayChannelID: channel.display_channel_id,
+            quality: quality,
+            profile: profile
+        ) else {
+            messageLabel.text = "接続先が設定されていません。"
+            pendingDataKey = false
+            return
+        }
+        let overlay = DataBroadcastOverlay()
+        // 知らせが、どの重ね合わせからのものか照合してから扱う。
+        // 止めて間を置かずに始め直した場合、古い方の遅れた知らせが
+        // 新しい方に効いてしまわないようにするため。
+        overlay.onStatus = { [weak self, weak overlay] status in
+            guard let self, self.dataBroadcastOverlay === overlay else { return }
+            self.handleDataBroadcastStatus(status)
+        }
+        overlay.onVideoRect = { [weak self, weak overlay] rect in
+            guard let self, self.dataBroadcastOverlay === overlay else { return }
+            self.applyDataBroadcastVideoRect(rect)
+        }
+        dataBroadcastOverlay = overlay
+        let webView = overlay.prepareWebView()
+        videoArea.insertSubview(webView, aboveSubview: videoView)
+        bmlConstraints = [
+            webView.topAnchor.constraint(equalTo: videoArea.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+        ]
+        NSLayoutConstraint.activate(bmlConstraints)
+        isDataBroadcastActive = true
+        // データ放送の間はクロップを止める (文書側の画面と映像の
+        // 位置がずれないように)。
+        applyCropTransform()
+        dataBroadcastLoaded = false
+        dataBroadcastStartFailed = false
+        // 開始の用意を待つ間も、リモコンの読み込み中の表示を出す。
+        updateRemotePanelState()
+        // 材料の口は映像と同じくアプリ内の中継を通す (外回線の合言葉が付く)。
+        // 中継の URL の解決は非同期に行い、画面を止めずに待つ
+        // (用意ができたら材料の受け取りを始める)。
+        // 中継が使えないときは元の URL に落ちる (映像と同じ扱い)。
+        StreamRelayServer.shared.relayURL(for: originURL) { [weak self, weak overlay] relayedURL in
+            // 止める・始め直すが先に起きていたら、この開始は古いもの
+            // として扱い、何もしない。
+            guard let self, let overlay, self.dataBroadcastOverlay === overlay else { return }
+            let psiURL = relayedURL ?? originURL
+            // 双方向の通信先は、中継の向き先 (サーバー本体ではなく中継) を
+            // 渡す。中継が使えず元の URL に落ちた場合は向き先を渡さない
+            // (その場合は通信は失敗の形になる)。
+            var proxyBase: String? = nil
+            if psiURL != originURL,
+               let components = URLComponents(url: psiURL, resolvingAgainstBaseURL: false),
+               let host = components.host, let port = components.port {
+                proxyBase = "\(components.scheme ?? "http")://\(host):\(port)"
+            }
+            let store = SettingsStore.shared
+            let config = DataBroadcastOverlay.StartConfig(
+                internetEnabled: store.dataBroadcastingInternetEnabled,
+                zipCode: store.dataBroadcastingZipCode,
+                prefecture: store.dataBroadcastingPrefecture,
+                proxyBase: proxyBase,
+                nvram: store.dataBroadcastingNvram
+            )
+            overlay.start(psiURL: psiURL, serviceID: self.channel.service_id, config: config)
+            self.updateRemotePanelState()
+        }
+    }
+
+    /// データ放送を止める。止めるのは、チャンネルを離れるときと、
+    /// データ放送が無い局と分かったときだけ (「戻る」や「データ」の
+    /// 再押しでは止めない。文書側の作法に任せる)。
+    /// clearStatusMessage が false のときは、知らせ欄の文面を残す
+    /// (「データ放送はありません」を消さないため)。
+    private func stopDataBroadcast(clearStatusMessage: Bool = true) {
+        guard isDataBroadcastActive || dataBroadcastOverlay != nil else { return }
+        isDataBroadcastActive = false
+        pendingDataKey = false
+        dataBroadcastLoaded = false
+        dataBroadcastStartFailed = false
+        dataBroadcastNetworkBusy = false
+        if clearStatusMessage, showingDataBroadcastStatus {
+            messageLabel.text = nil
+            showingDataBroadcastStatus = false
+        }
+        NSLayoutConstraint.deactivate(bmlConstraints)
+        bmlConstraints = []
+        dataBroadcastOverlay?.teardown()
+        dataBroadcastOverlay = nil
+        // データ放送を閉じたら、字幕は映像全体の表示に戻す。
+        captionOverlayView.displayRectFractions = nil
+        // 止めている間止めていたクロップを、設定どおりに戻す。
+        applyCropTransform()
+        updateRemotePanelState()
+    }
+
+    /// データ放送の文書が映像用に開けている穴に、字幕の重ね物を
+    /// 合わせる。rect は映像の枠に対する割合の四角 (ページ側から
+    /// 届く)。字幕と文字スーパーは穴の中だけに出し、データ放送の
+    /// 画面の上には重ならないようにする。nil は指定なし
+    /// (映像全体に戻す)。ほぼ全体を覆う穴も、全体表示と同じ
+    /// として扱う。
+    private func applyDataBroadcastVideoRect(_ rect: CGRect?) {
+        guard isDataBroadcastActive else { return }
+        guard let rect, rect.width > 0.01, rect.height > 0.01 else {
+            captionOverlayView.displayRectFractions = nil
+            return
+        }
+        if rect.minX <= 0.005, rect.minY <= 0.005, rect.width >= 0.995, rect.height >= 0.995 {
+            captionOverlayView.displayRectFractions = nil
+            return
+        }
+        captionOverlayView.displayRectFractions = rect
+    }
+
+    /// リモコンのボタン。ボタンの tag に ARIB のキーコードが入っている。
+    @objc private func dataBroadcastRemoteKey(_ sender: UIButton) {
+        dataBroadcastOverlay?.sendKey(sender.tag)
+    }
+
+    /// ページ側から届く状態を、知らせ欄の文面に直す。
+    private func handleDataBroadcastStatus(_ status: String) {
+        guard isDataBroadcastActive else { return }
+        switch status {
+        case "loading":
+            messageLabel.text = "データ放送を読み込んでいます…"
+            showingDataBroadcastStatus = true
+        case "loaded":
+            dataBroadcastLoaded = true
+            dataBroadcastStartFailed = false
+            // 「データ」を押して開始したときは、常駐文書が開けた
+            // ところでデータボタンの合図を送り、中身の画面を開く。
+            if pendingDataKey {
+                pendingDataKey = false
+                dataBroadcastOverlay?.sendKey(20)
+            }
+            if showingDataBroadcastStatus {
+                messageLabel.text = nil
+                showingDataBroadcastStatus = false
+            }
+        case "available":
+            if showingDataBroadcastStatus {
+                messageLabel.text = nil
+                showingDataBroadcastStatus = false
+            }
+        case "unavailable":
+            messageLabel.text = "このチャンネルにデータ放送はありません。"
+            showingDataBroadcastStatus = true
+            pendingDataKey = false
+            // データ放送が無い局と分かったら、重ね合わせは止める
+            // (知らせの文面は残す)。
+            stopDataBroadcast(clearStatusMessage: false)
+        case "netbusy":
+            // 双方向の通信が始まった (ぐるぐるの表示だけに効く)。
+            dataBroadcastNetworkBusy = true
+        case "netidle":
+            dataBroadcastNetworkBusy = false
+        case "error":
+            if dataBroadcastLoaded {
+                // 読み込みが終わったあとに届いたエラーは、開始の失敗
+                // ではない (材料の受け取りが途中で切れた場合や、文書側
+                // から知らされる場合がある)。開始できているのに
+                // 「開始できませんでした」とは出さず、別の文面にする。
+                messageLabel.text = "データ放送でエラーが発生しました。"
+                showingDataBroadcastStatus = true
+            } else {
+                messageLabel.text = "データ放送を開始できませんでした。"
+                showingDataBroadcastStatus = true
+                pendingDataKey = false
+                dataBroadcastStartFailed = true
+            }
+        default:
+            break
+        }
+        updateRemotePanelState()
+    }
+
+    // MARK: - 全画面 (再生画面の中の状態)
+
+    /// 全画面ボタンの見た目を、全画面かどうかで切り替える
+    /// (入るときは広げる矢印、戻すときは縮める矢印)。
+    private func updateFullscreenEnterButton() {
+        // 絵は本家の再生部品の全画面の絵で、入る・戻すとも同じ絵
+        // (録画再生と同じ)。
+        fullscreenEnterButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_full", pointSize: 24,
+                                        fallbackSystemName: isFullscreen
+                                            ? "arrow.down.right.and.arrow.up.left"
+                                            : "arrow.up.left.and.arrow.down.right"),
+            for: .normal)
+        fullscreenEnterButton.tintColor = .white
+        fullscreenEnterButton.accessibilityLabel = isFullscreen ? "全画面を終了する" : "全画面にする"
+    }
+
+    @objc private func toggleFullscreen() {
+        if isFullscreen {
+            exitFullscreen()
+        } else {
+            enterFullscreen()
+        }
+    }
+
+    /// 全画面へ移る。別の画面へは移らず、この画面のまま、映像の
+    /// 領域を画面いっぱいに広げ、パネルなどを隠し、横向きを要求
+    /// する。映像の枠も、データ放送・コメント・字幕の重ね物も、
+    /// 置き場所を変えないため、受信は途切れず、付け替えで操作が
+    /// 固まることもない。
+    private func enterFullscreen() {
+#if canImport(MobileVLCKit)
+        guard vlcPlayer != nil else { return }
+#endif
+        guard !isFullscreen else { return }
+        isFullscreen = true
+        // 開いていたリモコンのパネルは閉じる (置き場所が通常画面の
+        // 前提のため。全画面では浮きボタンから出し直せる)。
+        // ドラッグのずらしも既定へ戻す。
+        hideRemotePanelImmediately()
+        resetRemotePanelDragOffset()
+        navigationController?.setNavigationBarHidden(true, animated: true)
+        panelTabBar.isHidden = true
+        scrollView.isHidden = true
+        channelPanel.isHidden = true
+        commentPanel.isHidden = true
+        twitterPanel.isHidden = true
+        videoAreaTopConstraint?.isActive = false
+        videoHeightConstraint?.isActive = false
+        NSLayoutConstraint.activate(videoAreaFullscreenConstraints)
+        fsTopGradient.isHidden = false
+        fsTopBar.isHidden = false
+        // リモコンの浮きボタンは、全画面ではパネルの選択状態によらず
+        // データ放送機能のオン/オフだけで出し分ける (以前の全画面と
+        // 同じ扱い)。位置は操作の帯の上の右下で、操作類と一緒に
+        // 出し入れされる (setControlsVisible)。
+        remoteFloatingButton.isHidden = !SettingsStore.shared.dataBroadcastingEnabled
+        // 浮きボタンの下端は、全画面では操作の帯の上の決まりへ切り替える。
+        remoteButtonBottomNormalConstraint?.isActive = false
+        remoteButtonBottomFullscreenConstraint?.isActive = true
+        // 設定パネルが開いていれば、全画面の置き方 (映像への重ね) へ
+        // 切り替える。
+        applySettingsPanelPlacement()
+        updateFullscreenEnterButton()
+        setControlsVisible(true)
+        scheduleHideControls()
+        setNeedsStatusBarAppearanceUpdate()
+        // 横向きへの回転を明示的に促す (iOS 16 以降の作法)。
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+            view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
+        }
+        view.setNeedsLayout()
+    }
+
+    /// 全画面を終え、通常の並びへ戻す。全画面で出していたリモコンの
+    /// パネルは閉じる (以前の全画面を閉じるときと同じ扱い)。向きは、
+    /// 端末の向きへ戻す要求を出す (入るときの横向きへの要求は、
+    /// 戻す要求を出さないと残り続けるため)。
+    @objc private func exitFullscreen() {
+        guard isFullscreen else { return }
+        isFullscreen = false
+        // ドラッグのずらしも既定へ戻す。
+        hideRemotePanelImmediately()
+        resetRemotePanelDragOffset()
+        navigationController?.setNavigationBarHidden(false, animated: true)
+        panelTabBar.isHidden = false
+        // パネルの出し分けは、選択中のタブに合わせて戻す
+        // (タブの切り替えそのものはしないため、ここでは出し分けだけ行う)。
+        scrollView.isHidden = selectedPanelTab != .program
+        channelPanel.isHidden = selectedPanelTab != .channel
+        commentPanel.isHidden = selectedPanelTab != .comment
+        twitterPanel.isHidden = selectedPanelTab != .twitter
+        NSLayoutConstraint.deactivate(videoAreaFullscreenConstraints)
+        videoAreaTopConstraint?.isActive = true
+        videoHeightConstraint?.isActive = true
+        fsTopGradient.isHidden = true
+        fsTopBar.isHidden = true
+        // リモコンの浮きボタンの出し分けと透明度を、通常画面の
+        // 扱いへ戻す。下端の決まりも通常画面 (タブの上の右下) へ戻す。
+        remoteFloatingButton.alpha = 1
+        remoteFloatingButton.isUserInteractionEnabled = true
+        remoteButtonBottomFullscreenConstraint?.isActive = false
+        remoteButtonBottomNormalConstraint?.isActive = true
+        updateRemoteButtonVisibility()
+        // 設定パネルが開いていれば、通常画面の置き方 (縦向きでは
+        // 下寄せ、横向きでは映像の下へ固定) へ戻す。
+        applySettingsPanelPlacement()
+        updateFullscreenEnterButton()
+        setNeedsStatusBarAppearanceUpdate()
+        restoreOrientationAfterFullscreen()
+        view.setNeedsLayout()
+    }
+
+    private func refreshPlayPauseIcon() {
+#if canImport(MobileVLCKit)
+        let playing = vlcPlayer?.isPlaying ?? false
+        playPauseButton.setImage(
+            UIImage.bundledTemplateIcon(
+                named: playing ? "ic_dplayer_pause" : "ic_dplayer_play", pointSize: 36,
+                fallbackSystemName: playing ? "pause.fill" : "play.fill"),
+            for: .normal
+        )
+        // 止まっている間は操作帯を出したままにする (録画再生と同じ)。
+        if !playing {
+            setControlsVisible(true)
+        } else {
+            scheduleHideControls()
+        }
+#endif
+    }
+}
+
+#if canImport(MobileVLCKit)
+extension LivePlayerViewController: VLCMediaPlayerDelegate {
+    /// VLC 側の状態変化 (再生開始・停止・終了など) に、画面内のボタンと
+    /// ロック画面の表示を追随させる。
+    func mediaPlayerStateChanged(_ aNotification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            // 送り主が今のプレイヤーでなければ無視する (録画側と同じ)。
+            // 作り直した直後に前のプレイヤーの遅れた知らせが届くと、
+            // 失敗表示の出し消しが今の再生のものとして扱われてずれるため。
+            if let sender = aNotification.object as? VLCMediaPlayer,
+               sender !== self.vlcPlayer {
+                return
+            }
+            // 開始に失敗したら、真っ黒のまま無言にせず、その旨を表示する
+            // (録画側と同じ扱い。再生の仕組み自体は変えていない)。
+            if self.vlcPlayer?.state == .error {
+                self.messageLabel.text = "再生を開始できませんでした。"
+            } else if self.vlcPlayer?.state == .playing {
+                // 再生が始まったので、開始の見張りは止める。
+                self.didStartPlaying = true
+                self.startWatchdog?.invalidate()
+                self.startWatchdog = nil
+                if self.messageLabel.text == "再生を開始できませんでした。" {
+                    self.messageLabel.text = nil
+                }
+            }
+            self.refreshPlayPauseIcon()
+            self.updateCaptureButton()
+            self.updateCommentClock()
+            self.updateNowPlaying()
+            // 画質の切り替え後に再生が始まったら、切り替え完了時点の
+            // 書き戻しを行う (開始時点で書き戻したのと同じ値を、
+            // 完了の合図としてもう一度保存する)。
+            if self.vlcPlayer?.state == .playing,
+               let pending = self.pendingQualityWriteBack,
+               pending == self.quality {
+                SettingsStore.shared.setStreamingQuality(pending, media: .tv, profile: self.profile)
+                self.pendingQualityWriteBack = nil
+            }
+        }
+    }
+}
+
+#endif
+
+// MARK: - パネルの一覧 (チャンネル/コメント)
+
+extension LivePlayerViewController: UITableViewDataSource, UITableViewDelegate {
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        if tableView === channelTableView {
+            guard channelGroups.indices.contains(selectedChannelGroupIndex) else { return 0 }
+            return channelGroups[selectedChannelGroupIndex].channels.count
+        }
+        return liveComments.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if tableView === channelTableView {
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: LiveChannelCell.reuseID, for: indexPath) as! LiveChannelCell
+            // 並びが組み直された直後など、行の対応が合わないときは
+            // 無理に読まず、空の行を返す (落ちないための守り)。
+            guard channelGroups.indices.contains(selectedChannelGroupIndex),
+                  channelGroups[selectedChannelGroupIndex].channels.indices.contains(indexPath.row)
+            else { return UITableViewCell() }
+            let target = channelGroups[selectedChannelGroupIndex].channels[indexPath.row]
+            let isPinned = SyncedSettingsStore.shared.current.pinnedChannelIDs.contains(target.id)
+            cell.configure(with: target, isPinned: isPinned)
+            cell.onPinToggle = { [weak self] in self?.toggleChannelPin(target) }
+            return cell
+        }
+        let cell = tableView.dequeueReusableCell(
+            withIdentifier: LiveCommentListCell.reuseID, for: indexPath) as! LiveCommentListCell
+        // 使い回しのセルをそのまま返すと前の行の表示が残るため、
+        // 対応が合わないときは空のセルを返す。
+        guard liveComments.indices.contains(indexPath.row) else { return UITableViewCell() }
+        let comment = liveComments[indexPath.row]
+        cell.configure(with: comment)
+        cell.onMenu = { [weak self] in self?.showCommentMenu(for: comment) }
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: false)
+        guard tableView === channelTableView,
+              channelGroups.indices.contains(selectedChannelGroupIndex) else { return }
+        let channels = channelGroups[selectedChannelGroupIndex].channels
+        guard channels.indices.contains(indexPath.row) else { return }
+        let target = channels[indexPath.row]
+        // 選局は次の回しへ回す。触れた処理の最中に今の画面を入れ替えると、
+        // 一覧側の残りの処理が、壊れた後の画面や一覧に触れてしまい、
+        // アプリが落ちる (実機で発生したため、この形に変えた)。
+        DispatchQueue.main.async { [weak self] in
+            self?.switchChannel(to: target)
+        }
+    }
+
+    /// コメント一覧を手で動かしているときは、一番下にいるかどうかで
+    /// 「最新に追いかける」状態を切り替える。
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === commentTableView,
+              scrollView.isDragging || scrollView.isDecelerating else { return }
+        let distanceToBottom = scrollView.contentSize.height
+            - scrollView.contentOffset.y - scrollView.bounds.height
+        let atBottom = distanceToBottom < 60
+        if atBottom != commentFollow {
+            commentFollow = atBottom
+            commentJumpButton.isHidden = atBottom
+        }
+    }
+}
+
+extension LivePlayerViewController: UIGestureRecognizerDelegate {
+    /// リモコンのパネルのドラッグのため、指が触れ始めた場所を控える。
+    /// 他のしぐさについては、今までどおり受け付ける。
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === remotePanelPanGesture, let panel = remotePanel {
+            remotePanelDragTouchStart = touch.location(in: panel)
+        }
+        return true
+    }
+
+    /// チャンネルパネルの左右スワイプのしぐさが成立するかどうか。
+    /// 横方向の動きのときだけ true を返し、縦方向のときは false で
+    /// 即座に不成立にすることで、縦スクロールが遅れずに始まるように
+    /// する (生放送一覧と同じ判定の仕方)。向きの判定は、速度が出て
+    /// いれば速度、無ければ移動量という具合に、1つのベクトルで
+    /// そろえて行う。
+    /// リモコンのパネルのドラッグについては、ボタンの上で始まった指は
+    /// 成立させない (ボタンと、パネルの中身の滑らせに任せる)。
+    /// ボタン以外の場所で始まった指は、動き始めた時点で成立し、
+    /// ドラッグになる。
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer,
+           pan === remotePanelPanGesture {
+            guard let panel = remotePanel,
+                  let start = remotePanelDragTouchStart,
+                  let hit = panel.hitTest(start, with: nil) else { return true }
+            var view: UIView? = hit
+            while let current = view, current !== panel {
+                if current is UIControl { return false }
+                view = current.superview
+            }
+            return true
+        }
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              pan === channelGroupSwipePan else { return true }
+        guard selectedPanelTab == .channel, channelGroups.count > 1 else { return false }
+        let velocity = pan.velocity(in: channelTableView)
+        let translation = pan.translation(in: channelTableView)
+        let useVelocity = abs(velocity.x) > 1 || abs(velocity.y) > 1
+        let dx = useVelocity ? velocity.x : translation.x
+        let dy = useVelocity ? velocity.y : translation.y
+        return abs(dx) > abs(dy)
+    }
+}
+
+extension LivePlayerViewController: UITextFieldDelegate {
+    /// 送信キーでもコメントを送る。
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        if textField === commentTextField {
+            sendCommentTapped()
+        }
+        return true
+    }
+}
+
+/// 生放送のコメント一覧の1行 (本文 + 時刻 + 操作ボタン)。
+/// 自分の投稿は、地の色を変えて目印にする。
+final class LiveCommentListCell: UITableViewCell {
+    static let reuseID = "LiveCommentListCell"
+
+    var onMenu: (() -> Void)?
+
+    private let bodyLabel = UILabel()
+    private let timeLabel = UILabel()
+    private let menuButton = RippleButton()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        selectionStyle = .none
+
+        bodyLabel.textColor = AppPalette.text
+        bodyLabel.font = .scaledSystemFont(ofSize: 13)
+        bodyLabel.numberOfLines = 0
+        bodyLabel.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(bodyLabel)
+
+        timeLabel.textColor = AppPalette.metaText
+        timeLabel.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        timeLabel.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(timeLabel)
+
+        menuButton.setImage(
+            UIImage(systemName: "ellipsis",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 14)),
+            for: .normal)
+        menuButton.tintColor = AppPalette.metaText
+        menuButton.addTarget(self, action: #selector(menuTapped), for: .touchUpInside)
+        menuButton.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(menuButton)
+
+        NSLayoutConstraint.activate([
+            bodyLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+            bodyLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
+            bodyLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            timeLabel.centerYAnchor.constraint(equalTo: bodyLabel.centerYAnchor),
+            timeLabel.leadingAnchor.constraint(equalTo: bodyLabel.trailingAnchor, constant: 10),
+            menuButton.centerYAnchor.constraint(equalTo: bodyLabel.centerYAnchor),
+            menuButton.leadingAnchor.constraint(equalTo: timeLabel.trailingAnchor, constant: 4),
+            menuButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+            menuButton.widthAnchor.constraint(equalToConstant: 32),
+            menuButton.heightAnchor.constraint(equalToConstant: 32),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(with comment: LiveJikkyoComment) {
+        bodyLabel.text = comment.text
+        timeLabel.text = comment.timeText
+        contentView.backgroundColor = comment.myPost
+            ? AppPalette.panel.withAlphaComponent(0.6) : .clear
+    }
+
+    @objc private func menuTapped() {
+        onMenu?()
+    }
+}

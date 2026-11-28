@@ -1,0 +1,911 @@
+import Foundation
+import UIKit
+
+extension Notification.Name {
+    /// オフライン動画のダウンロードの進み具合が変わったときの通知。
+    /// 管理画面と、一覧のカードの印を出し直すために使う。
+    static let offlineDownloadsDidChange = Notification.Name("OfflineDownloadsDidChange")
+}
+
+/// 変換・ダウンロードの進み具合 (録画 ID ごとに持つ)。
+enum OfflineDownloadPhase: Equatable {
+    /// 変換の順番待ち。
+    case waitingConversion
+    /// 変換中。progress はおよその ％ (分からないときは nil)。
+    case converting(progress: Double?)
+    /// ダウンロード中。fraction は 0.0〜1.0 (全体の大きさが
+    /// 分からない間は 0 のまま)。
+    case downloading(fraction: Double)
+    /// 失敗。message は利用者向けの文。
+    case failed(message: String)
+}
+
+/// ダウンロードの開始を相談した結果。
+enum OfflinePrepareResult {
+    /// 変換版が出来ている。大きさを確認してからダウンロードを始める。
+    case readyToDownload(ConversionStatus)
+    /// 変換を要求し (または変換中を検知し)、出来上がりを見張り始めた。
+    /// 変換が終われば、そのまま自動でダウンロードを始める。
+    case conversionInProgress
+    /// 既に変換・ダウンロードが進んでいる。
+    case alreadyInProgress
+    /// 既にダウンロード済み。
+    case alreadyDownloaded
+    /// サーバーに変換の口が無い。
+    case apiUnavailable
+    /// 失敗 (利用者向けの文)。
+    case failed(String)
+}
+
+/// オフライン動画の変換の見張りとダウンロードを担う部品。
+/// 変換はサーバーの仕事で、アプリは状態を定期的に見に行く。
+/// 本体のダウンロードは URLSession の背景ダウンロードを使い、
+/// アプリを閉じても OS の仕組みで続く (再開も OS が行う)。
+/// 状態は録画 ID ごとに持ち、変化は通知で知らせる。
+final class OfflineDownloadManager: NSObject {
+    static let shared = OfflineDownloadManager()
+
+    /// サーバーに変換の口があるか。nil は未確認。
+    /// 状態取得が一度でも成功すれば true、失敗すれば false。
+    /// 入口 (メニューの「ダウンロード」) は、これが true のときだけ出す。
+    private(set) var conversionAPIAvailable: Bool?
+
+    private let lock = NSLock()
+    private var phases: [Int: OfflineDownloadPhase] = [:]
+    /// 最後に通知した進み具合 (録画 ID ごと)。通知を出すかの判断を、
+    /// 直前の値ではなく前回通知した値と比べて行うために持つ。
+    private var lastNotifiedPhases: [Int: OfflineDownloadPhase] = [:]
+    private var pollTasks: [Int: Task<Void, Never>] = [:]
+    private var downloadTasks: [Int: URLSessionDownloadTask] = [:]
+    /// ダウンロードのバイト数の控え (受けた量・全体の量・開始時刻)。
+    /// 管理画面の残り目安の計算に使う。
+    private var downloadBytes: [Int: (received: Int64, expected: Int64, startedAt: Date)] = [:]
+    /// ダウンロードの材料 (番組情報)。完了時に控えを作るために使う。
+    /// アプリの再起動をまたいでも失わないよう、端末にも控える。
+    private var pendingPrograms: [Int: RecordedProgram] = [:]
+    /// 失敗・取り消しで止まったダウンロードの続きの材料
+    /// (OS が返す再開用データ)。端末に控え、次に始めるときに
+    /// 途中から取り直せるようにする。
+    private var resumeDataStore: [Int: Data] = [:]
+    private var didRestore = false
+
+    /// 背景ダウンロードのセッション。認証の求めへの応答は、
+    /// 通常の通信と同じ受け手 (ServerAuthChallengeResponder) へ回す。
+    private lazy var backgroundSession: URLSession = {
+        let config = URLSessionConfiguration.background(
+            withIdentifier: "KonomiTVViewer.OfflineDownloads")
+        config.sessionSendsLaunchEvents = true
+        config.isDiscretionary = false
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
+
+    /// 背景でアプリが起こされたときの完了の知らせ先 (AppDelegate から設定)。
+    var backgroundCompletionHandler: (() -> Void)?
+
+    private static let pendingProgramsDefaultsKey = "OfflineDownloadPendingPrograms"
+    private static let resumeDataDefaultsKey = "OfflineDownloadResumeData"
+
+    private override init() {
+        super.init()
+        restorePendingPrograms()
+        restoreResumeData()
+    }
+
+    // MARK: - 状態の読み出し
+
+    /// その録画の進み具合。何も進んでいなければ nil。
+    func phase(for videoID: Int) -> OfflineDownloadPhase? {
+        lock.lock()
+        defer { lock.unlock() }
+        return phases[videoID]
+    }
+
+    /// 進んでいる録画 ID の一覧 (管理画面の進行中の一覧用)。
+    func activeVideoIDs() -> [Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        return Array(phases.keys)
+    }
+
+    /// 進行中の録画の番組情報 (控えの材料)。管理画面の表示用。
+    func pendingProgram(for videoID: Int) -> RecordedProgram? {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingPrograms[videoID]
+    }
+
+    /// ダウンロードのバイト数と残り時間の目安 (管理画面の表示用)。
+    /// 全体の大きさが分からない間は nil。
+    func downloadDetail(for videoID: Int) -> (received: Int64, expected: Int64, remainingSeconds: Double?)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = downloadBytes[videoID], entry.expected > 0 else { return nil }
+        var remaining: Double?
+        let elapsed = Date().timeIntervalSince(entry.startedAt)
+        if entry.received > 0, elapsed > 1 {
+            let rate = Double(entry.received) / elapsed
+            if rate > 0 {
+                remaining = Double(entry.expected - entry.received) / rate
+            }
+        }
+        return (entry.received, entry.expected, remaining)
+    }
+
+    private func setPhase(_ phase: OfflineDownloadPhase?, for videoID: Int) {
+        lock.lock()
+        if let phase {
+            phases[videoID] = phase
+        } else {
+            phases[videoID] = nil
+        }
+        let lastNotified = lastNotifiedPhases[videoID]
+        lock.unlock()
+        // 通知は、前回通知した値から十分に進んだときだけ出す
+        // (背景ダウンロードの書き込みは頻繁に届くため、そのたびに
+        // 一覧を出し直すと負担になる)。直前の値と比べると、細かい
+        // 刻みで届く間は差が毎回小さくなって通知が止まってしまう
+        // ため、前回通知した値と比べる。状態そのものは控えてある。
+        let shouldNotify: Bool
+        switch (lastNotified, phase) {
+        case (nil, nil):
+            shouldNotify = false
+        case (nil, .some), (.some, nil):
+            shouldNotify = true
+        case let (.some(old), .some(new)):
+            switch (old, new) {
+            case (.downloading(let a), .downloading(let b)):
+                shouldNotify = abs(a - b) >= 0.01 || (a < 1 && b >= 1)
+            case (.converting(let a), .converting(let b)):
+                switch (a, b) {
+                case (nil, nil):
+                    shouldNotify = false
+                case (nil, .some), (.some, nil):
+                    shouldNotify = true
+                case let (.some(x), .some(y)):
+                    shouldNotify = abs(x - y) >= 1
+                }
+            default:
+                shouldNotify = old != new
+            }
+        }
+        guard shouldNotify else { return }
+        lock.lock()
+        if let phase {
+            lastNotifiedPhases[videoID] = phase
+        } else {
+            lastNotifiedPhases[videoID] = nil
+        }
+        lock.unlock()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .offlineDownloadsDidChange, object: nil)
+        }
+    }
+
+    // MARK: - 口の有無の判定
+
+    /// 変換の口があるかを、実在する録画 ID で状態取得を試して判定する。
+    /// 結果は控えておき、入口の出し分けに使う。
+    func probeAPIAvailability(videoID: Int) async {
+        if conversionAPIAvailable == true { return }
+        do {
+            _ = try await APIClient.shared.fetchConversionStatus(videoID: videoID)
+            conversionAPIAvailable = true
+        } catch {
+            // 口が無いサーバーでは 404 等で失敗する。通常の通信失敗と
+            // 区別は付かないが、入口を出さない側に倒す (設計書の決まり)。
+            if conversionAPIAvailable == nil {
+                conversionAPIAvailable = false
+            }
+        }
+    }
+
+    // MARK: - ダウンロードの開始
+
+    /// ダウンロードの開始を相談する。変換版が出来ていれば
+    /// readyToDownload を返し、呼び出し側が大きさを確認してから
+    /// startFileDownload を呼ぶ。変換がまだなら、変換を要求して
+    /// 見張りを始め、出来上がり次第そのままダウンロードへ進む。
+    func prepareDownload(program: RecordedProgram) async -> OfflinePrepareResult {
+        let videoID = program.id
+        if OfflineVideoLibrary.shared.contains(videoID: videoID) {
+            return .alreadyDownloaded
+        }
+        if phase(for: videoID) != nil {
+            return .alreadyInProgress
+        }
+        storePendingProgram(program)
+        let status: ConversionStatus
+        do {
+            status = try await APIClient.shared.fetchConversionStatus(videoID: videoID)
+            conversionAPIAvailable = true
+        } catch {
+            conversionAPIAvailable = false
+            clearPendingProgram(videoID: videoID)
+            return .apiUnavailable
+        }
+        switch status.state {
+        case .ready:
+            return .readyToDownload(status)
+        case .queued:
+            setPhase(.waitingConversion, for: videoID)
+            startPolling(videoID: videoID)
+            return .conversionInProgress
+        case .converting:
+            setPhase(.converting(progress: status.progress), for: videoID)
+            startPolling(videoID: videoID)
+            return .conversionInProgress
+        case .failed:
+            // 前回の失敗は、要求し直せば再変換になる。
+            return await requestConversionAndPoll(program: program)
+        case .none, .unknown:
+            return await requestConversionAndPoll(program: program)
+        }
+    }
+
+    /// 変換を要求して見張りを始める。
+    private func requestConversionAndPoll(program: RecordedProgram) async -> OfflinePrepareResult {
+        let videoID = program.id
+        do {
+            let status = try await APIClient.shared.requestConversion(videoID: videoID)
+            conversionAPIAvailable = true
+            switch status.state {
+            case .ready:
+                // 要求と同時に出来ていた場合は、確認なしでそのまま
+                // ダウンロードへ進む (大きさは状態に含まれない
+                // ことがあるため、ここでは確認を挟まない)。
+                startFileDownload(program: program, status: status)
+                return .conversionInProgress
+            case .failed:
+                let message = status.failureReason ?? "変換に失敗しました。"
+                setPhase(.failed(message: message), for: videoID)
+                return .failed(message)
+            default:
+                setPhase(status.state == .converting
+                         ? .converting(progress: status.progress) : .waitingConversion,
+                         for: videoID)
+                startPolling(videoID: videoID)
+                return .conversionInProgress
+            }
+        } catch let error as APIError {
+            if case .badStatus(409) = error {
+                setPhase(.failed(message: "録画中の番組は変換できません。録画が終わってからお試しください。"), for: videoID)
+                return .failed("録画中の番組は変換できません。")
+            }
+            setPhase(.failed(message: "変換を要求できませんでした。"), for: videoID)
+            return .failed("変換を要求できませんでした。")
+        } catch {
+            setPhase(.failed(message: "変換を要求できませんでした。"), for: videoID)
+            return .failed("変換を要求できませんでした。")
+        }
+    }
+
+    /// 変換版本体のダウンロードを始める (背景ダウンロード)。
+    /// 開始前に端末の空きを確認し、足りなければ始めない。
+    func startFileDownload(program: RecordedProgram, status: ConversionStatus?) {
+        let videoID = program.id
+        storePendingProgram(program)
+        if let fileSize = status?.fileSize, fileSize > 0,
+           let free = OfflineVideoLibrary.freeDiskSpaceBytes(), free < fileSize {
+            setPhase(.failed(message: "端末の空き容量が足りません。"), for: videoID)
+            return
+        }
+        // 前回、失敗や取り消しで止まった続きの材料があれば、
+        // 最初からではなく途中から取り直す。
+        let task: URLSessionDownloadTask
+        if let resumeData = resumeData(for: videoID) {
+            task = backgroundSession.downloadTask(withResumeData: resumeData)
+        } else {
+            guard let request = try? APIClient.shared.convertedFileRequest(videoID: videoID) else {
+                setPhase(.failed(message: "接続先が設定されていません。"), for: videoID)
+                return
+            }
+            task = backgroundSession.downloadTask(with: request)
+        }
+        task.taskDescription = String(videoID)
+        lock.lock()
+        downloadTasks[videoID] = task
+        downloadBytes[videoID] = (received: 0, expected: status?.fileSize ?? 0, startedAt: Date())
+        lock.unlock()
+        setPhase(.downloading(fraction: 0), for: videoID)
+        task.resume()
+    }
+
+    /// 取り消し。変換の見張りも、ダウンロードも止める。
+    /// サーバー側の変換そのものは止められない (サーバーの仕事のため)。
+    func cancel(videoID: Int) {
+        lock.lock()
+        let poll = pollTasks[videoID]
+        pollTasks[videoID] = nil
+        let task = downloadTasks[videoID]
+        downloadTasks[videoID] = nil
+        downloadBytes[videoID] = nil
+        lock.unlock()
+        poll?.cancel()
+        if let task {
+            // 取り消しでも、途中まで取れた分は続きの材料として
+            // 残す (次に始めるときに途中から取り直せる)。
+            // その間に同じ録画のダウンロードが始まっていたら、
+            // そちらが進んでいるので材料は残さない。
+            task.cancel(byProducingResumeData: { [weak self] data in
+                guard let self, let data else { return }
+                self.lock.lock()
+                let hasActiveTask = self.downloadTasks[videoID] != nil
+                self.lock.unlock()
+                if !hasActiveTask {
+                    self.storeResumeData(data, for: videoID)
+                }
+            })
+        }
+        clearPendingProgram(videoID: videoID)
+        setPhase(nil, for: videoID)
+    }
+
+    /// 失敗した分のやり直し。材料 (番組情報) が残っていれば、
+    /// 開始の相談からやり直す。変換が既に出来ている場合は、
+    /// 大きさの確認は済んでいるものとして、そのままダウンロードを
+    /// 始める (相談の結果を捨てると、ダウンロードの失敗では
+    /// 再試行しても何も始まらなくなってしまうため)。
+    func retry(videoID: Int) {
+        guard let program = pendingProgram(for: videoID) else { return }
+        setPhase(nil, for: videoID)
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await self.prepareDownload(program: program)
+            if case .readyToDownload(let status) = result {
+                self.startFileDownload(program: program, status: status)
+            }
+        }
+    }
+
+    // MARK: - 変換の見張り
+
+    private func startPolling(videoID: Int) {
+        lock.lock()
+        if pollTasks[videoID] != nil {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            var failureCount = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if Task.isCancelled { return }
+                do {
+                    let status = try await APIClient.shared.fetchConversionStatus(videoID: videoID)
+                    failureCount = 0
+                    switch status.state {
+                    case .ready:
+                        self.stopPolling(videoID: videoID)
+                        if let program = self.pendingProgram(for: videoID) {
+                            self.startFileDownload(program: program, status: status)
+                        } else {
+                            self.setPhase(nil, for: videoID)
+                        }
+                        return
+                    case .failed:
+                        self.stopPolling(videoID: videoID)
+                        self.setPhase(.failed(
+                            message: status.failureReason ?? "変換に失敗しました。"),
+                            for: videoID)
+                        return
+                    case .queued:
+                        self.setPhase(.waitingConversion, for: videoID)
+                    case .converting:
+                        self.setPhase(.converting(progress: status.progress), for: videoID)
+                    case .none, .unknown:
+                        break
+                    }
+                } catch {
+                    // 通信が一時的に失敗しても見張りは続ける
+                    // (間隔は少し開ける)。
+                    failureCount += 1
+                    if failureCount >= 3 {
+                        try? await Task.sleep(nanoseconds: 10_000_000_000)
+                    }
+                }
+            }
+        }
+        lock.lock()
+        pollTasks[videoID] = task
+        lock.unlock()
+    }
+
+    private func stopPolling(videoID: Int) {
+        lock.lock()
+        let task = pollTasks[videoID]
+        pollTasks[videoID] = nil
+        lock.unlock()
+        task?.cancel()
+    }
+
+    // MARK: - 材料 (番組情報) の控え
+
+    private func storePendingProgram(_ program: RecordedProgram) {
+        lock.lock()
+        pendingPrograms[program.id] = program
+        lock.unlock()
+        persistPendingPrograms()
+    }
+
+    private func clearPendingProgram(videoID: Int) {
+        lock.lock()
+        pendingPrograms[videoID] = nil
+        lock.unlock()
+        persistPendingPrograms()
+    }
+
+    private func persistPendingPrograms() {
+        lock.lock()
+        let snapshot = pendingPrograms
+        lock.unlock()
+        var stored: [String: Data] = [:]
+        let encoder = JSONEncoder()
+        for (videoID, program) in snapshot {
+            if let data = try? encoder.encode(program) {
+                stored[String(videoID)] = data
+            }
+        }
+        UserDefaults.standard.set(stored, forKey: Self.pendingProgramsDefaultsKey)
+    }
+
+    private func restorePendingPrograms() {
+        guard let stored = UserDefaults.standard.dictionary(
+            forKey: Self.pendingProgramsDefaultsKey) as? [String: Data] else { return }
+        let decoder = JSONDecoder()
+        var restored: [Int: RecordedProgram] = [:]
+        for (key, data) in stored {
+            if let videoID = Int(key),
+               let program = try? decoder.decode(RecordedProgram.self, from: data) {
+                restored[videoID] = program
+            }
+        }
+        lock.lock()
+        pendingPrograms = restored
+        lock.unlock()
+    }
+
+    // MARK: - 続きの材料 (再開用データ) の控え
+
+    private func resumeData(for videoID: Int) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return resumeDataStore[videoID]
+    }
+
+    /// 続きの材料を控える。nil を渡すと捨てる。
+    private func storeResumeData(_ data: Data?, for videoID: Int) {
+        lock.lock()
+        resumeDataStore[videoID] = data
+        lock.unlock()
+        persistResumeData()
+    }
+
+    private func persistResumeData() {
+        lock.lock()
+        let snapshot = resumeDataStore
+        lock.unlock()
+        var stored: [String: Data] = [:]
+        for (videoID, data) in snapshot {
+            stored[String(videoID)] = data
+        }
+        UserDefaults.standard.set(stored, forKey: Self.resumeDataDefaultsKey)
+    }
+
+    private func restoreResumeData() {
+        guard let stored = UserDefaults.standard.dictionary(
+            forKey: Self.resumeDataDefaultsKey) as? [String: Data] else { return }
+        var restored: [Int: Data] = [:]
+        for (key, data) in stored {
+            if let videoID = Int(key) {
+                restored[videoID] = data
+            }
+        }
+        lock.lock()
+        resumeDataStore = restored
+        lock.unlock()
+    }
+
+    // MARK: - 背景ダウンロードの再開分の取り直し
+
+    /// アプリの起動後、背景セッションに残っているダウンロードを
+    /// 取り直し、進み具合の表示へ戻す。最初に状態を使うときに1回だけ行う。
+    func restoreInProgressTasksIfNeeded() {
+        lock.lock()
+        guard !didRestore else {
+            lock.unlock()
+            return
+        }
+        didRestore = true
+        lock.unlock()
+        backgroundSession.getAllTasks { [weak self] tasks in
+            guard let self else { return }
+            for case let task as URLSessionDownloadTask in tasks {
+                guard let description = task.taskDescription,
+                      let videoID = Int(description) else { continue }
+                self.lock.lock()
+                self.downloadTasks[videoID] = task
+                self.downloadBytes[videoID] = (
+                    received: task.countOfBytesReceived,
+                    expected: task.countOfBytesExpectedToReceive,
+                    startedAt: Date())
+                self.lock.unlock()
+                let fraction = task.countOfBytesExpectedToReceive > 0
+                    ? Double(task.countOfBytesReceived) / Double(task.countOfBytesExpectedToReceive)
+                    : 0
+                self.setPhase(.downloading(fraction: fraction), for: videoID)
+            }
+        }
+    }
+
+    // MARK: - ダウンロード完了後の仕上げ
+
+    /// 本体が端末に届いた後の仕上げ。置き場へ移し、字幕・実況
+    /// コメント・サムネイルを副ファイルとして取り、控えを作る。
+    /// 副ファイルが取れなくても、本体があればダウンロード済みに
+    /// する (字幕・コメントは後からでも再生自体はできるため)。
+    private func finishDownload(videoID: Int, movedFileURL: URL, fileSize: Int64) {
+        Task { [weak self] in
+            guard let self else { return }
+            // 本体が届き切ったので、続きの材料はもう要らない。
+            self.storeResumeData(nil, for: videoID)
+            let library = OfflineVideoLibrary.shared
+            let program = self.pendingProgram(for: videoID)
+            var captionsFileName: String?
+            var hasCaptions = false
+            if let data = await APIClient.shared.fetchConvertedCaptions(videoID: videoID),
+               !data.isEmpty,
+               let url = library.fileURL(fileName: "video-\(videoID).captions.ts"),
+               (try? data.write(to: url, options: .atomic)) != nil {
+                captionsFileName = "video-\(videoID).captions.ts"
+                hasCaptions = true
+            }
+            var commentsFileName: String?
+            if let data = await APIClient.shared.fetchJikkyoCommentsData(videoID: videoID),
+               !data.isEmpty,
+               let url = library.fileURL(fileName: "video-\(videoID).comments.json"),
+               (try? data.write(to: url, options: .atomic)) != nil {
+                commentsFileName = "video-\(videoID).comments.json"
+            }
+            var thumbnailFileName: String?
+            if let data = try? await APIClient.shared.fetchThumbnail(videoID: videoID),
+               let url = library.fileURL(fileName: "video-\(videoID).thumbnail.jpg"),
+               (try? data.write(to: url, options: .atomic)) != nil {
+                thumbnailFileName = "video-\(videoID).thumbnail.jpg"
+            }
+            let record: OfflineVideoRecord
+            if let program {
+                record = OfflineVideoRecord(
+                    videoID: videoID,
+                    videoFileName: movedFileURL.lastPathComponent,
+                    captionsFileName: captionsFileName,
+                    commentsFileName: commentsFileName,
+                    thumbnailFileName: thumbnailFileName,
+                    title: program.title,
+                    channelID: program.channel?.id,
+                    channelName: program.channel?.name ?? "",
+                    channelNumber: program.channel?.channel_number,
+                    startTime: program.start_time,
+                    endTime: program.end_time,
+                    recordingStartTime: program.recorded_video.recording_start_time,
+                    recordingEndTime: program.recorded_video.recording_end_time,
+                    programDescription: program.description ?? "",
+                    duration: program.recorded_video.duration,
+                    cmSections: program.cmSections,
+                    fileSize: fileSize,
+                    downloadedAt: Date(),
+                    hasCaptions: hasCaptions,
+                    fileHash: nil,
+                    lastPosition: 0,
+                    lastPositionUpdatedAt: nil)
+            } else {
+                // 材料が失われていた場合の最低限の控え (本体が
+                // 孤児にならないようにするため)。
+                record = OfflineVideoRecord(
+                    videoID: videoID,
+                    videoFileName: movedFileURL.lastPathComponent,
+                    captionsFileName: captionsFileName,
+                    commentsFileName: commentsFileName,
+                    thumbnailFileName: thumbnailFileName,
+                    title: "録画 \(videoID)",
+                    channelID: nil,
+                    channelName: "",
+                    channelNumber: nil,
+                    startTime: "",
+                    endTime: "",
+                    recordingStartTime: nil,
+                    recordingEndTime: nil,
+                    programDescription: "",
+                    duration: 0,
+                    cmSections: [],
+                    fileSize: fileSize,
+                    downloadedAt: Date(),
+                    hasCaptions: hasCaptions,
+                    fileHash: nil,
+                    lastPosition: 0,
+                    lastPositionUpdatedAt: nil)
+            }
+            library.upsert(record)
+            self.clearPendingProgram(videoID: videoID)
+            self.lock.lock()
+            self.downloadTasks[videoID] = nil
+            self.downloadBytes[videoID] = nil
+            self.lock.unlock()
+            self.setPhase(nil, for: videoID)
+        }
+    }
+}
+
+// MARK: - URLSessionDownloadDelegate
+
+extension OfflineDownloadManager: URLSessionDownloadDelegate {
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        guard let description = downloadTask.taskDescription,
+              let videoID = Int(description) else { return }
+        // 届いたファイルは、この呼び出しが終わると消されるため、
+        // その場で置き場へ移す。
+        let library = OfflineVideoLibrary.shared
+        guard let destination = library.fileURL(fileName: "video-\(videoID).mp4") else {
+            setPhase(.failed(message: "保存先を用意できませんでした。"), for: videoID)
+            return
+        }
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.moveItem(at: location, to: destination)
+        } catch {
+            setPhase(.failed(message: "ダウンロードしたファイルを保存できませんでした。"), for: videoID)
+            return
+        }
+        let fileSize = (try? FileManager.default.attributesOfItem(
+            atPath: destination.path))?[.size] as? NSNumber
+        finishDownload(videoID: videoID, movedFileURL: destination,
+                       fileSize: fileSize?.int64Value ?? 0)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard let description = downloadTask.taskDescription,
+              let videoID = Int(description) else { return }
+        lock.lock()
+        let startedAt = downloadBytes[videoID]?.startedAt ?? Date()
+        downloadBytes[videoID] = (
+            received: totalBytesWritten,
+            expected: totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : (downloadBytes[videoID]?.expected ?? 0),
+            startedAt: startedAt)
+        lock.unlock()
+        let fraction = totalBytesExpectedToWrite > 0
+            ? Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+            : 0
+        setPhase(.downloading(fraction: fraction), for: videoID)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        guard let error, let description = task.taskDescription,
+              let videoID = Int(description) else { return }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled {
+            return
+        }
+        lock.lock()
+        downloadTasks[videoID] = nil
+        downloadBytes[videoID] = nil
+        lock.unlock()
+        // 続きから取り直せる材料がエラーに付いていれば控える
+        // (変換版は数 GB になるため、失敗のたびに最初からでは困る)。
+        // 付いていなければ古い材料は捨てる (変換版が作り直されて
+        // いた場合に、合わない材料で始めないため)。
+        if let resumeData = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
+            storeResumeData(resumeData, for: videoID)
+        } else {
+            storeResumeData(nil, for: videoID)
+        }
+        setPhase(.failed(message: "ダウンロードに失敗しました。"), for: videoID)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        ServerAuthChallengeResponder.respond(to: challenge, completionHandler: completionHandler)
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        DispatchQueue.main.async { [weak self] in
+            let handler = self?.backgroundCompletionHandler
+            self?.backgroundCompletionHandler = nil
+            handler?()
+        }
+    }
+}
+
+// MARK: - 画面側の共通部品
+
+/// カードのメニューの「ダウンロード」の項目と、押したときの
+/// 開始の流れ (変換の相談・大きさの確認・知らせ) をまとめたもの。
+/// 録画一覧・マイリスト・視聴履歴・録画ホームと再生画面で共用する。
+enum OfflineDownloadUI {
+    /// カードのメニューへ足す「ダウンロード」の項目を作る。
+    /// サーバーに変換の口が無い (または未確認の) ときと、録画中の
+    /// 番組では nil を返し、項目自体を出さない。
+    /// ダウンロード済み・進行中は、状態が分かる文言の押せない項目にする。
+    static func menuElement(for program: RecordedProgram,
+                            presenter: UIViewController) -> UIMenuElement? {
+        // 拡張オプションの「オフライン再生」が入っていないときは、
+        // 入口自体を出さない (ダウンロード済み・進行中の表示も含む)。
+        guard AppEdition.offlineEnabled else { return nil }
+        if program.isRecording { return nil }
+        if OfflineVideoLibrary.shared.contains(videoID: program.id) {
+            let action = UIAction(
+                title: "ダウンロード済み",
+                image: UIImage.cardMenuIcon(named: "ic_fluent_arrow_download_24_regular", fallbackSystemName: "arrow.down.circle.fill")) { _ in }
+            action.attributes.insert(.disabled)
+            return action
+        }
+        let manager = OfflineDownloadManager.shared
+        if let phase = manager.phase(for: program.id) {
+            let title: String
+            switch phase {
+            case .waitingConversion:
+                title = "変換待ち…"
+            case .converting(let progress):
+                title = progress.map { "変換中… \(Int($0))%" } ?? "変換中…"
+            case .downloading(let fraction):
+                title = "ダウンロード中… \(Int(fraction * 100))%"
+            case .failed:
+                return UIAction(
+                    title: "ダウンロード (再試行)",
+                    image: UIImage.cardMenuIcon(named: "ic_fluent_arrow_download_24_regular", fallbackSystemName: "arrow.down.circle")
+                ) { [weak presenter] _ in
+                    guard let presenter else { return }
+                    startDownloadFlow(program: program, presenter: presenter)
+                }
+            }
+            let action = UIAction(
+                title: title,
+                image: UIImage.cardMenuIcon(named: "ic_fluent_arrow_download_24_regular", fallbackSystemName: "arrow.down.circle")) { _ in }
+            action.attributes.insert(.disabled)
+            return action
+        }
+        guard manager.conversionAPIAvailable == true else { return nil }
+        return UIAction(
+            title: "ダウンロード",
+            image: UIImage.cardMenuIcon(named: "ic_fluent_arrow_download_24_regular", fallbackSystemName: "arrow.down.circle")
+        ) { [weak presenter] _ in
+            guard let presenter else { return }
+            startDownloadFlow(program: program, presenter: presenter)
+        }
+    }
+
+    /// ダウンロードの開始の流れ。変換版が出来ていれば、大きさを
+    /// 表示して確認を取ってからダウンロードを始める。変換がまだ
+    /// なら、変換を要求して見張りを始めた旨を知らせる (変換が
+    /// 終われば自動でダウンロードが始まる)。
+    static func startDownloadFlow(program: RecordedProgram, presenter: UIViewController) {
+        Task { @MainActor in
+            let result = await OfflineDownloadManager.shared.prepareDownload(program: program)
+            switch result {
+            case .readyToDownload(let status):
+                let sizeText = status.fileSize.flatMap { $0 > 0 ? FileSizeFormat.text(bytes: $0) : nil }
+                    ?? "大きさ不明"
+                let alert = UIAlertController(
+                    title: "ダウンロード",
+                    message: "「\(program.title)」の変換版 (\(sizeText)) をダウンロードします。",
+                    preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+                alert.addAction(UIAlertAction(title: "ダウンロード", style: .default) { _ in
+                    OfflineDownloadManager.shared.startFileDownload(
+                        program: program, status: status)
+                })
+                presenter.present(alert, animated: true)
+            case .conversionInProgress:
+                showNotice(
+                    presenter: presenter,
+                    title: "変換を始めました",
+                    message: "変換が終わると自動でダウンロードが始まります。進み具合はこの画面とマイページの「オフライン動画」で見られます。")
+            case .alreadyInProgress:
+                showNotice(
+                    presenter: presenter,
+                    title: "すでに進んでいます",
+                    message: "進み具合はこの画面とマイページの「オフライン動画」で見られます。")
+            case .alreadyDownloaded:
+                break
+            case .apiUnavailable:
+                showNotice(
+                    presenter: presenter,
+                    title: "ダウンロードできません",
+                    message: "このサーバーには変換版の仕組みがありません。")
+            case .failed(let message):
+                showNotice(presenter: presenter, title: "ダウンロードできません", message: message)
+            }
+        }
+    }
+
+    private static func showNotice(presenter: UIViewController, title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        presenter.present(alert, animated: true)
+    }
+}
+
+/// ダウンロードの進み具合と端末内の控えの変化を観測する部品。
+/// 画面側は保持するだけでよく、画面が破棄されれば観測も外れる。
+final class OfflineChangeObserver {
+    /// 変化があったときに呼ばれる処理 (メインスレッド)。
+    var handler: (() -> Void)?
+    private var tokens: [NSObjectProtocol] = []
+
+    init() {
+        for name in [Notification.Name.offlineDownloadsDidChange, .offlineLibraryDidChange] {
+            tokens.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.handler?()
+            })
+        }
+    }
+
+    deinit {
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+}
+
+/// 進み具合の輪 (カードの印と管理画面で使う小さい円形の表示)。
+/// 地の輪の上に、進んだ分だけアクセント色の弧を描く。
+final class CircularProgressView: UIView {
+    private let trackLayer = CAShapeLayer()
+    private let progressLayer = CAShapeLayer()
+
+    /// 進み具合 (0.0〜1.0)。
+    var fraction: Double = 0 {
+        didSet { updateArc() }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        for layer in [trackLayer, progressLayer] {
+            layer.fillColor = UIColor.clear.cgColor
+            layer.lineWidth = 2.5
+            layer.lineCap = .round
+        }
+        trackLayer.strokeColor = UIColor.white.withAlphaComponent(0.35).cgColor
+        progressLayer.strokeColor = UIColor.white.cgColor
+        self.layer.addSublayer(trackLayer)
+        self.layer.addSublayer(progressLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateArc()
+    }
+
+    private func updateArc() {
+        let inset = trackLayer.lineWidth / 2 + 0.5
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let radius = rect.width / 2
+        let trackPath = UIBezierPath(
+            arcCenter: center, radius: radius,
+            startAngle: 0, endAngle: .pi * 2, clockwise: true)
+        trackLayer.path = trackPath.cgPath
+        trackLayer.frame = bounds
+        let clamped = min(max(fraction, 0), 1)
+        let progressPath = UIBezierPath(
+            arcCenter: center, radius: radius,
+            startAngle: -.pi / 2,
+            endAngle: -.pi / 2 + .pi * 2 * CGFloat(clamped),
+            clockwise: true)
+        progressLayer.path = progressPath.cgPath
+        progressLayer.frame = bounds
+    }
+}

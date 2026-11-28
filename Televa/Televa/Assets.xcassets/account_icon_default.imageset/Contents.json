@@ -1,0 +1,12 @@
+{
+  "images": [
+    {
+      "filename": "account-icon-default.png",
+      "idiom": "universal"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

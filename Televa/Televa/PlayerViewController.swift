@@ -1,0 +1,6693 @@
+import AVFoundation
+import AVKit
+import UIKit
+
+#if canImport(MobileVLCKit)
+import MobileVLCKit
+#endif
+
+/// 再生画面共通の部品 (録画・生放送の両方から使う)。
+/// Web 版の再生画面は、操作類を映像に重ねて出し、しばらく触らなければ消す作り。
+/// その重ね物の土台になるグラデーションと、通知ラベル、シークバーの色付けをここに置く。
+
+/// 上端または下端に向けて黒へ抜けるグラデーションの板。
+/// Web 版のヘッダー帯・操作帯と同じく、黒 (不透明度 0.81) から透明へ抜ける。
+final class GradientView: UIView {
+    enum Direction {
+        /// 上が黒く、下へ向けて透明 (画面上部の帯用)。
+        case top
+        /// 上が透明で、下へ向けて黒く (画面下部の帯用)。
+        case bottom
+    }
+
+    private let direction: Direction
+
+    init(direction: Direction) {
+        self.direction = direction
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let gradient = layer as? CAGradientLayer else { return }
+        let black = UIColor.black.withAlphaComponent(0.81).cgColor
+        let clear = UIColor.black.withAlphaComponent(0).cgColor
+        gradient.colors = direction == .top ? [black, clear] : [clear, black]
+        gradient.locations = [0, 1]
+    }
+}
+
+/// 通知文のラベル。文が無いときは自分を隠し、下の情報欄で場所を取らない。
+final class NoticeLabel: UILabel {
+    override var text: String? {
+        didSet { isHidden = (text ?? "").isEmpty }
+    }
+}
+
+/// 細いシークバー用のスライダー。トラックは 4pt で、当たり判定の
+/// 高さ (置き場所側で確保する 24pt) の中央に置く (Web 版 DPlayer の
+/// シークバーの寸法に合わせる)。CM 区間の帯も、このトラックの
+/// 矩形を基準に位置を合わせる。
+final class PlayerSeekSlider: UISlider {
+    override func trackRect(forBounds bounds: CGRect) -> CGRect {
+        let height: CGFloat = 4
+        return CGRect(x: bounds.minX, y: bounds.midY - height / 2,
+                      width: bounds.width, height: height)
+    }
+}
+
+/// シークバーの色を Web 版のプレイヤーに合わせる。
+/// 再生済みの部分はテーマのピンク (DPlayer の theme = primary #E64F97)、
+/// 残りは白の薄い色、つまみは 11pt の白い丸。
+func stylePlayerSeekSlider(_ slider: UISlider) {
+    slider.minimumTrackTintColor = AppPalette.accent
+    slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.25)
+    let thumb = seekThumbImage()
+    slider.setThumbImage(thumb, for: .normal)
+    slider.setThumbImage(thumb, for: .highlighted)
+}
+
+/// シークバーのつまみの絵 (11pt の白い丸、薄い影代わりの縁つき)。
+private func seekThumbImage() -> UIImage {
+    let size = CGSize(width: 11, height: 11)
+    return UIGraphicsImageRenderer(size: size).image { _ in
+        let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
+        let path = UIBezierPath(ovalIn: rect)
+        UIColor.white.setFill()
+        path.fill()
+        UIColor.black.withAlphaComponent(0.3).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+    }
+}
+
+/// Web 版パネルの小さな操作ボタン (program-info__button) の形にボタンを整える。
+/// 地は background-lighten-1、角丸 4pt、文字は text-darken-1 の 12.7pt、
+/// 内側の余白は上下 5pt・左右 8pt。
+func stylePlayerChip(_ button: UIButton) {
+    button.setTitleColor(AppPalette.metaText, for: .normal)
+    button.titleLabel?.font = .scaledSystemFont(ofSize: 12.7)
+    button.backgroundColor = AppPalette.panel
+    button.layer.cornerRadius = 4
+    button.contentEdgeInsets = UIEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
+}
+
+/// 小さな印やボタンを左から並べ、幅に収まらなければ次の行へ折り返す入れ物。
+/// Web 版パネルのジャンルの印とボタンの並び (横に流して折り返す) を再現する。
+/// 中身の大きさに合わせて高さが決まる (縦の並びの中では、その高さで場所を取る)。
+final class ChipFlowView: UIView {
+    /// 横の間隔 (印同士・ボタン同士)。
+    var horizontalSpacing: CGFloat = 10 { didSet { setNeedsLayout() } }
+    /// 行の間隔。
+    var verticalSpacing: CGFloat = 16 { didSet { setNeedsLayout() } }
+    /// 直近の配置で決まった中身の高さ。
+    private var contentHeight: CGFloat = 0
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: contentHeight)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for subview in subviews where !subview.isHidden {
+            let size = subview.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            subview.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
+            x += size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        let height = y + rowHeight
+        if abs(height - contentHeight) > 0.5 {
+            contentHeight = height
+            invalidateIntrinsicContentSize()
+        }
+    }
+}
+
+/// 番組名の中の [字] [再] などの印を、Web 版と同じピンク地の印に描き分けた
+/// 属性付き文字列を作る (Web 版 ProgramUtils.decorateProgramInfo の写し)。
+/// 対象の印の一覧と、通常の括弧で囲まれた (二) (字) (再) の扱いも Web 版どおり。
+/// 題名の文字列を、[字] [再] などの印をピンク地の絵に描き分けた
+/// 属性付き文字列にする。lineHeightMultiple を渡すと、Web 版の
+/// line-height と同じ割合で行の高さを固定する (渡さない画面は従来どおり)。
+func decoratedProgramTitle(_ title: String, font: UIFont, textColor: UIColor,
+                           lineHeightMultiple: CGFloat? = nil,
+                           lineBreakMode: NSLineBreakMode = .byTruncatingTail) -> NSAttributedString {
+    // 本来 ARIB 外字である記号の一覧 (Web 版の定義そのまま)。
+    let marks = ["新", "終", "再", "交", "映", "手", "声", "多", "副", "字", "文", "CC", "OP", "二", "S", "B", "SS", "無", "無料",
+                 "C", "S1", "S2", "S3", "MV", "双", "デ", "D", "N", "W", "P", "H", "HV", "SD", "天", "解", "料", "前", "後初", "生", "販", "吹", "PPV",
+                 "演", "移", "他", "収", "・", "英", "韓", "中", "字/日", "字/日英", "3D", "2ndScr", "2K", "4K", "8K", "5.1", "7.1", "22.2", "60P", "120P", "d", "HC", "HDR", "Hi-Res", "Lossless", "SHV", "UHD", "VOD", "配", "初"]
+    let alternation = marks.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+    let pattern = "\\[(\(alternation))\\]|\\((二|字|再)\\)"
+    var baseAttributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
+    // 行の高さの指定 (Web 版の line-height)。折り返しの出方は呼び出し側の
+    // ラベルの設定にそろえる (通常は末尾省略、番組表は文字単位の折り返し)。
+    var paragraphStyle: NSMutableParagraphStyle?
+    if let lineHeightMultiple {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.minimumLineHeight = font.pointSize * lineHeightMultiple
+        paragraph.maximumLineHeight = font.pointSize * lineHeightMultiple
+        paragraph.lineBreakMode = lineBreakMode
+        paragraphStyle = paragraph
+        baseAttributes[.paragraphStyle] = paragraph
+    }
+    guard let regex = try? NSRegularExpression(pattern: pattern) else {
+        return NSAttributedString(string: title, attributes: baseAttributes)
+    }
+    let result = NSMutableAttributedString()
+    let fullRange = NSRange(title.startIndex..., in: title)
+    var cursor = title.startIndex
+    for match in regex.matches(in: title, range: fullRange) {
+        guard let matchRange = Range(match.range, in: title),
+              let markRange = Range(match.range(at: 1), in: title) ?? Range(match.range(at: 2), in: title)
+        else { continue }
+        if cursor < matchRange.lowerBound {
+            result.append(NSAttributedString(string: String(title[cursor..<matchRange.lowerBound]), attributes: baseAttributes))
+        }
+        // 印は画像として差し込む (ピンク地に文字色の字、角丸 4pt、左右に 2.5pt の余白)。
+        let mark = String(title[markRange])
+        let image = programMarkChipImage(mark, baseFont: font)
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(
+            x: 0,
+            y: (font.capHeight - image.size.height) / 2,
+            width: image.size.width,
+            height: image.size.height
+        )
+        result.append(NSAttributedString(attachment: attachment))
+        cursor = matchRange.upperBound
+    }
+    if cursor < title.endIndex {
+        result.append(NSAttributedString(string: String(title[cursor...]), attributes: baseAttributes))
+    }
+    // 段落の指定は、題名が印から始まる場合でも効くよう全体へ付け直す
+    // (印の絵の並びには段落の指定が付かないため)。
+    if let paragraphStyle, result.length > 0 {
+        result.addAttribute(
+            .paragraphStyle, value: paragraphStyle,
+            range: NSRange(location: 0, length: result.length))
+    }
+    return result
+}
+
+/// 印1つ分の画像を描く。Web 版の .decorate-symbol と同じ見た目:
+/// 地は primary (#E64F97)、字は text (#FFEAEA)、字の大きさは題名の 0.94 倍、
+/// 内側の余白は左右 3pt、角丸 4pt、両脇に 2.5pt の透明な余白。
+private func programMarkChipImage(_ mark: String, baseFont: UIFont) -> UIImage {
+    let label = BadgeLabel()
+    label.text = mark
+    // baseFont は呼び出し側の題名のフォント (表示の大きさは反映済み) なので、
+    // ここで倍率を掛け直すと二重に効いてしまう。そのまま使う。
+    label.font = .systemFont(ofSize: baseFont.pointSize * 0.94, weight: .bold)
+    label.textColor = AppPalette.text
+    label.backgroundColor = AppPalette.accent
+    label.layer.cornerRadius = 4
+    label.clipsToBounds = true
+    label.textInsets = UIEdgeInsets(top: 0, left: 3, bottom: 0, right: 3)
+    label.sizeToFit()
+    let sideMargin: CGFloat = 2.5
+    let size = CGSize(width: label.bounds.width + sideMargin * 2, height: label.bounds.height)
+    let renderer = UIGraphicsImageRenderer(size: size)
+    return renderer.image { _ in
+        label.frame = CGRect(x: sideMargin, y: 0, width: label.bounds.width, height: label.bounds.height)
+        if let context = UIGraphicsGetCurrentContext() {
+            label.layer.render(in: context)
+        }
+    }
+}
+
+/// 録画番組の再生画面。HLS を再生する。
+/// 再生の仕組みは画質で出し分ける: 通常 (H.264) は AVPlayer。
+/// H.265 / HEVC は、サーバーが fMP4 形式で出せるかどうかを先に
+/// 確かめ、出せれば AVPlayer、出せなければ VLCKit。サーバーは録画の
+/// 映像を通常は MPEG-TS の分割ファイルで送っており、AVPlayer は
+/// HEVC を MP4 形式の分割でしか映像として出せない (TS に入った
+/// HEVC は音だけ出て映像が出ない) ため。fMP4 形式は、詰め替え
+/// (再変換なし) で出せるサーバーが合図つきのときにだけ返す出し方で、
+/// 対応していないサーバー・録画では従来の TS が返る。VLCKit は
+/// TS に入った HEVC を読み解ける。
+/// CM チャプター移動、前後スキップ (秒数は設定値)、シークバー、画質切り替え、
+/// 音声のみ切り替え、再生速度の切り替え、CM自動スキップ、前回見た位置からの
+/// 再開 (巻き戻し付き) を持つ (どちらの仕組みでも同じに効かせる)。
+final class PlayerViewController: UIViewController {
+    private let program: RecordedProgram
+
+    /// 端末内にダウンロード済みの録画を再生するときの控え。
+    /// 渡された場合は「端末内モード」になり、配信セッションを
+    /// 使わずに端末内の MP4 を再生する。通常の再生では nil。
+    private let offlineRecord: OfflineVideoRecord?
+
+    /// 端末内モードかどうか。
+    var isOfflineMode: Bool { offlineRecord != nil }
+
+    private var player: AVPlayer?
+    private var playerLayer: AVPlayerLayer?
+    /// 小窓再生 (PiP) の受け口。標準の再生部品 (AVPlayer) の経路
+    /// でのみ用意する (VLCKit の経路と生放送は対象外)。
+    private var pipController: AVPictureInPictureController?
+    /// 小窓再生の最中 (開始の合図から終了の合図まで) かどうか。
+    private var pipInProgress = false
+    /// 小窓再生の最中に画面を離れたかどうか。この場合は、再生を
+    /// 壊さないよう、後片付けを小窓再生が終わるまで遅らせる。
+    private var leftScreenDuringPiP = false
+    /// 小窓再生の最中に画面を離れた再生画面を、小窓再生が終わるまで
+    /// 保持しておく控え (画面の持ち主から外れても、再生とセッション
+    /// 維持が続くようにするため)。
+    private static var retainedForPiP: PlayerViewController?
+    private var timeObserver: Any?
+    private var timeControlObservation: NSKeyValueObservation?
+    /// AVPlayer 経路で、読み込みの失敗を拾うための観測。
+    private var itemStatusObservation: NSKeyValueObservation?
+#if canImport(MobileVLCKit)
+    /// H.265 / HEVC の画質のときに使う VLCKit のプレイヤー。
+    /// H.264 のときは AVPlayer を使うので、こちらは nil のまま。
+    private var vlcPlayer: VLCMediaPlayer?
+    /// VLCKit 経路で進み具合を 0.5 秒ごとに見るためのタイマー
+    /// (AVPlayer の定期観測にあたる)。
+    private var vlcTimeTimer: Timer?
+    /// VLCKit 経路で、開始位置の控え。開始位置はメディアの指定
+    /// (":start-time") で最初から渡すのが本筋で、こちらは、その指定が
+    /// 効かずに先頭から始まってしまったときの受け皿 (再生開始の合図で、
+    /// 現在位置が控えと大きく違う場合だけ移る)。
+    private var vlcPendingStartPosition: Double?
+    /// VLCKit 経路で、再生が始まる前に届いた開始位置の補正の保留分。
+    /// 準備が終わる前に位置を送っても再生部品に届かないことがある
+    /// ため、再生が始まった合図で効かせる。手動の移動・画質の
+    /// 切り替え・後片付けのときは破棄する。
+    private var vlcPendingStartCorrection: Double?
+    /// VLCKit 経路で、移動 (シーク) の直前に再生していたことを示す印。
+    /// 移動先で止まった状態になってしまった場合に、状態の知らせ側で
+    /// 拾って再生を再開するために使う。利用者が自分で止めたときは
+    /// 印を消すため、勝手に再開することはない。
+    private var vlcResumeAfterSeek = false
+    /// VLCKit 経路で、開始の見張り用タイマー。一定時間たっても再生が
+    /// 始まらなければ、真っ黒のまま無言にせず、その旨を表示する。
+    private var vlcStartWatchdog: Timer?
+    /// VLCKit 経路で、一度でも再生が始まったかどうか (見張りの判定用)。
+    private var vlcDidStartPlaying = false
+#endif
+    /// 録画再生で VLCKit を使うときの受け取りの溜め (ミリ秒)。
+    /// 生放送 (低遅延オン 1000 / オフ 4000ms) と違い、録画は放送との
+    /// 遅れが問題にならず、先読みを厚くして止まりにくくする方が大事。
+    /// 以前は 30 秒分にしていたが、VLC ではこの値が開始時の貯め待ちの
+    /// 長さも決めるため、出だしと移動 (シーク) のたびに待ちが目立って
+    /// いた。標準の仕組み (AVPlayer) 側は届いた分から再生を始める形に
+    /// したため、こちらも見直して 10 秒分にした。HLS の分割ファイルは
+    /// 数秒単位で届くため、10 秒分は分割ファイル 2 個弱の余裕になり、
+    /// 外回線の多少の揺れでは止まりにくい。代わりに、回線が大きく
+    /// 揺れたときは以前より止まりやすくなる (止まりが目立つようなら、
+    /// 15 秒分へ戻す余地がある)。
+    private static let vlcRecordedNetworkCaching = 10000
+    private var keepAliveTimer: Timer?
+    /// セッション維持の合図の、最初の1回用のタイマー。開始直後はまだ
+    /// セッションができていない (合図が無効になる) ため、少し置いて
+    /// から送り、その後は繰り返し用に切り替える。
+    private var keepAliveFirstTimer: Timer?
+    /// 合図の最初の遅れと繰り返しの間隔、失敗が何回続いたらセッションが
+    /// 切れたとみなすか。間隔はサーバー側の持ち時間 (約10秒) の半分に
+    /// し、1回の失敗や遅れがあっても次が持ち時間のうちに届くように
+    /// している。
+    private static let keepAliveFirstDelay: TimeInterval = 3
+    private static let keepAliveInterval: TimeInterval = 5
+    private static let keepAliveFailureLimit = 3
+    /// 合図が続けて失敗した回数。成功したら 0 に戻す。
+    private var keepAliveConsecutiveFailures = 0
+    /// この開始で、切れたセッションの作り直しを既に試したかどうか。
+    /// 作り直しは1回まで (直らない状態で作り直し続けないため)。
+    private var keepAliveRecoveryAttempted = false
+    /// 作り直しても直らなかったことを、既に知らせたかどうか。
+    private var keepAliveDeadNotified = false
+    /// 利用者の意図として再生中かどうか (再生・停止の集約口で更新する)。
+    /// セッションを作り直すときに、止めていたものを勝手に再生し
+    /// 始めないために使う。
+    private var playbackIntentPlaying = true
+    /// この開始で、再生が実際に始まったかどうか。始まる前の移動
+    /// (シーク) は再生部品へ送っても届かないため、その判定に使う。
+    private var playbackDidStart = false
+    /// 再生が始まる前に利用者が指定した移動先。控えておき、再生が
+    /// 始まったときに反映する。開始位置の復元 (受け皿・補正) より
+    /// 優先する。
+    private var pendingPreStartSeek: Double?
+    /// 移動 (シーク) が確定したあと、再生部品の位置が飛び先へ移るまでの
+    /// 間、表示だけを飛び先に合わせるための控え。とくに H.265 (VLC)
+    /// では飛び先の用意に時間がかかることがあり、その間ずっと古い
+    /// 位置・停止した見た目のままだと、固まったように見えてしまう
+    /// (実機の画面録画で、離したあと約8秒間、元の位置のまま止まって
+    /// 見えた)。再生部品の位置が飛び先へ近づくか、一定時間たったら解く。
+    private var seekDisplayTarget: Double?
+    private var seekDisplayDeadline: Date?
+    /// 表示を飛び先に合わせておく上限の時間 (秒)。飛び先の用意が
+    /// これより長くかかる場合は、実位置の表示に戻す。
+    private static let seekDisplayTimeout: TimeInterval = 20
+    private var sessionID = UUID().uuidString
+    /// 再生を始めるときに決めた回線の区分。この再生の間は固定する
+    /// (途中で回線が変わっても画質は変えない)。ただし、再生画面での
+    /// 手動切り替え (モバイル回線向け画質) のときだけ、その場で変える。
+    private var profile: PlaybackProfile
+    private var quality: String
+    /// 画質の切り替えが完了した時点で設定へ書き戻すための控え。
+    /// 切り替え開始時点でも書き戻すが (本番 Web 版の追加の直しに合わせた)、
+    /// 完了時点の書き戻しはこの控えを使って、再生が再開したタイミングで行う。
+    private var pendingQualityWriteBack: String?
+    private var qualityBeforeAudioOnly: String?
+    private var audioOnly = false
+    private var isScrubbing = false
+    private var wasPlayingBeforeScrub = false
+    /// CM自動スキップの判定用。前回の時刻チェックで見た再生位置。
+    /// 「CM 区間の開始を跨いだ瞬間」だけを拾うため、シークしたときは
+    /// 移動先の位置で上書きする (区間の真ん中へ移った直後は発動させない)。
+    private var lastObservedPosition: Double = 0
+    /// 視聴進捗の報告用。サーバーへ報告できた位置と、最後に報告を
+    /// 試みた位置・時刻を分けて持つ。失敗した報告を「報告済み」に
+    /// してしまうと、その位置が二度と送られなくなるため。
+    private var lastReportedPosition: Double = -1
+    private var lastReportAttemptPosition: Double = -1
+    private var lastReportedAt: TimeInterval = 0
+    /// まだ送れていない到達最大位置。報告が失敗した位置はここに残し、
+    /// 巻き戻して見直しても、到達した最大位置が後の報告や画面を
+    /// 離れるときの最後の報告で送られるようにする。
+    private var maxUnreportedPosition: Double = -1
+    /// 共通の視聴履歴 (利用者設定の watched_history) への書き戻し用。
+    /// 再生を始めた時刻 (履歴への登録は30秒後、Web 版と同じ)、
+    /// 最後に書き戻した時刻、書き戻し中かどうか、登録用のタイマー。
+    private var playbackOpenedAt: TimeInterval = 0
+    private var lastHistorySyncAt: TimeInterval = 0
+    private var historySyncInFlight = false
+    private var historyRegistrationTimer: Timer?
+    /// 視聴履歴の書き戻しの世代。画面を離れるときの最後の保存で進め、
+    /// まだ送られていない古い定期保存を無効にする (古い位置が最後の
+    /// 位置を上書きしないため)。
+    private var historySyncEpoch = 0
+    /// 録画中かどうか (開いた時点の値から、録画の完了に合わせて更新する)。
+    /// 番組の控えは開いた時点のまま変わらないため、履歴の書き戻しや
+    /// ボタンの表示はこちらで判定する。
+    private var recordingInProgress = false
+    /// 再生の世代。画面を離れるたびに進め、離れる前に始めた非同期の
+    /// 処理が、戻ってきた後や別の再生へ影響しないようにする。
+    private var playbackGeneration = 0
+    /// 「再生が終わった」出来事の通し番号。終わった直後に次の話を
+    /// 取りに行っている間、利用者が巻き戻して再生を再開したり、
+    /// 別の話へ移ったりしたら、その出来事は古くなる。取りに行く前に
+    /// 控えた番号と応答時の番号が食い違っていたら、自動再生の
+    /// 数え下げは始めない。
+    private var playbackEndEventID = 0
+    /// 前の話・次の話への移動が進んでいるかどうか (連打で複数の
+    /// 再生画面が積まれないようにする)。
+    private var isNavigatingToEpisode = false
+    /// 画面を離れる処理が済んだかどうか。開始位置の取得 (非同期) が
+    /// 離れた後に返ってきた場合、再生を始め直さないための印。
+    private var didLeaveScreen = false
+    /// 再生開始の通し番号。開始のたびに進める。並行して確かめている
+    /// 続きの位置が返ってきたとき、別の開始に切り替わっていたら
+    /// その確認は古いものとして移らないために使う。
+    private var startPlaybackCount = 0
+    /// 中継の用意ができずに開始できなかったときの開始位置の控え。
+    /// 再生ボタンで始め直すときに使う (開始できたら消す)。
+    private var pendingRelayRetryPosition: Double?
+    /// 中継の URL の解決 (非同期) を待っている間かどうか。
+    private var startResolutionInFlight = false
+    /// 開始の用意を待つ間に、止める操作があったかどうか。画質の
+    /// 切り替えなどは「開始してから止める」順で書かれているため、
+    /// 開始が非同期になると、止める操作が仕組みの用意より先に来る
+    /// ことがある。その場合は印を残し、開始の締めで再生を始めず、
+    /// 止めたままにするために使う。
+    private var pendingStartPause = false
+    /// 開始の用意を待っている間の知らせ文。
+    private static let startLoadingMessage = "読み込んでいます…"
+    /// fMP4 経路 (H.265 を標準の再生部品で再生する経路) の開始の控え。
+    /// 開始に失敗したときの受け皿 (少し待ってからの取り直しと、従来の
+    /// VLC 経路への落ち方) に使う。初期化ファイルの行を確認して fMP4 で
+    /// 始めたときだけ置き、新しい開始のたびに消す。
+    private struct FMP4StartContext {
+        /// 合図 (segment_format=fmp4) つきのプレイリストの URL (取り直し用)。
+        let fmp4URL: URL
+        /// 合図なしのプレイリストの URL (従来の VLC 経路への落ち方用)。
+        let fallbackURL: URL
+        /// 開始位置 (秒)。
+        let seconds: Double
+        /// この開始の通し番号。別の開始に切り替わっていたら、控えは
+        /// 古いものとして扱わない。
+        let startCount: Int
+        /// 取り直しを既に使ったかどうか (取り直しは1回だけ)。
+        var retried: Bool
+    }
+    private var fmp4StartContext: FMP4StartContext?
+    /// fMP4 の開始失敗のあと、少し待ってから取り直すための予約。
+    /// 予約はタイマーだけなので、待っている間も画面の操作は止まらない。
+    private var fmp4RetryWorkItem: DispatchWorkItem?
+    /// 取り直しまでの待ち時間 (秒)。続きの位置の区切りの用意には、
+    /// サーバー側で数秒かかる実測があるため、用意が間に合う程度の
+    /// 間を置く。
+    private static let fmp4RetryDelay: TimeInterval = 3
+    /// fMP4 経路のこの試みで、再生位置が開始位置から実際に進んだか
+    /// どうか。「再生が始まった」ことの判定を、再生状態が「再生中」に
+    /// なることで行うと、最初の区切りが届いた時点で状態だけ先に
+    /// 「再生中」になり、位置が進まないまま項目が失敗する形では
+    /// 受け皿の入口で弾かれてしまう (実機で確認済み)。そのため、
+    /// 位置が意味のある幅だけ進んだことをもって「始まった」とし、
+    /// 開始失敗の受け皿の条件にはこちらの印を使う。
+    private var fmp4PlaybackProgressed = false
+    /// fMP4 経路のこの試みの開始位置 (秒)。進み具合の判定の基準。
+    /// 取り直しのたびに、その試みの開始位置で置き直す。
+    private var fmp4AttemptStartPosition: Double = 0
+    /// 「始まった」とみなす進み幅 (秒)。この幅を超えるまでは開始の
+    /// 失敗として受け皿の対象にし、超えたあとの失敗 (視聴の途中で
+    /// 止まる形) は今までどおり対象外にする。
+    private static let fmp4ProgressThreshold: TimeInterval = 2
+    /// fMP4 経路の開始の見張り。開始からしばらくたっても位置が
+    /// 進んでいなければ、項目が失敗扱いになっていなくても受け皿へ
+    /// つなぐ (固まったまま失敗表示も出ない形への備え)。
+    private var fmp4StartWatchdog: Timer?
+    /// 開始の見張りが働くまでの時間 (秒)。サーバー側の用意 (位置の
+    /// 解決と詰め替え) に数秒かかる実測があるため、通常の開始では
+    /// 働かない程度の余裕を持たせる。
+    private static let fmp4StartWatchdogDelay: TimeInterval = 12
+    /// 開始の後に、利用者が自分で位置を動かしたかどうか。動かして
+    /// いたら、遅れて返ってきた続きの位置の確認では移らない。
+    private var userSeekedSinceStart = false
+    /// 画面を離れるときに控えた再生位置と、再生中だったかどうか。
+    /// 次の話などへ進んでから戻ってきたとき、片付け済みの再生を
+    /// 同じ位置から作り直すために使う。
+    private var positionBeforeLeave: Double = 0
+    private var wasPlayingBeforeLeave = true
+
+    private let videoContainer = UIView()
+    /// 映像の描画先。操作類の重ね物と兄弟にし、タップの受け口を映像だけに分ける。
+    private let surfaceView = UIView()
+    // MARK: 全画面 (再生画面の中の状態)
+    /// 全画面表示中かどうか。全画面は別の画面へ移らず、この画面のまま
+    /// 向きとレイアウトを切り替えて行う (映像の枠も、コメント・字幕・
+    /// 波形の重ね物も、置き場所を変えない)。
+    private var isFullscreen = false
+    /// 通常表示で映像の入れ物を画面の上端 (安全領域) へ固定する決まり。
+    /// 全画面へ移るときに外し、画面いっぱいの決まりへ切り替える。
+    private var videoContainerTopConstraint: NSLayoutConstraint?
+    /// 全画面で映像の入れ物を画面いっぱいに広げる決まり (通常は無効)。
+    private var videoContainerFullscreenConstraints: [NSLayoutConstraint] = []
+    /// 全画面の上部帯 (グラデーション + 終了ボタン + 番組名)。
+    /// 全画面のときだけ出す。
+    private let fsTopGradient = GradientView(direction: .top)
+    private let fsTopBar = UIStackView()
+    private let fsTitleLabel = UILabel()
+    private let fsExitButton = RippleButton()
+    /// 映像の右下に重ねる全画面ボタン (Web 版と同じ置き場所のアイコン)。
+    /// 全画面の間は、元へ戻すアイコンに変える。
+    private let fullscreenEnterButton = RippleButton()
+    /// 小窓再生のボタン (操作帯の右端、全画面ボタンの隣)。
+    /// 標準の再生部品の経路でのみ出す (出し分けは updatePiPButton)。
+    private let pipButton = RippleButton()
+    /// 全画面のまま画面を離れたとき (全画面では戻るボタンが出ないため
+    /// スワイプで戻る場合がある) に、向きを戻す要求を出す先の控え。
+    private weak var fullscreenWindowScene: UIWindowScene?
+    /// 映像の下辺に重ねる操作帯 (グラデーション + 操作類)。
+    private let bottomGradient = GradientView(direction: .bottom)
+    /// 操作類の入れ物。グラデーションと一緒に透明度で出し入れする。
+    private let controlsContainer = UIView()
+    /// 映像の真ん中に置く操作の並び (前の場面へ・少し戻る・再生/一時停止・
+    /// 少し進む・次の場面へ)。本家 Web 版の中央の並びと同じ置き場所で、
+    /// 下の帯とは別に、操作帯と一緒に透明度で出し入れする。
+    private let centerTransport = UIStackView()
+    // 操作ボタンはすべて共通部品の波紋つきボタン (押したときの反応)。
+    private let playPauseButton = RippleButton()
+    private let skipBackButton = RippleButton()
+    private let skipForwardButton = RippleButton()
+    private let prevChapterButton = RippleButton()
+    private let nextChapterButton = RippleButton()
+    private let seekSlider = PlayerSeekSlider()
+    private let bandView = CMSectionBandView()
+    /// 細いシークバーの入れ物 (高さ 24pt が当たり判定で、
+    /// トラックはその中央の 4pt)。置き場所は本家の組み方で、
+    /// 縦向き・全画面でないときは映像の一番下端、全画面では
+    /// 操作帯より上 (底から 54pt)。操作帯と一緒に透明度で
+    /// 出し入れする。
+    private let seekBarContainer = UIView()
+    /// 操作帯の設定ボタン (歯車)。再生中の設定パネルを開く。
+    private let settingsButton = RippleButton()
+    /// 操作帯の再起動ボタン。本家と同じく、右側のボタンの並びの
+    /// 一番左に置く。働きは設定パネルの「プレイヤーを再起動」と同じ。
+    private let restartButton = RippleButton()
+    /// 操作帯の撮影ボタン (カメラ)。フォークと同じく、操作の並びの
+    /// 先頭に置く。撮影の本体は VideoCaptureController。
+    private let captureButton = RippleButton()
+    private let captureController = VideoCaptureController()
+    /// キャプチャページの「この場面から再生」で指定された開始位置。
+    /// ある場合は、履歴の続き再生より優先してこの位置から始める。
+    private let requestedStartPosition: Double?
+    /// 操作帯のグラデーションの高さの決まり (操作帯 + シークバー)。
+    private var gradientHeightConstraint: NSLayoutConstraint?
+    // MARK: 再生中の設定パネル
+    /// 再生中の設定を集めたパネル。縦向きの通常画面では画面の下に
+    /// 寄せて重ね (後ろは暗い覆いで薄暗くし、映像は上に出たまま)、
+    /// 横向きの通常画面では映像の下に固定 (映像は覆わない)、
+    /// 全画面では映像へ重ねて出す。開いている間も再生は背後で続く。
+    private let settingsPanel = PlayerSettingsPanelView()
+    private var settingsPanelOpen = false
+    /// 通常画面で映像の下へ固定する決まり、全画面で映像へ重ねる
+    /// 決まり、縦向きで下に寄せて重ねる決まり。画面の形に合わせて
+    /// 入れ替える。
+    private var settingsPanelDockedConstraints: [NSLayoutConstraint] = []
+    private var settingsPanelOverlayConstraints: [NSLayoutConstraint] = []
+    /// 縦向きの通常画面で、画面の下に寄せて重ねる決まり (本家の
+    /// スマホ縦の形)。高さは中身に合わせ、上限は画面の 55%。
+    private var settingsPanelBottomConstraints: [NSLayoutConstraint] = []
+    /// 下に寄せる出し方でのパネルの高さ (中身に合わせ、上限は
+    /// 画面の 55%)。
+    private var settingsPanelBottomHeightConstraint: NSLayoutConstraint?
+    /// 縦向きで設定を開いたときに、後ろの画面を薄暗くする覆い
+    /// (本家の設定カバーと同じ、黒の半透明)。押すと設定を閉じる。
+    /// 他の置き方では出さない。
+    private let settingsCoverView = UIView()
+    /// 固定の出し方でのパネルの高さ (閉じている間は 0)。
+    private var settingsPanelDockedHeightConstraint: NSLayoutConstraint?
+    /// 重ねの出し方でのパネルの高さ (中身に合わせ、上限は画面の 55%)。
+    private var settingsPanelOverlayHeightConstraint: NSLayoutConstraint?
+    /// 情報欄の上端の決まり。固定の出し方では設定パネルの下端に付け、
+    /// 下寄せと全画面では映像の下端に付ける (設定が情報欄を
+    /// 押し下げないように)。
+    private var infoTopPanelConstraints: [NSLayoutConstraint] = []
+    private var infoTopVideoConstraints: [NSLayoutConstraint] = []
+    /// いま有効な通常画面の置き方が下寄せかどうか。回転で画面の
+    /// 縦横が替わったときに、置き直しが要るかどうかの判定に使う。
+    private var settingsPanelBottomApplied = false
+    /// L字画面のクロップの調整パネル。設定パネルと同じ場所へ重ねて
+    /// 出し、枠も設定パネル側の決まりに合わせる (下寄せのときも
+    /// 同じ枠に重なって付いてくる)。
+    private let cropPanel = LShapedScreenCropPanelView()
+    private var cropPanelOpen = false
+    /// コメント (ニコニコ実況の過去ログ) を映像の上に流す重ね物。
+    /// 映像の入れ物の中に置いたまま動かさず、全画面でも同じ場所で
+    /// 流れ続ける。
+    private let commentOverlay = JikkyoCommentOverlayView()
+    /// コメント表示のオン/オフ (操作帯の中。Web 版プレイヤーの操作帯にある
+    /// コメント表示の切り替えと同じ置き場所)。
+    private let commentButton = RippleButton()
+    /// 取得できたコメントの件数。取れなかったときは nil で、
+    /// 情報欄の「コメント数:」の行は出さない。
+    private var commentCount: Int?
+    // MARK: 字幕
+    /// 字幕の本体 (包みの蓄え・文字化・描画)。包みの入り口は経路ごとに
+    /// 違うが、蓄えた後の扱いは共通 (AribCaption.swift)。
+    private let captionEngine = CaptionDisplayEngine()
+    /// 字幕の重ね物。映像の枠 (surfaceView) の中に入れる。
+    /// 全画面でも置き場所は変えず、枠が広がるのに合わせて広がる。
+    private let captionOverlayView = CaptionOverlayView()
+    /// 字幕表示のオン/オフ (操作帯の中。Web 版プレイヤーの操作帯にある
+    /// 字幕の切り替えと同じ置き場所で、コメント切り替えの隣に置く)。
+    private let captionButton = RippleButton()
+    /// AVPlayer 経路で、字幕データ (時刻つきデータ) の受け取り口。
+    private var captionMetadataOutput: AVPlayerItemMetadataOutput?
+    // MARK: シーク中のプレビュー (Web 版プレイヤーのシークバー上のプレビューと同じ仕組み)
+    /// サーバーが用意するタイル画像 (サムネイルを並べた1枚絵) を切り出して出す。
+    /// 映像の再生の仕組み (AVPlayer / VLCKit) には寄らないため、どちらの経路でも
+    /// 同じように出せる。絵はシークを始めたときに初めて取りに行き、
+    /// 切り出しはタイルが切り替わったときだけ行う (再生そのものには触れない)。
+    private let seekPreviewView = UIView()
+    private let seekPreviewImageView = UIImageView()
+    private let seekPreviewTimeLabel = UILabel()
+    /// プレビューの横位置 (映像の枠の中央からのずれ)。指の位置に合わせて動かす。
+    private var seekPreviewCenterConstraint: NSLayoutConstraint?
+    /// タイル画像の読み込み状態。
+    private enum SpriteLoadState {
+        case idle, loading, loaded, failed
+    }
+    private var spriteLoadState: SpriteLoadState = .idle
+    /// 読み込んだタイル画像一式。切り出しの材料に CGImage も持つ。
+    private var spriteImage: UIImage?
+    private var spriteCGImage: CGImage?
+    /// いまプレビューに出しているタイルの番号。切り替わったときだけ切り出し直す。
+    private var seekPreviewTileIndex = -1
+    // MARK: 情報欄のタブとコメント一覧 (Web 版パネルの下部ナビと同じ考え方)
+    /// 情報欄のタブ (本家と同じ4つ: 番組情報 / シリーズ / コメント /
+    /// Twitter)。Web 版パネル下部のナビにあたる。値は利用者設定の
+    /// 保存名 (video_panel_active_tab) と同じ。
+    private let infoTabBar = UIView()
+    private let infoTabButton = RippleButton()
+    private let seriesTabButton = RippleButton()
+    private let commentTabButton = RippleButton()
+    private let twitterTabButton = RippleButton()
+    /// タブの中の絵と文字。選択状態に合わせて色を変えるため控えを持つ。
+    private let infoTabIconView = UIImageView()
+    private let infoTabTitleLabel = UILabel()
+    private let seriesTabIconView = UIImageView()
+    private let seriesTabTitleLabel = UILabel()
+    private let commentTabIconView = UIImageView()
+    private let commentTabTitleLabel = UILabel()
+    private let twitterTabIconView = UIImageView()
+    private let twitterTabTitleLabel = UILabel()
+    /// 選択中のタブの後ろに敷く地。選択中だけ出す。
+    private let infoTabSelectionBackground = UIView()
+    private let seriesTabSelectionBackground = UIView()
+    private let commentTabSelectionBackground = UIView()
+    private let twitterTabSelectionBackground = UIView()
+    /// タブボタンの並び (本家の並び順)。出し分けのたびに組み直す。
+    private let infoTabStack = UIStackView()
+    private enum InfoTab: String {
+        case info = "RecordedProgram"
+        case series = "Series"
+        case comment = "Comment"
+        case twitter = "Twitter"
+    }
+    /// この画面に実物があるタブ (本家の並び順どおり)。
+    private var availableInfoTabs: [InfoTab] { [.info, .series, .comment, .twitter] }
+    /// 選択中のタブ。開いたときの既定は、設定の「全般」にある
+    /// 「ビデオをみるときにデフォルトで表示されるパネルのタブ」の値。
+    private var selectedInfoTab: InfoTab =
+        InfoTab(rawValue: SyncedSettingsStore.shared.current.videoPanelActiveTab) ?? .info
+    /// コメント一覧の表。情報欄のスクロールと場所を取り合って切り替える。
+    private let commentTableView = UITableView(frame: .zero, style: .plain)
+    private let commentEmptyLabel = UILabel()
+    /// シリーズタブの中身。同じシリーズの録画を、録画一覧と同じ
+    /// カード (VideoCell) で並べる表と、状態を伝える文字。
+    /// 本家のシリーズタブは「鋭意実装中…」の仮置きだが、アプリは
+    /// サーバーのシリーズ情報から実物の一覧を出す。
+    private let seriesTableView = UITableView(frame: .zero, style: .plain)
+    private let seriesStatusLabel = UILabel()
+    /// シリーズの録画一式 (放送日時の昇順)。
+    private var seriesPrograms: [RecordedProgram] = []
+    /// 取得したシリーズの ID と題名。シリーズタブの先頭に置く、
+    /// シリーズの詳細への入口の行に使う。
+    private var seriesTabSeriesID: Int?
+    private var seriesTabSeriesTitle: String?
+    /// シリーズ取得の状態。空表示の文を出し分けるために持つ。
+    private enum SeriesLoadState {
+        case idle
+        case loading
+        case loaded
+        case noSeries
+        case failed
+    }
+    private var seriesLoadState: SeriesLoadState = .idle
+    /// シリーズ一覧のサムネイルの控え (この画面の中だけで使う)。
+    private var seriesThumbnailCache: [Int: UIImage] = [:]
+    private var seriesThumbnailLoading: Set<Int> = []
+    /// Twitter タブの中身 (生放送側と共用の部品)。
+    private let twitterPanel = TwitterPanelView()
+    /// 取得した過去ログコメント一式 (時刻の昇順)。流れる表示と一覧で共用する。
+    private var jikkyoComments: [JikkyoComment] = []
+    /// コメント取得の状態。一覧の空表示の文を出し分けるために持つ。
+    private enum JikkyoLoadState {
+        case loading
+        case loaded
+        case failed(String)
+    }
+    private var jikkyoLoadState: JikkyoLoadState = .loading
+    /// 一覧が追随しているコメントの番号 (再生位置を過ぎた最後のコメント)。
+    private var commentFollowIndex = -1
+    /// 利用者が一覧を手でスクロールした最後の時刻。しばらくは追随を止める
+    /// (Web 版も手動スクロール中は自動で動かさない)。
+    private var commentListManualScrollAt: Date?
+    /// 時刻表示 (現在時刻と全体の長さを「現在時刻 / 全体の長さ」の
+    /// 1つの文字列で出すラベル。版0.97から)。
+    private let playbackTimeLabel = UILabel()
+    /// 時刻表示の現在時刻の部分と全体の長さの部分。表示は
+    /// refreshTimeDisplay() で1つの文字列へ組み合わせて出す。
+    private var timeCurrentText = "0:00"
+    private var timeDurationText = "0:00"
+    /// 見出し帯の右端に出す時計 (Web 版の上部帯の時計に相当)。
+    /// 設定「録画番組の再生中に元の放送時刻を表示する」が入っているときは、
+    /// 今の時刻ではなく、録画の開始時刻に再生位置を足した時刻を出す。
+    private let headerClockLabel = UILabel()
+    private let headerClockIconView = UIImageView()
+    private var headerClockTimer: Timer?
+    /// 映像の下の情報欄 (Web 版パネルに相当)。中身が長いときはスクロールする。
+    private let scrollView = UIScrollView()
+    private let infoTitleLabel = UILabel()
+    private let logoImageView = UIImageView()
+    private let channelLabel = UILabel()
+    private let programTimeLabel = UILabel()
+    private let descriptionLabel = UILabel()
+    private let statusLabel = UILabel()
+    /// 操作の小さなボタン群 (Web 版パネルのボタンの形)。
+    /// 波紋つきボタン (共通部品) で、押したときの反応もそろえる。
+    /// 画質・モバイル回線向け画質・再生速度・音声のみ再生は、本家と
+    /// 同じく設定パネルの中だけに置くため、ここには持たない。
+    private let protectButton = RippleButton()
+    /// マイリストへの追加・削除ボタン (両版)。状態で文面と印を変える。
+    private let mylistButton = RippleButton()
+    private let watchedButton = RippleButton()
+    private let sleepTimerButton = RippleButton()
+    /// ダウンロードのボタン (情報欄のボタン並び)。サーバーに変換の
+    /// 口が無いときは出さない。端末内モードではこの画面自体が
+    /// ダウンロード済みの再生なので出さない。
+    private let downloadButton = RippleButton()
+    /// 端末内モードの字幕の材料と、読み込み済みかどうか。
+    /// 正は字幕だけの TS から取り出した包み一式 (時刻印つき) で、
+    /// 基準になる映像の先頭の時刻印も一緒に持つ。TS として
+    /// 読めなかった場合の読み分けとして、JSON 形式の材料も持てる。
+    private var offlineCaptionPackets: [TSID3Extractor.Packet] = []
+    private var offlineCaptionVideoFirstPTS: Int64?
+    private var offlineCaptionCues: [(time: Double, payload: Data)] = []
+    private var offlineCaptionsLoaded = false
+    /// 端末内モードで、最後に再生位置を端末内へ書いた時刻 (間引き用)。
+    private var lastOfflinePositionSavedAt: TimeInterval = 0
+    /// ダウンロードの進み具合でダウンロードボタンを出し直すための観測。
+    private let offlineChangeObserver = OfflineChangeObserver()
+    // MARK: 拡張版の再生画面まわりの機能 (改造サーバー前提)
+    /// 前の話・次の話ボタン。前後が有るかどうかは、開いたあとに単体取得で
+    /// 確かめてから出し分ける (一覧の応答には前後の情報が無いため)。
+    private let prevEpisodeButton = RippleButton()
+    private let nextEpisodeButton = RippleButton()
+    /// 場面一覧を開くボタン。場面の画像の材料が無い録画では出さない。
+    private let sceneListButton = RippleButton()
+    /// いまの再生位置にしおりを足すボタン。
+    private let addBookmarkButton = RippleButton()
+    /// ダイジェスト再生の切り替え。見どころ区間が取れたときだけ出す。
+    private let digestButton = RippleButton()
+    /// コメント検索を開くボタン。
+    private let commentSearchButton = RippleButton()
+    /// 次回の放送を探して予約するボタン。
+    private let nextReserveButton = RippleButton()
+    /// シリーズ予約 (キーワード自動予約の条件) を作るボタン。
+    private let seriesReserveButton = RippleButton()
+    /// 次回予約・シリーズ予約の実行中フラグ (二重実行の防止)。
+    private var isReservingNext = false
+    private var isCreatingSeries = false
+    /// ジャンルの印の並び (Web 版パネルの genre-container に相当)。材料が無いときは隠す。
+    private let genreFlowView = ChipFlowView()
+    /// ボタン群の並び (Web 版パネルのボタンの流し並べに相当)。
+    private let buttonsFlowView = ChipFlowView()
+    /// 詳細情報の節の並び (Web 版パネルの program-detail-container に相当)。
+    /// 材料が無いときは隠す。
+    private let detailStack = UIStackView()
+    /// おやすみタイマーの状態 (Web 版 SleepTimerManager の写し)。
+    /// 押すたびに オフ → 15分 → 30分 → 60分 → 番組の終わりで停止 → オフ と巡る。
+    private enum SleepTimerMode {
+        case off
+        case minutes
+        case end
+    }
+    /// 巡回の現在位置 (["off", "15", "30", "60", "end"] の添字)。
+    private var sleepTimerModeIndex = 0
+    private var sleepTimerMode: SleepTimerMode = .off
+    /// 分モードの残り秒数。分モードでないときは nil。
+    private var sleepTimerRemainingSeconds: Int?
+    /// 分モードの残り時間を1秒ごとに減らすタイマー。
+    private var sleepTimerTicker: Timer?
+    /// 保護の現在状態。切り替えたら手元の表示も追いつかせるため、番組データとは別に持つ。
+    private lazy var currentProtected: Bool = program.isProtected
+    private let messageLabel = NoticeLabel()
+    private var videoHeightConstraint: NSLayoutConstraint?
+    /// 操作帯の出し入れ (Web 版と同じく、再生中はしばらく触らなければ消える)。
+    private var controlsVisible = true
+    private var hideTimer: Timer?
+    /// 操作帯の並び (映像の下辺)。盛り上がりの帯を差し込むために控えを持つ。
+    private let controlsStackView = UIStackView()
+    /// 操作帯の高さの決まり。盛り上がりの帯を差し込んだときに広げる。
+    private var controlsHeightConstraint: NSLayoutConstraint?
+    /// シークバーと操作帯の置き場所の決まり (本家の組み方)。
+    /// 縦向き・全画面でないときは、シークバーが映像の下の縁に
+    /// 重なり、操作帯はその上に来る。全画面では、操作帯が一番
+    /// 下に来て、シークバーはボタンの列より上 (底から 54pt) に
+    /// 来る。場面に合わせて有効な側を入れ替える
+    /// (applySeekBarPlacement)。
+    private var seekBarBottomDockedConstraint: NSLayoutConstraint?
+    private var seekBarBottomFullscreenConstraint: NSLayoutConstraint?
+    /// シークバーの左右の決まり。縦向きでは幅いっぱい、全画面では
+    /// 本家の指定 (幅は全体から 36px を引いた分) に合わせて左右に
+    /// 18pt ずつ内側へ寄せる。下端の決まりと一緒に入れ替える。
+    private var seekBarLeadingDockedConstraint: NSLayoutConstraint?
+    private var seekBarTrailingDockedConstraint: NSLayoutConstraint?
+    private var seekBarLeadingFullscreenConstraint: NSLayoutConstraint?
+    private var seekBarTrailingFullscreenConstraint: NSLayoutConstraint?
+    private var controlsBottomDockedConstraint: NSLayoutConstraint?
+    private var controlsBottomFullscreenConstraint: NSLayoutConstraint?
+    /// シーク中のプレビューの下端の決まり。縦向きでは操作帯の
+    /// 上、全画面ではシークバーの上に付ける (プレビューが
+    /// シークバーに重ならないように)。
+    private var seekPreviewBottomDockedConstraint: NSLayoutConstraint?
+    private var seekPreviewBottomFullscreenConstraint: NSLayoutConstraint?
+    // MARK: 拡張版の再生画面まわりの状態
+    /// 単体取得で分かった前の話・次の話の録画 ID。無い間は nil。
+    private var previousEpisodeID: Int?
+    private var nextEpisodeID: Int?
+    /// 実況コメントから計算した盛り上がりの密度と見どころ区間。
+    private var excitementDensity: CommentDensity?
+    private var highlightSegments: [HighlightSegment] = []
+    /// シークバーの上に重ねる盛り上がりの波形の帯。
+    /// 材料が揃った時点で操作帯の並びへ差し込む。
+    private let excitementStrip = ExcitementStripView()
+    /// ダイジェスト再生 (見どころ区間だけを続けて再生) が入っているか。
+    private var digestPlaybackEnabled = false
+    /// ダイジェスト再生の見張りの間引き用 (Web 版と同じ 300ミリ秒間隔)。
+    private var lastDigestCheckAt: TimeInterval = 0
+    /// 映像の上に短く出す知らせ (Web 版の画面下のお知らせと同じ役割)。
+    /// 情報欄の文 (messageLabel) は映像の上では見えないため、再生中の
+    /// 知らせはこちらに出す。
+    private let playerNoticeView = UIView()
+    private let playerNoticeLabel = UILabel()
+    private var playerNoticeDismissWork: DispatchWorkItem?
+    /// ハイライト横断再生の印 (映像の左上に出す「ハイライト再生中 n/m」
+    /// と取り消しのボタン) と、その状態。
+    private let reelBadgeView = UIView()
+    private let reelBadgeLabel = UILabel()
+    /// この再生画面がハイライト横断再生の対象になっているか。
+    private var reelActive = false
+    /// 横断再生で別の録画を取りに行っている最中かどうか。見張りが
+    /// 0.5秒ごとに呼ばれるため、印が無いと取り込みが終わるまでの間に
+    /// 同じ区間の取得が重なって走ってしまう。
+    private var reelFetchInFlight = false
+    /// 横断再生の見張りの間引き用 (Web 版と同じ 500ミリ秒間隔)。
+    private var lastReelCheckAt: TimeInterval = 0
+    /// 次の話の自動再生の数え下げカードと、その材料。
+    private let autoplayCard = UIView()
+    private let autoplayTitleLabel = UILabel()
+    private let autoplayCountdownLabel = UILabel()
+    private var autoplayTimer: Timer?
+    private var autoplayRemainingSeconds = 0
+    private var autoplayNextProgram: RecordedProgram?
+    /// 長押しの高速シーク (送り・戻し)。
+    private let fastSeekBackController = FastSeekController(direction: -1)
+    private let fastSeekForwardController = FastSeekController(direction: 1)
+    /// 高速シーク中の消音の持ち主 (送り・戻しで共有し、同時に
+    /// 長押ししても消音が残らないようにする)。
+    private let fastSeekMuteKeeper = FastSeekMuteKeeper()
+    /// VLCKit 経路で高速シークのために音を消す前の音量の控え。
+    private var savedVLCVolume: Int32?
+    /// AVPlayer 経路で、再生が終わったことを知るための見張りの控え。
+    private var itemEndObserver: NSObjectProtocol?
+    /// 追いかけ再生の先端追従が効いているか (録画中の番組を開いたときだけ)。
+    private var chaseFollowActive = false
+    /// 先端に追いついた知らせを出したかどうか (出すのは1回だけ)。
+    private var chaseEdgeNoticeShown = false
+    /// 利用者が自分で止めたかどうか。止めた場合は先端へ戻して再開しない。
+    private var chaseUserPaused = false
+    /// 追従の見張りの間引き用 (Web 版と同じ: 確認は2秒ごと、
+    /// 録画が続いているかの確認は30秒ごと)。
+    private var chaseLastTickAt: TimeInterval = 0
+    private var chaseLastStatusPollAt: TimeInterval = 0
+    /// 先端で止まったままの検出用 (位置の控えと、止まり始めた時刻)。
+    private var chaseStallPosition: Double = -1
+    private var chaseStallSince: TimeInterval = 0
+    /// 先端への復帰が続けて起きすぎないための間引き用。
+    private var chaseLastRecoveryAt: TimeInterval = 0
+
+    init(program: RecordedProgram, startAtPosition: Double? = nil,
+         offlineRecord: OfflineVideoRecord? = nil) {
+        self.program = program
+        self.offlineRecord = offlineRecord
+        self.requestedStartPosition = startAtPosition
+        self.recordingInProgress = program.isRecording
+        // 回線の区分はこの時点で決める。手動切り替えの記憶があればそれを
+        // 優先し、無ければ現在の回線から決める (Web 版の優先順位と同じ)。
+        // 画質はビデオ側のその区分の値から始める。
+        let profile = SettingsStore.shared.initialPlaybackProfile()
+        self.profile = profile
+        self.quality = SettingsStore.shared.streamingQuality(media: .video, profile: profile)
+        super.init(nibName: nil, bundle: nil)
+        title = program.title
+        hidesBottomBarWhenPushed = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = AppPalette.background
+        buildLayout()
+        setupHeaderClock()
+        // 情報欄のタブの既定 (設定の「全般」の値) に、表示側も合わせる。
+        // 出し分けで隠れているタブが既定だったら、番組情報に倒す。
+        refreshInfoTabVisibility()
+        applyInfoTab(selectedInfoTab, save: false)
+        // コメントの重ね物に再生位置の読み取り口を渡し、見張りを始める。
+        // 過去ログコメントの取得は再生と並行して行う (取れた時点で流れ始める)。
+        commentOverlay.positionProvider = { [weak self] in self?.currentPosition() ?? 0 }
+        // 表示の濃さ・速さ・字の大きさ・無制限表示は、設定の
+        // 「ニコニコ実況」の値を開くときに読み込む。
+        commentOverlay.displayOpacity = SettingsStore.shared.commentOpacity
+        commentOverlay.unlimited = SettingsStore.shared.showCommentsUnlimited
+        commentOverlay.speedRate = SyncedSettingsStore.shared.current.commentSpeedRate
+        commentOverlay.fontSizeReference = SyncedSettingsStore.shared.current.commentFontSize
+        commentOverlay.start()
+        applyCommentDisplayState()
+        applyCaptionDisplayState()
+        // 実況コメントは、端末内モードではダウンロード時に保存した
+        // 副ファイルから読む (放送時の過去ログで、後から増えないため)。
+        if isOfflineMode {
+            loadOfflineJikkyoComments()
+        } else {
+            loadJikkyoComments()
+        }
+        // ダウンロードボタンの表示を、進み具合の変化に追随させる。
+        offlineChangeObserver.handler = { [weak self] in
+            self?.refreshDownloadButton()
+        }
+        // 再生画面まわりの用意。前の話・次の話 (と自動再生) は改造版
+        // サーバーが要るため個別トグルの対象。それ以外 (長押しの
+        // 高速シーク、ハイライト横断再生の用意、追いかけ再生の先端
+        // 追従) はアプリだけで完結するため常時有効。
+        // 端末内モードでは前後の話は出さないため、取りにも行かない。
+        if AppEdition.episodeNavigationEnabled, !isOfflineMode {
+            loadEpisodeNeighbors()
+        }
+        setupFastSeek()
+        setupHighlightReel()
+        // 録画中の番組は追いかけ再生として、先端追従を効かせる。
+        chaseFollowActive = recordingInProgress
+        beginNowPlaying()
+        beginInitialPlayback()
+    }
+
+    /// 最初の再生を始める。
+    /// ハイライト横断再生の対象なら、続きの位置ではなく区間の開始
+    /// から始める (Web 版と同じ)。
+    /// 続きの位置をサーバーへ確かめに行く場合 (同期が効く状態) は、
+    /// 確認の通信を待たずに、手元の材料 (一覧の応答に含まれる見た
+    /// 割合) で先に再生を始める。プレイリストの取り込みも再生の
+    /// 開始と一緒に走り出すため、開始がその分速くなる。確認が
+    /// 返ってきたら、位置が大きく違う場合だけ移る。
+    /// 録画中の番組 (追いかけ再生) は開始位置の決め方が大事なため、
+    /// 今までどおり確かめてから始める。
+    private func beginInitialPlayback() {
+        // キャプチャページの「この場面から再生」から来た場合は、
+        // 指定された位置から始める (ハイライト横断再生や履歴の
+        // 続き再生より優先する)。
+        if let requestedStartPosition {
+            startPlayback(at: requestedStartPosition)
+            return
+        }
+        if reelActive, let item = HighlightReelStore.shared.currentItem {
+            startPlayback(at: item.start)
+            return
+        }
+        if isOfflineMode {
+            // 端末内モードの開始位置は、端末内の控えと (オンラインなら)
+            // サーバーの同期済みの位置のうち、新しい方から決める。
+            resolveOfflineStartPosition { [weak self] position in
+                guard let self, !self.didLeaveScreen else { return }
+                self.startPlayback(at: position)
+            }
+            return
+        }
+        guard WatchedHistorySync.isEnabled, !recordingInProgress else {
+            resolveInitialStartPosition { [weak self] position in
+                guard let self, !self.didLeaveScreen else { return }
+                self.startPlayback(at: position)
+            }
+            return
+        }
+        let provisionalPosition = initialStartPosition()
+        userSeekedSinceStart = false
+        startPlayback(at: provisionalPosition)
+        let startCount = startPlaybackCount
+        Task { [weak self] in
+            guard let self else { return }
+            guard let saved = await WatchedHistorySync.lastPlaybackPosition(videoID: program.id)
+            else { return }
+            // 画面を離れた・別の開始に切り替わった・利用者が自分で
+            // 位置を動かした場合は、遅れてきた確認では移らない。
+            guard !self.didLeaveScreen,
+                  self.startPlaybackCount == startCount,
+                  !self.userSeekedSinceStart else { return }
+            let target = self.startPosition(savedPosition: saved)
+            // 仮の開始位置と、確定した開始位置を比べる。今の再生位置と
+            // 比べると、応答が遅れた分だけ再生が進んだ状態と比べることに
+            // なり、開始位置が同じでも差が開いて、再生が巻き戻ってしまう
+            // (通信が遅いだけで起きる)。比べるのは位置同士にする。
+            guard abs(target - provisionalPosition) > 5 else { return }
+            self.applyStartPositionCorrection(target)
+        }
+    }
+
+    /// 遅れて確定した開始位置への補正を効かせる。
+    /// VLCKit 経路で、再生部品の準備がまだ終わっていないときに位置を
+    /// 送っても、部品側に届かず補正が失われることがある。その場合は
+    /// 準備が終わるまで補正を保留し、再生が始まった合図で効かせる
+    /// (開始位置の指定と、こちらの補正で一元化する)。
+    private func applyStartPositionCorrection(_ target: Double) {
+#if canImport(MobileVLCKit)
+        if vlcPlayer != nil, !vlcDidStartPlaying {
+            vlcPendingStartCorrection = target
+            return
+        }
+#endif
+        seek(to: target)
+    }
+
+    /// 端末内モードの開始位置を決める。端末内の控えの位置と、
+    /// (同期が効く状態なら) サーバーの同期済みの位置を、更新日時で
+    /// 比べて新しい方を使う。比べる材料が片方だけならそちらを使う。
+    /// 決めた位置には、通常再生と同じ巻き戻しと下限を効かせる。
+    private func resolveOfflineStartPosition(completion: @escaping (Double) -> Void) {
+        guard let record = offlineRecord else {
+            completion(0)
+            return
+        }
+        let localPosition = record.lastPosition
+        let localUpdatedAt = record.lastPositionUpdatedAt?.timeIntervalSince1970 ?? 0
+        guard WatchedHistorySync.isEnabled else {
+            completion(startPosition(savedPosition: localPosition))
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            if let server = await WatchedHistorySync.lastPlaybackPositionWithUpdatedAt(
+                videoID: record.videoID), server.updatedAt > localUpdatedAt {
+                completion(self.startPosition(savedPosition: server.position))
+            } else {
+                completion(self.startPosition(savedPosition: localPosition))
+            }
+        }
+    }
+
+    /// 再生を始める位置を決める。
+    /// 同期が効く状態 (ログイン中かつ「設定をデバイス間で同期する」がオン) で、
+    /// Web 版と共通の視聴履歴に前回位置が残っていれば、それを元にする
+    /// (使う直前にサーバーから取り直す)。履歴が無い・位置が取れない・
+    /// 取得に失敗した場合は、今までどおりサーバー側の視聴状態を元にする。
+    private func resolveInitialStartPosition(completion: @escaping (Double) -> Void) {
+        guard WatchedHistorySync.isEnabled else {
+            completion(initialStartPosition())
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            if let saved = await WatchedHistorySync.lastPlaybackPosition(videoID: program.id) {
+                completion(startPosition(savedPosition: saved))
+            } else {
+                completion(initialStartPosition())
+            }
+        }
+    }
+
+    /// 今までの元データ (サーバーが一元管理する視聴状態) からの開始位置。
+    /// 一覧の応答に含まれる見た割合 × 尺 が「到達した最大位置」にあたる
+    /// (ログイン不要で取れる)。
+    private func initialStartPosition() -> Double {
+        guard let ratio = program.watched_ratio, ratio > 0 else { return 0 }
+        return startPosition(savedPosition: ratio * program.duration)
+    }
+
+    /// 保存された前回位置から、再開する位置を計算する。
+    /// 前回見た位置から、設定の秒数だけ巻き戻して始める (改造側の仕様確認済み)。
+    /// - 下限は録画開始マージン + 2秒 (Web 版が履歴なしのときに始める位置と同じ)。
+    /// - 最後まで見終わっている (残り10秒以内) ものと、録画中のものは先頭から。
+    private func startPosition(savedPosition saved: Double) -> Double {
+        guard !program.isRecording else { return 0 }
+        let floor = program.recordingStartMargin + 2
+        guard saved > floor, saved < program.duration - 10 else { return 0 }
+        let target = max(saved - Double(SettingsStore.shared.resumeRewindSeconds), floor)
+        if target > floor {
+            messageLabel.text = "前回視聴した続きから再生します。"
+        }
+        return target
+    }
+
+    // 全画面の間だけ横向きに寄せる (別の画面へ移らないため、この画面
+    // 自身が向きを申告する)。全画面でないときは今までどおり制限しない。
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        isFullscreen ? .landscape : super.supportedInterfaceOrientations
+    }
+
+    // 全画面の間は、操作類が消えているときだけステータスバーも隠す
+    // (以前の全画面の画面と同じ扱い)。
+    override var prefersStatusBarHidden: Bool {
+        isFullscreen ? !controlsVisible : super.prefersStatusBarHidden
+    }
+
+    override var prefersHomeIndicatorAutoHidden: Bool {
+        isFullscreen || super.prefersHomeIndicatorAutoHidden
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // 題名の出し方だけ Web 版ヘッダー (14px 太字・テーマの文字色) に合わせる。
+        // 戻る操作と題名の置き場所は、今までのナビゲーションバーのまま
+        // (一覧側が「押し込み先ではバーを戻す」作りのため、重ね物の戻るボタンは置かない)。
+        let bar = navigationController?.navigationBar
+        bar?.tintColor = AppPalette.text
+        bar?.titleTextAttributes = [
+            .font: UIFont.scaledSystemFont(ofSize: 14, weight: .bold),
+            .foregroundColor: AppPalette.text,
+        ]
+        // 別の画面から戻ってきたとき用に、消えるタイマーを仕掛け直す。
+        if hasActiveEngine {
+            scheduleHideControls()
+        }
+        // パネルのタブの出し分けを、設定の変更に追いつかせる。
+        // 選択中のタブが隠れたら、表示も番組情報に倒す。
+        let selectedBeforeRefresh = selectedInfoTab
+        refreshInfoTabVisibility()
+        if selectedInfoTab != selectedBeforeRefresh {
+            applyInfoTab(selectedInfoTab, save: false)
+        }
+        // ダウンロードボタンの表示を合わせる。変換の口の有無が
+        // まだ分からなければ、この録画で確かめる。
+        refreshDownloadButton()
+        if !isOfflineMode, OfflineDownloadManager.shared.conversionAPIAvailable != true {
+            let videoID = program.id
+            Task { [weak self] in
+                await OfflineDownloadManager.shared.probeAPIAvailability(videoID: videoID)
+                self?.refreshDownloadButton()
+            }
+        }
+        // マイリストの登録状態をサーバー側の最新に追いつかせる
+        // (同期が効いていないときは何もしない)。
+        if SyncedSettingsStore.isSyncEnabled {
+            Task { [weak self] in
+                guard let self else { return }
+                if await SyncedSettingsStore.shared.refreshFromServer() {
+                    self.updateMylistButtonTitle()
+                }
+            }
+        }
+        // ハイライト横断再生の対象だった画面に戻ってきたとき、順番が
+        // すでに先の録画へ進んでいたら、この画面は対象から外れたもの
+        // として扱い、横断再生自体も取り消す (Web 版で別の録画を
+        // 開いたときにキューが消えるのと同じ扱い)。
+        if reelActive, HighlightReelStore.shared.currentItem?.videoID != program.id {
+            HighlightReelStore.shared.clear()
+            reelActive = false
+            updateReelBadge()
+        }
+        // 見出し帯の時計を毎秒進める。
+        headerClockTimer?.invalidate()
+        headerClockTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.updateHeaderClock()
+        }
+        updateHeaderClock()
+        // 小窓再生の最中に離れて、再生を続けたまま戻ってきた場合は、
+        // 作り直しは要らないため、離れた扱いの印と保持の控えだけ
+        // 消す (小窓から戻す操作で戻ってきた場合は、戻す側で
+        // すでに消してある)。
+        if didLeaveScreen, leftScreenDuringPiP, hasActiveEngine {
+            didLeaveScreen = false
+            leftScreenDuringPiP = false
+            Self.retainedForPiP = nil
+        }
+        // 次の話など別の画面へ進んで戻ってきたときは、離れるときに
+        // 片付けた再生を作り直す (この画面が閉じられた場合はここへは
+        // 来ない)。全画面はこの画面の中の状態で、離れる扱いには
+        // ならないため、ここには関わらない。
+        if didLeaveScreen, !hasActiveEngine {
+            didLeaveScreen = false
+            resumePlaybackAfterReturn()
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // ナビゲーションバーの見た目を標準へ戻す (この画面の間だけ変えているため)。
+        let bar = navigationController?.navigationBar
+        bar?.tintColor = nil
+        bar?.titleTextAttributes = nil
+        hideTimer?.invalidate()
+        hideTimer = nil
+        headerClockTimer?.invalidate()
+        headerClockTimer = nil
+        // 全画面のまま離れる場合は、向きを戻す要求の出し先を控えておく
+        // (離れた後はこの画面の窓が無くなるため)。
+        if isFullscreen {
+            fullscreenWindowScene = view.window?.windowScene
+        }
+        // 再生の後片付けは、離れることが確定してから viewDidDisappear で
+        // 行う (下のコメント参照)。ここでは切り替わりの先頭で固まらない
+        // よう、軽い片付けだけ行う。
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // 全画面のまま画面を離れたときは、全画面へ入るときに出した
+        // 横向きへの要求が残り続けるため、端末の向きへ戻す要求を出す
+        // (全画面を閉じて離れる場合は、閉じる側ですでに済んでいる)。
+        if isFullscreen {
+            isFullscreen = false
+            // 設定パネルの置き方も通常画面の形へ戻しておく。
+            applySettingsPanelPlacement()
+            navigationController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            restoreOrientation(on: fullscreenWindowScene)
+            fullscreenWindowScene = nil
+        }
+        // 小窓再生の最中に離れた場合は、再生を壊さないよう後片付けを
+        // 遅らせる。小窓再生が終わったときに、遅らせた後片付けを行う
+        // (小窓再生の受け口側)。その間、この画面は控え (retainedForPiP)
+        // で保持し続け、セッション維持の合図も送り続ける。小窓から
+        // 画面へ戻す操作があった場合は、後片付けせずにそのまま戻る。
+        // ただし、別の再生画面へ進んだ場合は話が別で、進んだ先の
+        // 画面が再生を引き継ぐため、この画面は通常どおり片付ける
+        // (小窓再生も後片付けの中で終える。2つの再生を重ねないため)。
+        if pipInProgress {
+            if let top = navigationController?.topViewController,
+               top !== self, top is PlayerViewController {
+                didLeaveScreen = true
+                stopPlayback()
+                return
+            }
+            didLeaveScreen = true
+            leftScreenDuringPiP = true
+            Self.retainedForPiP = self
+            return
+        }
+        // 離れることが確定してから後片付けする。以前は viewWillDisappear
+        // (切り替わりの先頭) で行っていて、VLC を止める呼び出し (終わる
+        // まで処理が返ってこない) が先頭で走るため、スワイプで戻る操作
+        // ごと固まっていた。また、スワイプを途中でやめて戻ってきた場合
+        // でも片付けが済んでしまい、再生が作り直しになっていた。
+        // 確定後なら、やめた場合はここへ来ず、再生は壊れない。
+        didLeaveScreen = true
+        stopPlayback()
+    }
+
+    // MARK: - 画面構成
+
+    private func buildLayout() {
+        // MARK: 映像まわり (映像 + 下辺に重ねる操作帯)
+        videoContainer.backgroundColor = .black
+        videoContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(videoContainer)
+
+        surfaceView.backgroundColor = .black
+        surfaceView.translatesAutoresizingMaskIntoConstraints = false
+        videoContainer.addSubview(surfaceView)
+        // 字幕の重ね物は映像の枠の中に入れる (映像の上・コメントより下)。
+        // 全画面でも枠の中のままで、枠が広がるのに合わせて広がる。
+        captionOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        // 自動テストから重ね物を見つけるための目印 (見た目・動きは変えない)。
+        captionOverlayView.isAccessibilityElement = true
+        captionOverlayView.accessibilityIdentifier = "player.captionOverlay"
+        captionOverlayView.accessibilityLabel = "字幕表示"
+        surfaceView.addSubview(captionOverlayView)
+        // コメントの重ね物は映像の上・操作帯の下に置く (操作は受けない)。
+        commentOverlay.translatesAutoresizingMaskIntoConstraints = false
+        // 自動テストから重ね物を見つけるための目印 (見た目・動きは変えない)。
+        commentOverlay.isAccessibilityElement = true
+        commentOverlay.accessibilityIdentifier = "player.commentOverlay"
+        commentOverlay.accessibilityLabel = "コメント表示"
+        videoContainer.addSubview(commentOverlay)
+        // 映像をタップしたら操作帯を出し入れする (Web 版と同じ作り)。
+        let tap = UITapGestureRecognizer(target: self, action: #selector(toggleControls))
+        surfaceView.addGestureRecognizer(tap)
+
+        // 真ん中の並びの絵の大きさは本家の比率に寄せる (再生/一時停止が
+        // 一番大きく、少し戻る/少し進む、場面移動の順に小さく)。
+        // 当たり判定は絵より広く取る (再生/一時停止 64x64、それ以外 52x52)。
+        // 再生・一時停止と秒数の移動は、本家の再生部品 (DPlayer) が
+        // 内蔵している絵に差し替える (大きさは従来のまま)。
+        // 秒数の移動の絵は、本家では数字の無い二重の三角で、秒数は
+        // 絵に含まれていない (本家は10秒固定の作り)。アプリは
+        // 設定の秒数だけ実際に移動し、絵は本家に合わせて数字なしに
+        // 統一する (設定値と絵の数字が食い違うことが無くなる)。
+        playPauseButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_play", pointSize: 40,
+                                        fallbackSystemName: "play.fill"),
+            for: .normal)
+        playPauseButton.addTarget(self, action: #selector(togglePlayPause), for: .touchUpInside)
+        skipBackButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_backward", pointSize: 30,
+                                        fallbackSystemName: "gobackward.10"),
+            for: .normal)
+        skipBackButton.addTarget(self, action: #selector(skipBack), for: .touchUpInside)
+        skipForwardButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_forward", pointSize: 30,
+                                        fallbackSystemName: "goforward.10"),
+            for: .normal)
+        skipForwardButton.addTarget(self, action: #selector(skipForward), for: .touchUpInside)
+        // 前後の場面への移動は、本家の操作帯にも中央の並びにも
+        // 対応するボタンが無く、絵の揃いにも無いため、今の絵のまま。
+        configure(prevChapterButton, symbol: "backward.end.fill", pointSize: 26, action: #selector(prevChapter))
+        configure(nextChapterButton, symbol: "forward.end.fill", pointSize: 26, action: #selector(nextChapter))
+        for button in [playPauseButton, skipBackButton, skipForwardButton, prevChapterButton, nextChapterButton] {
+            button.tintColor = .white
+            let hitSize: CGFloat = button === playPauseButton ? 64 : 52
+            button.widthAnchor.constraint(equalToConstant: hitSize).isActive = true
+            button.heightAnchor.constraint(equalToConstant: hitSize).isActive = true
+        }
+        let hasChapters = !program.chapterBoundaries.isEmpty
+        prevChapterButton.isEnabled = hasChapters
+        nextChapterButton.isEnabled = hasChapters
+        prevChapterButton.alpha = hasChapters ? 1 : 0.35
+        nextChapterButton.alpha = hasChapters ? 1 : 0.35
+
+        // コメント表示の切り替え (Web 版プレイヤーの操作帯にある切り替えと同じ置き場所)。
+        commentButton.addTarget(self, action: #selector(toggleComments), for: .touchUpInside)
+        updateCommentButton()
+
+        // 字幕表示の切り替え (Web 版プレイヤーの操作帯にある字幕の切り替えと
+        // 同じ置き場所で、コメント切り替えの隣に置く)。
+        captionButton.addTarget(self, action: #selector(toggleCaptions), for: .touchUpInside)
+        updateCaptionButton()
+
+        // 再起動ボタン。本家 (PlayerController) は右側のボタンの
+        // 並びの一番左へ足しているため、アプリでも並びの先頭に置く。
+        // 働きと知らせは設定パネルの項目と同じ (restartPlayer)。
+        restartButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_player_restart", pointSize: 24,
+                                        fallbackSystemName: "arrow.clockwise"),
+            for: .normal)
+        restartButton.tintColor = .white
+        restartButton.accessibilityLabel = "プレイヤーを再起動"
+        restartButton.addTarget(self, action: #selector(restartPlayer), for: .touchUpInside)
+
+        // 撮影ボタン (カメラ)。操作の並びの先頭に置く。
+        // 撮影の結果・失敗は、再生画面の知らせで伝える。
+        captureButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_camera", pointSize: 24,
+                                        fallbackSystemName: "camera"),
+            for: .normal)
+        captureButton.tintColor = .white
+        captureButton.accessibilityLabel = "キャプチャ"
+        captureButton.addTarget(self, action: #selector(captureVideo), for: .touchUpInside)
+        captureController.onStateChanged = { [weak self] in self?.updateCaptureButton() }
+        captureController.onError = { [weak self] message in self?.showPlayerNotice(message) }
+        captureController.onResult = { [weak self] message in self?.showPlayerNotice(message) }
+        updateCaptureButton()
+
+        // 全画面ボタンは、Web 版と同じく映像の右下 (操作帯の右端) に
+        // 重ねるアイコンボタンにする。全画面の間は元へ戻すアイコンに
+        // 変える (updateFullscreenEnterButton)。
+        fullscreenEnterButton.addTarget(self, action: #selector(toggleFullscreen), for: .touchUpInside)
+        updateFullscreenEnterButton()
+
+        // 小窓再生のボタン (全画面ボタンの隣)。標準の再生部品の経路
+        // でのみ出す (出し分けと見た目は updatePiPButton)。
+        pipButton.addTarget(self, action: #selector(togglePiP), for: .touchUpInside)
+        updatePiPButton()
+
+        // 設定ボタン (歯車)。再生中の設定パネルを開く (パネルの中身は
+        // buildSettingsPanelRows、置き場所は applySettingsPanelPlacement)。
+        settingsButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_setting", pointSize: 24,
+                                        fallbackSystemName: "gearshape.fill"),
+            for: .normal)
+        settingsButton.tintColor = .white
+        settingsButton.accessibilityLabel = "再生中の設定"
+        settingsButton.addTarget(self, action: #selector(toggleSettingsPanel), for: .touchUpInside)
+
+        // 操作帯のボタンの箱は、本家 (DPlayer) と同じ 40pt 四方に
+        // する (当たり判定もこの箱が担う)。絵は右側のボタン群の
+        // 寸法 (24pt 相当) で各ボタンに設定済み。箱同士の間隔は
+        // 本家と同じく置かない (並び側の spacing 0)。
+        // 狭い画面で時刻表示と場所を取り合うときは、時刻を潰さず
+        // 箱の幅だけが譲るようにしておく (通常は 40 のまま)。
+        for button in [restartButton, captureButton, captionButton, commentButton,
+                       settingsButton, pipButton, fullscreenEnterButton] {
+            let width = button.widthAnchor.constraint(equalToConstant: 40)
+            width.priority = .defaultHigh
+            width.isActive = true
+            button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        }
+
+        seekSlider.addTarget(self, action: #selector(scrubBegan), for: .touchDown)
+        seekSlider.addTarget(self, action: #selector(scrubChanged), for: .valueChanged)
+        seekSlider.addTarget(self, action: #selector(scrubEnded), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        stylePlayerSeekSlider(seekSlider)
+
+        // シークバーは細く置く。入れ物の高さ 24pt が当たり判定で、
+        // トラックはその中央の 4pt (PlayerSeekSlider)。
+        // CM 区間の帯はトラックの中に重ねる (帯は操作を受けない)。
+        // 下端の決まりは2通りを控えに持ち、場面で入れ替える
+        // (applySeekBarPlacement)。最初は縦向きの置き方。
+        seekSlider.translatesAutoresizingMaskIntoConstraints = false
+        bandView.translatesAutoresizingMaskIntoConstraints = false
+        seekBarContainer.translatesAutoresizingMaskIntoConstraints = false
+        seekBarContainer.addSubview(seekSlider)
+        seekBarContainer.addSubview(bandView)
+        videoContainer.addSubview(seekBarContainer)
+        let seekBarBottomDocked = seekBarContainer.bottomAnchor.constraint(
+            equalTo: videoContainer.bottomAnchor)
+        seekBarBottomDockedConstraint = seekBarBottomDocked
+        seekBarBottomFullscreenConstraint = seekBarContainer.bottomAnchor.constraint(
+            equalTo: videoContainer.bottomAnchor, constant: -54)
+        // 左右の決まりも2通り。縦向きは幅いっぱい、全画面は左右 18 内側
+        // (本家の組み立て済み CSS の指定: 全画面のシークバーの幅は
+        // 全体から 36px を引いた分)。CM の帯とスライダーは入れ物の
+        // 端に付いているため、入れ物ごと寄せれば付いてくる。
+        let seekBarLeadingDocked = seekBarContainer.leadingAnchor.constraint(
+            equalTo: videoContainer.leadingAnchor)
+        seekBarLeadingDockedConstraint = seekBarLeadingDocked
+        let seekBarTrailingDocked = seekBarContainer.trailingAnchor.constraint(
+            equalTo: videoContainer.trailingAnchor)
+        seekBarTrailingDockedConstraint = seekBarTrailingDocked
+        seekBarLeadingFullscreenConstraint = seekBarContainer.leadingAnchor.constraint(
+            equalTo: videoContainer.leadingAnchor, constant: 18)
+        seekBarTrailingFullscreenConstraint = seekBarContainer.trailingAnchor.constraint(
+            equalTo: videoContainer.trailingAnchor, constant: -18)
+        NSLayoutConstraint.activate([
+            seekBarLeadingDocked,
+            seekBarTrailingDocked,
+            seekBarBottomDocked,
+            seekBarContainer.heightAnchor.constraint(equalToConstant: 24),
+            seekSlider.topAnchor.constraint(equalTo: seekBarContainer.topAnchor),
+            seekSlider.bottomAnchor.constraint(equalTo: seekBarContainer.bottomAnchor),
+            seekSlider.leadingAnchor.constraint(equalTo: seekBarContainer.leadingAnchor),
+            seekSlider.trailingAnchor.constraint(equalTo: seekBarContainer.trailingAnchor),
+            bandView.topAnchor.constraint(equalTo: seekBarContainer.topAnchor),
+            bandView.bottomAnchor.constraint(equalTo: seekBarContainer.bottomAnchor),
+            bandView.leadingAnchor.constraint(equalTo: seekBarContainer.leadingAnchor),
+            bandView.trailingAnchor.constraint(equalTo: seekBarContainer.trailingAnchor),
+        ])
+        bandView.slider = seekSlider
+        bandView.sections = program.cmSections
+
+        // 時刻表示は「現在時刻 / 全体の長さ」の1つの文字列で出す
+        // (版0.97。版0.96で3つのラベルを並べたところ間隔が広く
+        // 見えたため、YouTube の時刻表示のように1つのラベルへ
+        // まとめた)。
+        timeDurationText = TimeFormat.hms(program.duration)
+        refreshTimeDisplay()
+        // 自動テストから再生位置を見つけるための目印 (見た目・動きは変えない)。
+        playbackTimeLabel.accessibilityIdentifier = "player.currentTime"
+        playbackTimeLabel.textColor = AppPalette.text
+        // 時刻表示の文字は本家 (DPlayer) と同じ 13pt。
+        playbackTimeLabel.font = .scaledMonospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        // 狭い画面ではボタンの箱の幅が譲る側で、時刻は潰さない。
+        playbackTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        // 真ん中の並び: [前の場面へ] [少し戻る] [再生/一時停止] [少し進む]
+        // [次の場面へ]。本家 Web 版の中央の並びと同じ顔ぶれで、映像の
+        // 真ん中に置く (下の帯には置かない)。
+        centerTransport.addArrangedSubview(prevChapterButton)
+        centerTransport.addArrangedSubview(skipBackButton)
+        centerTransport.addArrangedSubview(playPauseButton)
+        centerTransport.addArrangedSubview(skipForwardButton)
+        centerTransport.addArrangedSubview(nextChapterButton)
+        centerTransport.axis = .horizontal
+        centerTransport.spacing = 28
+        centerTransport.alignment = .center
+        centerTransport.translatesAutoresizingMaskIntoConstraints = false
+
+        // 下の帯の並び: 左に時刻表示 [現在時刻 / 全体の長さ]、右に
+        // [再起動・撮影・字幕切り替え・コメント切り替え・設定・小窓再生・全画面]。
+        // 全画面でも同じ並び (この行は全画面と共用)。
+        let rightGroup = UIStackView(arrangedSubviews: [restartButton, captureButton, captionButton, commentButton, settingsButton, pipButton, fullscreenEnterButton])
+        rightGroup.axis = .horizontal
+        // 本家はボタンの箱 (40pt) がそのまま並んで間隔を決める
+        // ため、並び自体の間隔は置かない。
+        rightGroup.spacing = 0
+        rightGroup.alignment = .center
+
+        let transportRow = UIStackView(arrangedSubviews: [playbackTimeLabel, rightGroup])
+        transportRow.axis = .horizontal
+        transportRow.alignment = .center
+        transportRow.distribution = .equalSpacing
+
+        // 操作帯: グラデーションの上に、操作の並びを載せる。
+        // シークバーは帯とは別に、映像の一番下端へ置いた (上記)。
+        bottomGradient.translatesAutoresizingMaskIntoConstraints = false
+        videoContainer.addSubview(bottomGradient)
+        controlsStackView.addArrangedSubview(transportRow)
+        // 全画面のときだけ出す画質・プロファイルの並びは置かない
+        // (版0.95 で撤去。画質とモバイル回線向け画質の変更は、
+        // 全画面でも開ける再生中の設定パネル側の項目で行う)。
+        controlsStackView.axis = .vertical
+        controlsStackView.spacing = 2
+        controlsStackView.translatesAutoresizingMaskIntoConstraints = false
+        controlsContainer.translatesAutoresizingMaskIntoConstraints = false
+        controlsContainer.addSubview(controlsStackView)
+        videoContainer.addSubview(controlsContainer)
+        // 真ん中の並びは操作帯より上に置く (映像が低いときでも帯に
+        // 触れて押せなくならないように)。
+        videoContainer.addSubview(centerTransport)
+
+        // シーク中のプレビュー: 操作帯のすぐ上に、指の位置の時刻の映像と
+        // 時刻を出す (Web 版プレイヤーのシークバーのプレビューと同じ出方)。
+        // シーク中だけ出し、タイル画像が届くまでは時刻だけ出す。
+        seekPreviewView.backgroundColor = UIColor.black.withAlphaComponent(0.78)
+        seekPreviewView.layer.cornerRadius = 6
+        seekPreviewView.clipsToBounds = true
+        seekPreviewView.isHidden = true
+        seekPreviewView.translatesAutoresizingMaskIntoConstraints = false
+        videoContainer.addSubview(seekPreviewView)
+        seekPreviewImageView.contentMode = .scaleToFill
+        seekPreviewImageView.clipsToBounds = true
+        seekPreviewImageView.isHidden = true
+        seekPreviewTimeLabel.textColor = .white
+        seekPreviewTimeLabel.font = .scaledMonospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        seekPreviewTimeLabel.textAlignment = .center
+        let seekPreviewStack = UIStackView(arrangedSubviews: [seekPreviewImageView, seekPreviewTimeLabel])
+        seekPreviewStack.axis = .vertical
+        seekPreviewStack.spacing = 3
+        seekPreviewStack.isLayoutMarginsRelativeArrangement = true
+        seekPreviewStack.layoutMargins = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+        seekPreviewStack.translatesAutoresizingMaskIntoConstraints = false
+        seekPreviewView.addSubview(seekPreviewStack)
+        let seekPreviewCenter = seekPreviewView.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor)
+        seekPreviewCenterConstraint = seekPreviewCenter
+        // プレビューの下端は、縦向きでは操作帯の上、全画面では
+        // シークバーの上に付ける (applySeekBarPlacement で入替)。
+        let seekPreviewBottomDocked = seekPreviewView.bottomAnchor.constraint(
+            equalTo: controlsContainer.topAnchor, constant: -8)
+        seekPreviewBottomDockedConstraint = seekPreviewBottomDocked
+        seekPreviewBottomFullscreenConstraint = seekPreviewView.bottomAnchor.constraint(
+            equalTo: seekBarContainer.topAnchor, constant: -8)
+        NSLayoutConstraint.activate([
+            seekPreviewBottomDocked,
+            seekPreviewCenter,
+            seekPreviewStack.topAnchor.constraint(equalTo: seekPreviewView.topAnchor),
+            seekPreviewStack.leadingAnchor.constraint(equalTo: seekPreviewView.leadingAnchor),
+            seekPreviewStack.trailingAnchor.constraint(equalTo: seekPreviewView.trailingAnchor),
+            seekPreviewStack.bottomAnchor.constraint(equalTo: seekPreviewView.bottomAnchor),
+            // タイル1枚は 320x180 (16:9)。表示は幅 128pt に合わせる。
+            seekPreviewImageView.widthAnchor.constraint(equalToConstant: 128),
+            seekPreviewImageView.heightAnchor.constraint(equalToConstant: 72),
+        ])
+
+        // 盛り上がりの波形の帯: シークバーの直上に重ねて置き、シーク
+        // 操作中だけ出す (出し分けは updateExcitementStripVisibility)。
+        // 材料 (密度) は実況コメントから計算できた時点で入る。
+        excitementStrip.translatesAutoresizingMaskIntoConstraints = false
+        excitementStrip.isHidden = true
+        videoContainer.addSubview(excitementStrip)
+        NSLayoutConstraint.activate([
+            // 左右はシークバーの入れ物に付ける。全画面でバーが内側へ
+            // 寄ったときも、波形の位置と割合がバーとずれないように。
+            excitementStrip.leadingAnchor.constraint(equalTo: seekBarContainer.leadingAnchor),
+            excitementStrip.trailingAnchor.constraint(equalTo: seekBarContainer.trailingAnchor),
+            excitementStrip.bottomAnchor.constraint(equalTo: seekBarContainer.topAnchor),
+            excitementStrip.heightAnchor.constraint(equalToConstant: 26),
+        ])
+        excitementStrip.onTapped = { [weak self] ratio in
+            guard let self, self.hasActiveEngine else { return }
+            self.seek(to: ratio * self.effectiveDuration)
+            self.playAtCurrentRate()
+            self.setControlsVisible(true)
+            self.scheduleHideControls()
+        }
+
+        // 映像の上に短く出す知らせ (生放送一覧の知らせと同じ見た目)。
+        // 操作帯のすぐ上に置く。
+        playerNoticeView.backgroundColor = AppPalette.pressed
+        playerNoticeView.layer.cornerRadius = 8
+        playerNoticeView.layer.shadowColor = UIColor.black.cgColor
+        playerNoticeView.layer.shadowOpacity = 0.4
+        playerNoticeView.layer.shadowRadius = 6
+        playerNoticeView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        playerNoticeView.alpha = 0
+        playerNoticeView.isUserInteractionEnabled = false
+        playerNoticeView.translatesAutoresizingMaskIntoConstraints = false
+        playerNoticeLabel.font = .scaledSystemFont(ofSize: 14)
+        playerNoticeLabel.textColor = AppPalette.text
+        playerNoticeLabel.numberOfLines = 0
+        playerNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
+        playerNoticeView.addSubview(playerNoticeLabel)
+        videoContainer.addSubview(playerNoticeView)
+        NSLayoutConstraint.activate([
+            playerNoticeView.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
+            playerNoticeView.bottomAnchor.constraint(equalTo: controlsContainer.topAnchor, constant: -12),
+            playerNoticeView.leadingAnchor.constraint(greaterThanOrEqualTo: videoContainer.leadingAnchor, constant: 24),
+            playerNoticeView.trailingAnchor.constraint(lessThanOrEqualTo: videoContainer.trailingAnchor, constant: -24),
+            playerNoticeLabel.topAnchor.constraint(equalTo: playerNoticeView.topAnchor, constant: 10),
+            playerNoticeLabel.bottomAnchor.constraint(equalTo: playerNoticeView.bottomAnchor, constant: -10),
+            playerNoticeLabel.leadingAnchor.constraint(equalTo: playerNoticeView.leadingAnchor, constant: 16),
+            playerNoticeLabel.trailingAnchor.constraint(equalTo: playerNoticeView.trailingAnchor, constant: -16),
+        ])
+
+        // 次の話の自動再生の数え下げカード (Web 版の右下のカードと同じ置き場所)。
+        // 数え下げが始まるまで隠しておく。
+        autoplayCard.backgroundColor = AppPalette.panel.withAlphaComponent(0.95)
+        autoplayCard.layer.cornerRadius = 8
+        autoplayCard.layer.shadowColor = UIColor.black.cgColor
+        autoplayCard.layer.shadowOpacity = 0.4
+        autoplayCard.layer.shadowRadius = 6
+        autoplayCard.layer.shadowOffset = CGSize(width: 0, height: 2)
+        autoplayCard.isHidden = true
+        autoplayCard.translatesAutoresizingMaskIntoConstraints = false
+        let autoplayHeaderLabel = UILabel()
+        autoplayHeaderLabel.text = "次の話を再生します"
+        autoplayHeaderLabel.font = .scaledSystemFont(ofSize: 12)
+        autoplayHeaderLabel.textColor = AppPalette.metaText
+        autoplayTitleLabel.font = .scaledSystemFont(ofSize: 14, weight: .bold)
+        autoplayTitleLabel.textColor = AppPalette.text
+        autoplayTitleLabel.numberOfLines = 1
+        autoplayTitleLabel.lineBreakMode = .byTruncatingTail
+        autoplayCountdownLabel.font = .scaledSystemFont(ofSize: 13)
+        autoplayCountdownLabel.textColor = AppPalette.text
+        let autoplayPlayButton = UIButton(type: .system)
+        autoplayPlayButton.setTitle("今すぐ再生", for: .normal)
+        autoplayPlayButton.setTitleColor(.white, for: .normal)
+        autoplayPlayButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .bold)
+        autoplayPlayButton.backgroundColor = AppPalette.accent
+        autoplayPlayButton.layer.cornerRadius = 14
+        autoplayPlayButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
+        autoplayPlayButton.addTarget(self, action: #selector(autoplayNowTapped), for: .touchUpInside)
+        let autoplayCancelButton = UIButton(type: .system)
+        autoplayCancelButton.setTitle("キャンセル", for: .normal)
+        autoplayCancelButton.setTitleColor(AppPalette.text, for: .normal)
+        autoplayCancelButton.titleLabel?.font = .scaledSystemFont(ofSize: 13)
+        autoplayCancelButton.layer.cornerRadius = 14
+        autoplayCancelButton.layer.borderWidth = 1
+        autoplayCancelButton.layer.borderColor = AppPalette.metaText.cgColor
+        autoplayCancelButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
+        autoplayCancelButton.addTarget(self, action: #selector(autoplayCancelTapped), for: .touchUpInside)
+        let autoplayButtonRow = UIStackView(arrangedSubviews: [
+            autoplayCountdownLabel, UIView(), autoplayPlayButton, autoplayCancelButton,
+        ])
+        autoplayButtonRow.axis = .horizontal
+        autoplayButtonRow.spacing = 10
+        autoplayButtonRow.alignment = .center
+        let autoplayStack = UIStackView(arrangedSubviews: [
+            autoplayHeaderLabel, autoplayTitleLabel, autoplayButtonRow,
+        ])
+        autoplayStack.axis = .vertical
+        autoplayStack.spacing = 8
+        autoplayStack.isLayoutMarginsRelativeArrangement = true
+        autoplayStack.layoutMargins = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        autoplayStack.translatesAutoresizingMaskIntoConstraints = false
+        autoplayCard.addSubview(autoplayStack)
+        videoContainer.addSubview(autoplayCard)
+        NSLayoutConstraint.activate([
+            autoplayCard.trailingAnchor.constraint(equalTo: videoContainer.trailingAnchor, constant: -16),
+            autoplayCard.bottomAnchor.constraint(equalTo: controlsContainer.topAnchor, constant: -16),
+            autoplayCard.leadingAnchor.constraint(greaterThanOrEqualTo: videoContainer.leadingAnchor, constant: 16),
+            autoplayCard.widthAnchor.constraint(lessThanOrEqualToConstant: 320),
+            autoplayStack.topAnchor.constraint(equalTo: autoplayCard.topAnchor),
+            autoplayStack.bottomAnchor.constraint(equalTo: autoplayCard.bottomAnchor),
+            autoplayStack.leadingAnchor.constraint(equalTo: autoplayCard.leadingAnchor),
+            autoplayStack.trailingAnchor.constraint(equalTo: autoplayCard.trailingAnchor),
+        ])
+
+        // ハイライト横断再生の印 (Web 版と同じく映像の左上)。
+        // 横断再生の対象になっている間だけ出す。
+        reelBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        reelBadgeView.layer.cornerRadius = 6
+        reelBadgeView.isHidden = true
+        reelBadgeView.translatesAutoresizingMaskIntoConstraints = false
+        reelBadgeLabel.font = .scaledSystemFont(ofSize: 12.5, weight: .semibold)
+        reelBadgeLabel.textColor = .white
+        reelBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        reelBadgeView.addSubview(reelBadgeLabel)
+        let reelCloseButton = UIButton(type: .system)
+        reelCloseButton.setImage(UIImage(
+            systemName: "xmark",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)),
+            for: .normal)
+        reelCloseButton.tintColor = .white
+        reelCloseButton.accessibilityLabel = "ハイライト再生を終了する"
+        reelCloseButton.addTarget(self, action: #selector(reelAbortTapped), for: .touchUpInside)
+        reelCloseButton.translatesAutoresizingMaskIntoConstraints = false
+        reelBadgeView.addSubview(reelCloseButton)
+        videoContainer.addSubview(reelBadgeView)
+        NSLayoutConstraint.activate([
+            reelBadgeView.topAnchor.constraint(equalTo: videoContainer.topAnchor, constant: 12),
+            reelBadgeView.leadingAnchor.constraint(equalTo: videoContainer.leadingAnchor, constant: 12),
+            reelBadgeLabel.topAnchor.constraint(equalTo: reelBadgeView.topAnchor, constant: 6),
+            reelBadgeLabel.bottomAnchor.constraint(equalTo: reelBadgeView.bottomAnchor, constant: -6),
+            reelBadgeLabel.leadingAnchor.constraint(equalTo: reelBadgeView.leadingAnchor, constant: 10),
+            reelCloseButton.leadingAnchor.constraint(equalTo: reelBadgeLabel.trailingAnchor, constant: 2),
+            reelCloseButton.trailingAnchor.constraint(equalTo: reelBadgeView.trailingAnchor, constant: -2),
+            reelCloseButton.centerYAnchor.constraint(equalTo: reelBadgeView.centerYAnchor),
+            reelCloseButton.widthAnchor.constraint(equalToConstant: 28),
+            reelCloseButton.heightAnchor.constraint(equalToConstant: 28),
+        ])
+
+        // 全画面の上部帯 (終了ボタン + 番組名)。全画面のときだけ出し、
+        // 操作帯と一緒に透明度で出し入れする (setControlsVisible)。
+        // 映像の入れ物の中で一番上に置く。
+        fsExitButton.setImage(
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)),
+            for: .normal
+        )
+        fsExitButton.tintColor = .white
+        fsExitButton.addTarget(self, action: #selector(exitFullscreen), for: .touchUpInside)
+        fsExitButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            fsExitButton.widthAnchor.constraint(equalToConstant: 44),
+            fsExitButton.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        fsTitleLabel.text = program.title
+        fsTitleLabel.textColor = .white
+        fsTitleLabel.font = .scaledSystemFont(ofSize: 16, weight: .bold)
+        fsTitleLabel.numberOfLines = 1
+        fsTitleLabel.lineBreakMode = .byTruncatingTail
+        fsTitleLabel.shadowColor = UIColor.black.withAlphaComponent(0.6)
+        fsTitleLabel.shadowOffset = CGSize(width: 0, height: 1)
+        fsTopGradient.translatesAutoresizingMaskIntoConstraints = false
+        fsTopGradient.isHidden = true
+        videoContainer.addSubview(fsTopGradient)
+        fsTopBar.axis = .horizontal
+        fsTopBar.spacing = 12
+        fsTopBar.alignment = .center
+        fsTopBar.addArrangedSubview(fsExitButton)
+        fsTopBar.addArrangedSubview(fsTitleLabel)
+        fsTopBar.translatesAutoresizingMaskIntoConstraints = false
+        fsTopBar.isHidden = true
+        videoContainer.addSubview(fsTopBar)
+        NSLayoutConstraint.activate([
+            fsTopGradient.topAnchor.constraint(equalTo: videoContainer.topAnchor),
+            fsTopGradient.leadingAnchor.constraint(equalTo: videoContainer.leadingAnchor),
+            fsTopGradient.trailingAnchor.constraint(equalTo: videoContainer.trailingAnchor),
+            fsTopGradient.heightAnchor.constraint(equalToConstant: 66),
+            fsTopBar.topAnchor.constraint(equalTo: videoContainer.safeAreaLayoutGuide.topAnchor, constant: 8),
+            fsTopBar.leadingAnchor.constraint(equalTo: videoContainer.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            fsTopBar.trailingAnchor.constraint(equalTo: videoContainer.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+        ])
+
+        // MARK: 映像の下の情報欄 (Web 版パネル)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.backgroundColor = AppPalette.background
+        view.addSubview(scrollView)
+
+        // 情報欄のタブ (Web 版パネルの下部ナビにあたる)。絵の上に
+        // 文字の縦並び、選択中は primary の色、という Web 版ナビの
+        // 形に合わせる (アプリでは置き場所だけ映像の下に移す)。
+        // どのタブを並べるかは設定の出し分けで決まり、組み直しは
+        // refreshInfoTabVisibility が担う。
+        infoTabBar.backgroundColor = AppPalette.background
+        infoTabBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(infoTabBar)
+        buildInfoTabButton(infoTabButton, iconView: infoTabIconView, titleLabel: infoTabTitleLabel,
+                            selectionBackground: infoTabSelectionBackground,
+                            assetName: "ic_fa_info_circle", fallbackSymbol: "info.circle",
+                            title: "番組情報", action: #selector(selectInfoTab))
+        buildInfoTabButton(seriesTabButton, iconView: seriesTabIconView, titleLabel: seriesTabTitleLabel,
+                           selectionBackground: seriesTabSelectionBackground,
+                           assetName: "ic_fluent_video_clip_multiple_16_filled", fallbackSymbol: "film.stack",
+                           title: "シリーズ", action: #selector(selectSeriesTab))
+        buildInfoTabButton(commentTabButton, iconView: commentTabIconView, titleLabel: commentTabTitleLabel,
+                           selectionBackground: commentTabSelectionBackground,
+                           assetName: "ic_bi_chat_left_text_fill", fallbackSymbol: "text.bubble.fill",
+                           title: "コメント", action: #selector(selectCommentTab))
+        buildInfoTabButton(twitterTabButton, iconView: twitterTabIconView, titleLabel: twitterTabTitleLabel,
+                           selectionBackground: twitterTabSelectionBackground,
+                           assetName: "ic_fa_twitter", fallbackSymbol: "at",
+                           title: "Twitter", action: #selector(selectTwitterTab))
+        infoTabStack.axis = .horizontal
+        infoTabStack.distribution = .fillEqually
+        infoTabStack.translatesAutoresizingMaskIntoConstraints = false
+        infoTabBar.addSubview(infoTabStack)
+        let infoTabDivider = UIView()
+        infoTabDivider.backgroundColor = AppPalette.pressed
+        infoTabDivider.translatesAutoresizingMaskIntoConstraints = false
+        infoTabBar.addSubview(infoTabDivider)
+        NSLayoutConstraint.activate([
+            infoTabStack.topAnchor.constraint(equalTo: infoTabBar.topAnchor),
+            infoTabStack.leadingAnchor.constraint(equalTo: infoTabBar.leadingAnchor),
+            infoTabStack.trailingAnchor.constraint(equalTo: infoTabBar.trailingAnchor),
+            infoTabStack.bottomAnchor.constraint(equalTo: infoTabBar.bottomAnchor),
+            infoTabDivider.leadingAnchor.constraint(equalTo: infoTabBar.leadingAnchor),
+            infoTabDivider.trailingAnchor.constraint(equalTo: infoTabBar.trailingAnchor),
+            // 区切り線はタブの上辺に引く (タブは画面の最下部に固定する
+            // ため、上に来る情報欄との境が上辺になる)。
+            infoTabDivider.topAnchor.constraint(equalTo: infoTabBar.topAnchor),
+            infoTabDivider.heightAnchor.constraint(equalToConstant: 1),
+        ])
+        updateInfoTabButtons()
+
+        // コメント一覧の表。情報欄のスクロールと場所を取り合う。
+        // 行は本文 (13pt) + 右端に時刻 (Web 版コメント一覧の並び)。
+        commentTableView.backgroundColor = AppPalette.background
+        commentTableView.separatorColor = AppPalette.pressed
+        commentTableView.separatorInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        commentTableView.contentInset = UIEdgeInsets(top: 4, left: 0, bottom: 8, right: 0)
+        commentTableView.rowHeight = UITableView.automaticDimension
+        commentTableView.estimatedRowHeight = 34
+        commentTableView.dataSource = self
+        commentTableView.delegate = self
+        commentTableView.register(CommentListCell.self, forCellReuseIdentifier: CommentListCell.reuseIdentifier)
+        commentTableView.isHidden = true
+        commentTableView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(commentTableView)
+
+        // シリーズタブの表。カードは録画一覧と同じ VideoCell を使い、
+        // 面の形 (角丸と区切り線) も録画一覧に合わせる。地は情報欄と
+        // 同じページ地で、区切り線はセル側の面が持つため表側は出さない。
+        seriesTableView.backgroundColor = AppPalette.background
+        seriesTableView.separatorStyle = .none
+        seriesTableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
+        seriesTableView.rowHeight = UITableView.automaticDimension
+        seriesTableView.estimatedRowHeight = 96
+        seriesTableView.dataSource = self
+        seriesTableView.delegate = self
+        seriesTableView.register(VideoCell.self, forCellReuseIdentifier: VideoCell.reuseID)
+        seriesTableView.register(SeriesRowCell.self, forCellReuseIdentifier: SeriesRowCell.reuseID)
+        seriesTableView.isHidden = true
+        seriesTableView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(seriesTableView)
+        // シリーズの状態を伝える文字 (読み込み中・属していない・失敗)。
+        // 表の上に重ねて、中央に出す。
+        seriesStatusLabel.font = .scaledSystemFont(ofSize: 13)
+        seriesStatusLabel.textColor = AppPalette.metaText
+        seriesStatusLabel.textAlignment = .center
+        seriesStatusLabel.numberOfLines = 0
+        seriesStatusLabel.isHidden = true
+        seriesStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(seriesStatusLabel)
+
+        // Twitter タブの中身。お知らせはこの画面のメッセージ表示へ
+        // つなぐ。録画では局タグの初期値は無い (文脈は空)。
+        twitterPanel.isHidden = true
+        twitterPanel.translatesAutoresizingMaskIntoConstraints = false
+        twitterPanel.onNotice = { [weak self] text in
+            self?.messageLabel.text = text
+        }
+        view.addSubview(twitterPanel)
+        // 空表示 (取得中・0件・失敗で文を出し分ける)。
+        commentEmptyLabel.textColor = AppPalette.metaText
+        commentEmptyLabel.font = .scaledSystemFont(ofSize: 13)
+        commentEmptyLabel.numberOfLines = 0
+        commentEmptyLabel.textAlignment = .center
+        updateCommentEmptyState()
+
+        messageLabel.textColor = .systemYellow
+        messageLabel.font = .scaledSystemFont(ofSize: 12.5)
+        messageLabel.numberOfLines = 0
+        messageLabel.isHidden = true
+
+        // 番組名: パネルの見出し (19pt 太字)。[字] [再] などの印は、
+        // Web 版と同じピンク地の印に描き分ける (題名の文字列のままにはしない)。
+        infoTitleLabel.font = .scaledSystemFont(ofSize: 19, weight: .bold)
+        infoTitleLabel.attributedText = decoratedProgramTitle(
+            program.title, font: infoTitleLabel.font, textColor: AppPalette.text,
+            lineHeightMultiple: 1.45)
+        infoTitleLabel.numberOfLines = 0
+
+        // 局の並び: ロゴ 44x36 (角丸 3pt) + 「Ch: 番号 局名」14pt + 時刻 12.5pt。
+        logoImageView.backgroundColor = AppPalette.placeholder
+        logoImageView.contentMode = .scaleAspectFill
+        logoImageView.clipsToBounds = true
+        logoImageView.layer.cornerRadius = 3
+        if let channel = program.channel {
+            channelLabel.text = channel.channel_number.map { "Ch: \($0) \(channel.name)" } ?? channel.name
+        } else {
+            channelLabel.text = "チャンネル情報なし"
+        }
+        channelLabel.textColor = AppPalette.text
+        channelLabel.font = .scaledSystemFont(ofSize: 14)
+        channelLabel.numberOfLines = 1
+        channelLabel.lineBreakMode = .byTruncatingTail
+        programTimeLabel.text = programTimeText()
+        programTimeLabel.textColor = AppPalette.metaText
+        programTimeLabel.font = .scaledSystemFont(ofSize: 12.5)
+        let channelTexts = UIStackView(arrangedSubviews: [channelLabel, programTimeLabel])
+        channelTexts.axis = .vertical
+        channelTexts.spacing = 2
+        let broadcasterRow = UIStackView(arrangedSubviews: [logoImageView, channelTexts])
+        broadcasterRow.axis = .horizontal
+        broadcasterRow.spacing = 12
+        broadcasterRow.alignment = .center
+        NSLayoutConstraint.activate([
+            logoImageView.widthAnchor.constraint(equalToConstant: 44),
+            logoImageView.heightAnchor.constraint(equalToConstant: 36),
+        ])
+        loadChannelLogo()
+
+        // 説明: 12pt、行間 168% 相当、色は text-darken-1。
+        if let description = program.description, !description.isEmpty {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 12 * 0.68
+            descriptionLabel.attributedText = NSAttributedString(string: description, attributes: [
+                .font: UIFont.scaledSystemFont(ofSize: 12),
+                .foregroundColor: AppPalette.metaText,
+                .paragraphStyle: paragraph,
+            ])
+        }
+        descriptionLabel.numberOfLines = 0
+
+        // ジャンルの印: Web 版パネルと同じく「大分類 / 中分類」の印を流して並べる。
+        // 地は background-lighten-2、角丸 4pt、字は 10.5pt、内側の余白は 3pt、
+        // 印の間隔は横 4pt・行間 4pt。材料が無ければ行ごと出さない。
+        genreFlowView.horizontalSpacing = 4
+        genreFlowView.verticalSpacing = 4
+        if let genres = program.genres, !genres.isEmpty {
+            for genre in genres {
+                let chip = BadgeLabel()
+                chip.text = "\(genre.major) / \(genre.middle)"
+                chip.font = .scaledSystemFont(ofSize: 10.5)
+                chip.textColor = AppPalette.text
+                chip.backgroundColor = AppPalette.pressed
+                chip.layer.cornerRadius = 4
+                chip.clipsToBounds = true
+                chip.textInsets = UIEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
+                genreFlowView.addSubview(chip)
+            }
+        } else {
+            genreFlowView.isHidden = true
+        }
+
+        // 録画期間とコメント数の状態行: 12.5pt、色は text-darken-1。
+        // コメント数は、過去ログコメントが取得できたときに後から足される。
+        statusLabel.textColor = AppPalette.metaText
+        statusLabel.font = .scaledSystemFont(ofSize: 12.5)
+        statusLabel.numberOfLines = 0
+        updateStatusText()
+
+        // 詳細情報の節: Web 版パネルと同じく、見出し (18pt) と本文 (12pt、
+        // 行間 168% 相当、色は text-darken-1) の組を並べる。
+        // 並びは見出しの順 (材料は辞書で届くため順序を保てない。予約詳細と同じ扱い)。
+        // 材料が無い・本文が空の節は出さない。
+        detailStack.axis = .vertical
+        detailStack.spacing = 16
+        if let detail = program.detail {
+            for heading in detail.keys.sorted() {
+                guard let body = detail[heading], !body.isEmpty else { continue }
+                let headingLabel = UILabel()
+                headingLabel.text = heading
+                headingLabel.font = .scaledSystemFont(ofSize: 18, weight: .bold)
+                headingLabel.textColor = AppPalette.text
+                headingLabel.numberOfLines = 0
+                let bodyLabel = UILabel()
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = 12 * 0.68
+                bodyLabel.attributedText = NSAttributedString(string: body, attributes: [
+                    .font: UIFont.scaledSystemFont(ofSize: 12),
+                    .foregroundColor: AppPalette.metaText,
+                    .paragraphStyle: paragraph,
+                ])
+                bodyLabel.numberOfLines = 0
+                let section = UIStackView(arrangedSubviews: [headingLabel, bodyLabel])
+                section.axis = .vertical
+                section.spacing = 8
+                detailStack.addArrangedSubview(section)
+            }
+        }
+        detailStack.isHidden = detailStack.arrangedSubviews.isEmpty
+
+        // 操作の小さなボタン群 (Web 版パネルのボタンの形で直接並べる)。
+        // 画質・モバイル回線向け画質・再生速度・音声のみ再生は、本家と
+        // 同じく設定パネル (歯車) の中だけに置き、ここには出さない
+        // (パネル側の行は buildSettingsPanelRows に同じ受け口がある)。
+        protectButton.setTitle(currentProtected ? "保護を外す" : "保護する", for: .normal)
+        protectButton.addTarget(self, action: #selector(toggleProtection), for: .touchUpInside)
+        mylistButton.addTarget(self, action: #selector(toggleMylist), for: .touchUpInside)
+        updateMylistButtonTitle()
+        watchedButton.setTitle("視聴済みにする", for: .normal)
+        watchedButton.addTarget(self, action: #selector(markWatched), for: .touchUpInside)
+        watchedButton.isHidden = recordingInProgress || (program.watched_ratio ?? 0) >= 1
+        // おやすみタイマー (Web 版パネルのボタンと同じ)。絵は本家と
+        // 同じ Fluent の timer-16-filled (18px) で、文と色は状態に
+        // 合わせて updateSleepTimerButton で合わせる。
+        sleepTimerButton.setImage(Self.sleepTimerChipIcon(), for: .normal)
+        sleepTimerButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 6)
+        sleepTimerButton.addTarget(self, action: #selector(cycleSleepTimer), for: .touchUpInside)
+        // ダウンロード (オフライン再生用)。出し分けと文言は
+        // refreshDownloadButton で合わせる。
+        downloadButton.setTitle("ダウンロード", for: .normal)
+        downloadButton.addTarget(self, action: #selector(downloadButtonTapped), for: .touchUpInside)
+        downloadButton.isHidden = true
+        // 拡張版の再生画面まわりのボタン (Web 版パネルの並びに合わせ、
+        // 前の話・次の話・場面一覧・しおりを追加・ダイジェスト再生・
+        // コメント検索の順)。前後は有無が分かるまで隠し、場面一覧は
+        // 場面の画像の材料が無い録画では出さず、ダイジェスト再生は
+        // 見どころ区間が取れるまで出さない。
+        prevEpisodeButton.setTitle("前の話", for: .normal)
+        prevEpisodeButton.addTarget(self, action: #selector(goToPreviousEpisode), for: .touchUpInside)
+        prevEpisodeButton.isHidden = true
+        nextEpisodeButton.setTitle("次の話", for: .normal)
+        nextEpisodeButton.addTarget(self, action: #selector(goToNextEpisode), for: .touchUpInside)
+        nextEpisodeButton.isHidden = true
+        sceneListButton.setTitle("場面一覧", for: .normal)
+        sceneListButton.addTarget(self, action: #selector(showSceneList), for: .touchUpInside)
+        sceneListButton.isHidden = seekTileInfo == nil
+        addBookmarkButton.setTitle("しおりを追加", for: .normal)
+        addBookmarkButton.addTarget(self, action: #selector(addBookmark), for: .touchUpInside)
+        digestButton.setTitle("ダイジェスト再生", for: .normal)
+        digestButton.addTarget(self, action: #selector(toggleDigestPlayback), for: .touchUpInside)
+        digestButton.isHidden = true
+        commentSearchButton.setTitle("コメント検索", for: .normal)
+        commentSearchButton.addTarget(self, action: #selector(showCommentSearch), for: .touchUpInside)
+        nextReserveButton.setTitle("次回を予約", for: .normal)
+        nextReserveButton.addTarget(self, action: #selector(reserveNextBroadcast), for: .touchUpInside)
+        seriesReserveButton.setTitle("シリーズ予約", for: .normal)
+        seriesReserveButton.addTarget(self, action: #selector(createSeriesReservation), for: .touchUpInside)
+        for button in [protectButton, mylistButton, watchedButton, sleepTimerButton,
+                       prevEpisodeButton, nextEpisodeButton, sceneListButton, addBookmarkButton, digestButton, commentSearchButton,
+                       nextReserveButton, seriesReserveButton, downloadButton] {
+            stylePlayerChip(button)
+        }
+        updateSleepTimerButton()
+        // ボタン群は Web 版パネルと同じ流し並べ: 中身なりの幅で左から並び、
+        // 収まらなければ次の行へ。横の間隔 10pt、行の間隔 16pt。
+        buttonsFlowView.horizontalSpacing = 10
+        buttonsFlowView.verticalSpacing = 16
+        // ボタンの出し分けと並び (本家パネルの並びに合わせる):
+        // マイリストに追加・(前の話・次の話)・場面一覧・しおりを追加・
+        // ダイジェスト再生・コメント検索・次回を予約・シリーズ予約・
+        // おやすみタイマーの順。保護・視聴済み・ダウンロードはアプリ
+        // 側の追加分として、並びの末尾に置く。
+        // 出し分けは従来どおり: 前の話・次の話、場面一覧、しおり、保護は
+        // 改造版サーバーが要るため、それぞれの個別トグルの対象。
+        // ダイジェスト再生とコメント検索はアプリだけで完結するため
+        // 常時出す。次回を予約とシリーズ予約は予約機能と同じ条件
+        // (後ろ側が EDCB のとき) に寄せ、常時出す (EDCB でないときは、
+        // 実行時に予約機能と同じ知らせ文が出る)。
+        var infoButtons: [UIButton]
+        if isOfflineMode {
+            // 端末内モードでは、サーバー前提のボタン (前後の話・場面
+            // 一覧・しおり・ダイジェスト・コメント検索・予約・保護・
+            // マイリスト・視聴済み・ダウンロード) は出さない。残るのは
+            // おやすみタイマーだけ (再生速度は設定パネルの中にある)。
+            infoButtons = [sleepTimerButton]
+        } else {
+            infoButtons = [mylistButton]
+            if AppEdition.episodeNavigationEnabled {
+                infoButtons += [prevEpisodeButton, nextEpisodeButton]
+            }
+            if AppEdition.bookmarksAndScenesEnabled {
+                infoButtons += [sceneListButton, addBookmarkButton]
+            }
+            infoButtons += [digestButton, commentSearchButton,
+                            nextReserveButton, seriesReserveButton, sleepTimerButton]
+            if AppEdition.protectionEnabled {
+                infoButtons += [protectButton]
+            }
+            infoButtons += [watchedButton, downloadButton]
+        }
+        for button in infoButtons {
+            buttonsFlowView.addSubview(button)
+        }
+        refreshDownloadButton()
+
+        let infoStack = UIStackView(arrangedSubviews: [
+            messageLabel, infoTitleLabel, broadcasterRow, descriptionLabel, genreFlowView, statusLabel, buttonsFlowView, detailStack,
+        ])
+        infoStack.axis = .vertical
+        infoStack.spacing = 12
+        infoStack.isLayoutMarginsRelativeArrangement = true
+        infoStack.layoutMargins = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
+        infoStack.translatesAutoresizingMaskIntoConstraints = false
+        // Web 版パネルの余白: 局の並びは番組名から 16pt、説明は局から 12pt、
+        // ジャンルは説明から 10pt、状態行はジャンルから 8pt、ボタン群は
+        // 状態行から 16pt、詳細の節はボタン群から 24pt。
+        infoStack.setCustomSpacing(16, after: infoTitleLabel)
+        infoStack.setCustomSpacing(12, after: broadcasterRow)
+        infoStack.setCustomSpacing(10, after: descriptionLabel)
+        infoStack.setCustomSpacing(8, after: genreFlowView)
+        infoStack.setCustomSpacing(16, after: statusLabel)
+        infoStack.setCustomSpacing(24, after: buttonsFlowView)
+        scrollView.addSubview(infoStack)
+
+        // 映像の高さは「幅なりの 16:9」と「情報欄の最低限 (120pt) を残して収まる高さ」の
+        // 小さい方にする (横向きで 16:9 のまま広げると上下が画面からはみ出して
+        // 切れて見えるため)。実際の値は viewDidLayoutSubviews で決める。
+        let heightConstraint = videoContainer.heightAnchor.constraint(equalToConstant: 200)
+        videoHeightConstraint = heightConstraint
+
+        // 映像の枠・字幕・コメントは置き場所を変えないため、決まりは
+        // 最初から有効にするだけ (全画面では入れ物が広がるのに合わせ、
+        // 中身もそのまま広がる)。
+        NSLayoutConstraint.activate([
+            surfaceView.topAnchor.constraint(equalTo: videoContainer.topAnchor),
+            surfaceView.bottomAnchor.constraint(equalTo: videoContainer.bottomAnchor),
+            surfaceView.leadingAnchor.constraint(equalTo: videoContainer.leadingAnchor),
+            surfaceView.trailingAnchor.constraint(equalTo: videoContainer.trailingAnchor),
+            // 字幕の重ね物は映像の枠いっぱいに広げる。
+            captionOverlayView.topAnchor.constraint(equalTo: surfaceView.topAnchor),
+            captionOverlayView.bottomAnchor.constraint(equalTo: surfaceView.bottomAnchor),
+            captionOverlayView.leadingAnchor.constraint(equalTo: surfaceView.leadingAnchor),
+            captionOverlayView.trailingAnchor.constraint(equalTo: surfaceView.trailingAnchor),
+            // コメントの重ね物は、映像の枠の外側 (操作帯の下) いっぱいに広げる。
+            commentOverlay.topAnchor.constraint(equalTo: videoContainer.topAnchor),
+            commentOverlay.bottomAnchor.constraint(equalTo: videoContainer.bottomAnchor),
+            commentOverlay.leadingAnchor.constraint(equalTo: videoContainer.leadingAnchor),
+            commentOverlay.trailingAnchor.constraint(equalTo: videoContainer.trailingAnchor),
+        ])
+
+        // 縦向きで設定を開いたときに後ろを薄暗くする覆い。設定
+        // パネルより先に足し、パネルの下に重なるようにする。
+        // 最初は隠しておき、下寄せの置き方で開いたときだけ出す。
+        settingsCoverView.backgroundColor = UIColor(white: 0, alpha: 0.5)
+        settingsCoverView.translatesAutoresizingMaskIntoConstraints = false
+        settingsCoverView.isHidden = true
+        settingsCoverView.addGestureRecognizer(
+            UITapGestureRecognizer(target: self, action: #selector(settingsCoverTapped)))
+        view.addSubview(settingsCoverView)
+        NSLayoutConstraint.activate([
+            settingsCoverView.topAnchor.constraint(equalTo: view.topAnchor),
+            settingsCoverView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            settingsCoverView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            settingsCoverView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+
+        // 再生中の設定パネル。一番上に出るよう、他の部品の後に足す。
+        // 置き場所は3通り (横向きの通常画面では映像の下へ固定、
+        // 縦向きの通常画面では画面の下に寄せて重ね、全画面では映像へ
+        // 重ねる浮き箱) を控えに持ち、開閉と画面の形に合わせて
+        // 入れ替える (applySettingsPanelPlacement)。
+        settingsPanel.translatesAutoresizingMaskIntoConstraints = false
+        settingsPanel.isHidden = true
+        settingsPanel.clipsToBounds = true
+        settingsPanel.onClose = { [weak self] in self?.closeSettingsPanel() }
+        view.addSubview(settingsPanel)
+        let dockedHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
+        settingsPanelDockedHeightConstraint = dockedHeight
+        settingsPanelDockedConstraints = [
+            settingsPanel.topAnchor.constraint(equalTo: videoContainer.bottomAnchor),
+            settingsPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            settingsPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            dockedHeight,
+        ]
+        let overlayHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
+        settingsPanelOverlayHeightConstraint = overlayHeight
+        settingsPanelOverlayConstraints = [
+            // 全画面の浮き箱は、本家 (DPlayer) の設定箱の寸法
+            // (幅 210pt・右 20pt・下 64pt) に合わせる。
+            settingsPanel.widthAnchor.constraint(equalToConstant: 210),
+            settingsPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            settingsPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -64),
+            settingsPanel.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 64),
+            overlayHeight,
+        ]
+        let bottomHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
+        settingsPanelBottomHeightConstraint = bottomHeight
+        settingsPanelBottomConstraints = [
+            // 縦向きの下寄せは、本家のスマホ縦の形 (画面の下側に
+            // 重なり、後ろは暗い覆い、映像は上に出たまま) に合わせ、
+            // 左右いっぱい・下はセーフエリア分・高さは中身に合わせる。
+            settingsPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            settingsPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            settingsPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottomHeight,
+        ]
+        // 情報欄の上端は、固定の出し方では設定パネルの下端に付け、
+        // 下寄せと全画面では映像の下端に付ける。
+        infoTopPanelConstraints = [
+            scrollView.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+            commentTableView.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+            seriesTableView.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+            twitterPanel.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+        ]
+        infoTopVideoConstraints = [
+            scrollView.topAnchor.constraint(equalTo: videoContainer.bottomAnchor),
+            commentTableView.topAnchor.constraint(equalTo: videoContainer.bottomAnchor),
+            seriesTableView.topAnchor.constraint(equalTo: videoContainer.bottomAnchor),
+            twitterPanel.topAnchor.constraint(equalTo: videoContainer.bottomAnchor),
+        ]
+
+        // L字画面のクロップの調整パネル。設定パネルと全く同じ枠に
+        // 重ねて出す (枠の決まりは設定パネル側が持つ)。
+        cropPanel.translatesAutoresizingMaskIntoConstraints = false
+        cropPanel.isHidden = true
+        cropPanel.clipsToBounds = true
+        cropPanel.onBack = { [weak self] in self?.closeCropPanel() }
+        cropPanel.onValuesChanged = { [weak self] values in
+            guard let self else { return }
+            SettingsStore.shared.lshapedScreenCrop = values
+            self.applyCropTransform()
+        }
+        view.addSubview(cropPanel)
+        NSLayoutConstraint.activate([
+            cropPanel.topAnchor.constraint(equalTo: settingsPanel.topAnchor),
+            cropPanel.bottomAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+            cropPanel.leadingAnchor.constraint(equalTo: settingsPanel.leadingAnchor),
+            cropPanel.trailingAnchor.constraint(equalTo: settingsPanel.trailingAnchor),
+        ])
+
+        // 操作帯の高さは、本家 (DPlayer) と同じく帯 50pt + 下の
+        // 余白 6pt の 56pt (refreshControlsHeight)。
+        controlsHeightConstraint = controlsContainer.heightAnchor.constraint(equalToConstant: 56)
+        // グラデーションは操作帯とシークバーの両方を覆う。
+        gradientHeightConstraint = bottomGradient.heightAnchor.constraint(equalToConstant: 80)
+        // 映像の入れ物の上端の決まりは控えに持ち、全画面へ移るときに
+        // 画面いっぱいの決まり (下) へ切り替える。
+        let containerTop = videoContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor)
+        videoContainerTopConstraint = containerTop
+        videoContainerFullscreenConstraints = [
+            videoContainer.topAnchor.constraint(equalTo: view.topAnchor),
+            videoContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ]
+        // 操作帯の下端の決まりは2通り (縦向きはシークバーの上、
+        // 全画面は映像の一番下)。最初は縦向きの置き方を有効にする
+        // (入れ替えは applySeekBarPlacement)。
+        let controlsBottomDocked = controlsContainer.bottomAnchor.constraint(
+            equalTo: seekBarContainer.topAnchor)
+        controlsBottomDockedConstraint = controlsBottomDocked
+        controlsBottomFullscreenConstraint = controlsContainer.bottomAnchor.constraint(
+            equalTo: videoContainer.bottomAnchor)
+        NSLayoutConstraint.activate([
+            containerTop,
+            videoContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            videoContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            heightConstraint,
+            bottomGradient.leadingAnchor.constraint(equalTo: videoContainer.leadingAnchor),
+            bottomGradient.trailingAnchor.constraint(equalTo: videoContainer.trailingAnchor),
+            bottomGradient.bottomAnchor.constraint(equalTo: videoContainer.bottomAnchor),
+            gradientHeightConstraint!,
+            controlsContainer.leadingAnchor.constraint(equalTo: videoContainer.leadingAnchor),
+            controlsContainer.trailingAnchor.constraint(equalTo: videoContainer.trailingAnchor),
+            controlsBottomDocked,
+            controlsHeightConstraint!,
+            centerTransport.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
+            centerTransport.centerYAnchor.constraint(equalTo: videoContainer.centerYAnchor),
+            controlsStackView.leadingAnchor.constraint(equalTo: controlsContainer.leadingAnchor, constant: 16),
+            controlsStackView.trailingAnchor.constraint(equalTo: controlsContainer.trailingAnchor, constant: -16),
+            controlsStackView.bottomAnchor.constraint(equalTo: controlsContainer.bottomAnchor, constant: -6),
+            // 情報欄のタブは画面の最下部に固定する。
+            infoTabBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            infoTabBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            infoTabBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            infoTabBar.heightAnchor.constraint(equalToConstant: 50),
+            // 情報欄は、映像 (固定の出し方では開いた設定パネル) の
+            // 下からタブの上までの間を使う。上端の決まりは置き方に
+            // 合わせて入れ替えるため、ここには入れない。
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: infoTabBar.topAnchor),
+            commentTableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            commentTableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            commentTableView.bottomAnchor.constraint(equalTo: infoTabBar.topAnchor),
+            seriesTableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            seriesTableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            seriesTableView.bottomAnchor.constraint(equalTo: infoTabBar.topAnchor),
+            seriesStatusLabel.centerXAnchor.constraint(equalTo: seriesTableView.centerXAnchor),
+            seriesStatusLabel.centerYAnchor.constraint(equalTo: seriesTableView.centerYAnchor),
+            seriesStatusLabel.leadingAnchor.constraint(
+                greaterThanOrEqualTo: seriesTableView.leadingAnchor, constant: 32),
+            seriesStatusLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: seriesTableView.trailingAnchor, constant: -32),
+            twitterPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            twitterPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            twitterPanel.bottomAnchor.constraint(equalTo: infoTabBar.topAnchor),
+            infoStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            infoStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            infoStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            infoStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            infoStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+        ])
+        // 設定パネルの固定の決まりは、閉じている間 (高さ 0) も有効に
+        // しておく (情報欄の上端がパネルの下端に付くため)。情報欄の
+        // 上端も、最初は固定の出し方に合わせた決まりを有効にする
+        // (置き方が替わるたびに入れ替える)。
+        NSLayoutConstraint.activate(settingsPanelDockedConstraints)
+        NSLayoutConstraint.activate(infoTopPanelConstraints)
+        // シークバーはグラデーションより上に出す (グラデーションは
+        // 操作を受けないため触る分には困らないが、下に置くと帯が
+        // グラデーションの黒に沈んで見えにくくなる)。
+        videoContainer.bringSubviewToFront(seekBarContainer)
+    }
+
+    /// 局ロゴを読み込む (取れなければ読み込み前の地のまま)。
+    private func loadChannelLogo() {
+        guard let channel = program.channel else { return }
+        let channelID = channel.id
+        Task { [weak self] in
+            guard let data = try? await APIClient.shared.fetchChannelLogo(channelID: channelID),
+                  let image = UIImage(data: data) else { return }
+            self?.logoImageView.image = image
+        }
+    }
+
+    /// 見出し帯の右端に時計を置く (Web 版の上部帯の時計に相当)。
+    private func setupHeaderClock() {
+        headerClockIconView.image = UIImage(systemName: "clock.arrow.circlepath")
+        headerClockIconView.tintColor = AppPalette.secondary
+        headerClockIconView.contentMode = .scaleAspectFit
+        headerClockIconView.widthAnchor.constraint(equalToConstant: 14).isActive = true
+        headerClockIconView.heightAnchor.constraint(equalToConstant: 14).isActive = true
+        headerClockLabel.font = .scaledMonospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        headerClockLabel.textColor = AppPalette.text
+        let stack = UIStackView(arrangedSubviews: [headerClockIconView, headerClockLabel])
+        stack.axis = .horizontal
+        stack.spacing = 4
+        stack.alignment = .center
+        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: stack)
+        updateHeaderClock()
+    }
+
+    /// 時計の表示を更新する。元の放送時刻の表示が入っているときは
+    /// アイコンを添えて、録画開始時刻 (取れなければ番組の開始時刻) に
+    /// 再生位置を足した時刻を出す。止めている間は再生位置が動かないので
+    /// 表示もそのまま止まる (Web 版と同じ)。普段は今の時刻を出す。
+    private func updateHeaderClock() {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M/d HH:mm:ss"
+        formatter.locale = Locale(identifier: "ja_JP")
+        if SyncedSettingsStore.shared.current.showOriginalBroadcastTimeDuringPlayback,
+           let base = program.recorded_video.recordingStartDate ?? program.startDate {
+            headerClockIconView.isHidden = false
+            let position = currentPosition()
+            let shown = base.addingTimeInterval(position.isFinite ? position : 0)
+            headerClockLabel.text = TimeFormat.apply28HourClock(formatter.string(from: shown))
+        } else {
+            headerClockIconView.isHidden = true
+            headerClockLabel.text = TimeFormat.apply28HourClock(formatter.string(from: Date()))
+        }
+    }
+
+    /// 放送時刻の表示 (Web 版パネルの局の並びの時刻と同じ形。分数まで出す)。
+    private func programTimeText() -> String {
+        guard let start = program.startDate, let end = program.endDate else { return "" }
+        let startFormatter = DateFormatter()
+        startFormatter.dateFormat = "yyyy/MM/dd (E) HH:mm"
+        startFormatter.locale = Locale(identifier: "ja_JP")
+        let endFormatter = DateFormatter()
+        endFormatter.dateFormat = "HH:mm"
+        endFormatter.locale = Locale(identifier: "ja_JP")
+        let minutes = TimeFormat.minutesText(durationSeconds: program.duration)
+        return TimeFormat.apply28HourClock("\(startFormatter.string(from: start)) ～ \(endFormatter.string(from: end)) (\(minutes)分)")
+    }
+
+    /// 「録画期間: 〜」の状態行 (Web 版パネルと同じく秒まで出す)。
+    /// 録画の開始・終了が取れないときは空 (行ごと隠す)。
+    private func recordingStatusText() -> String? {
+        guard let start = program.recorded_video.recordingStartDate else { return nil }
+        let text = TimeFormat.recordingPeriodText(
+            start: start,
+            end: program.recorded_video.recordingEndDate ?? program.endDate,
+            durationSeconds: program.recorded_video.duration
+        )
+        guard !text.isEmpty else { return nil }
+        let partial = program.isPartiallyRecorded ? "(一部のみ録画)" : ""
+        return "録画期間: \(partial)\n\(text)"
+    }
+
+    private func configure(_ button: UIButton, symbol: String, pointSize: CGFloat, action: Selector) {
+        let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
+        button.setImage(UIImage(systemName: symbol, withConfiguration: config), for: .normal)
+        button.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    private func makeQualityMenu() -> UIMenu {
+        // 選択肢の表示は設定画面と同じく、データ量と平均ビットレート付き。
+        // 数値は現在の区分の通信節約モードの有無で切り替わる。
+        let dataSaver = SettingsStore.shared.dataSaverMode(media: .video, profile: profile)
+        return UIMenu(children: SettingsStore.qualities.map { q in
+            UIAction(title: SettingsStore.qualityDisplayName(q, dataSaverMode: dataSaver),
+                     state: q == quality ? .on : .off) { [weak self] _ in
+                self?.userSwitchQuality(q)
+            }
+        })
+    }
+
+    /// 利用者が画質を選んだときの切り替え。切り替えた画質は、現在の区分の
+    /// 既定画質として設定へ書き戻す (次回も最後に選んだ画質で始まるように
+    /// するため。Web 版 (改造) の効き方と同じ)。書き戻しは切り替え開始時点と、
+    /// 切り替えが完了して再生が再開した時点の両方で行う
+    /// (本番 Web 版の追加の直しに合わせた)。
+    /// 音声のみの切り替えのような内部の画質変更は、ここを通らないので
+    /// 書き戻しの対象にならない。
+    private func userSwitchQuality(_ newQuality: String) {
+        guard newQuality != quality else { return }
+        SettingsStore.shared.setStreamingQuality(newQuality, media: .video, profile: profile)
+        pendingQualityWriteBack = newQuality
+        switchQuality(newQuality)
+        // 設定パネルを開いていれば、値の表示も追いつかせる。
+        refreshSettingsPanelRows()
+    }
+
+    @objc private func toggleProfile() {
+        _ = switchProfile(to: profile == .cellular ? .wifi : .cellular)
+    }
+
+    /// 画質プロファイルを手で切り替える (Web 版プレイヤーの設定パネルの
+    /// 「モバイル回線向け画質」トグルと同じ)。切り替えた瞬間に選択を
+    /// 端末へ保存し (last_quality_profile_type)、次に開くときも引き継ぐ。
+    /// 再生は、切り替え後の区分の既定画質で作り直す (再生中の画質は
+    /// 引き継がない。Web 版の should_resume_quality: false と同じ)。
+    /// 録画の位置は引き継ぐ。
+    /// 戻り値は切り替え後に実際に使う画質。
+    @discardableResult
+    private func switchProfile(to newProfile: PlaybackProfile) -> String {
+        guard newProfile != profile else { return quality }
+        // 画質の切り替えと同じく、止めていた場合は作り直した後も止めたままにする。
+        let wasPlaying = isCurrentlyPlaying()
+        profile = newProfile
+        SettingsStore.shared.lastQualityProfileType = newProfile
+        // 設定パネルを開いていれば、トグルの表示も追いつかせる。
+        refreshSettingsPanelRows()
+        let current = currentPosition()
+        // プロファイル切り替え自体は画質の変更ではないので、書き戻しの
+        // 控えは持たない。
+        pendingQualityWriteBack = nil
+        if audioOnly {
+            // 音声のみの最中は、映像を戻したときの画質だけ新しい区分の
+            // 既定に差し替え、流れ自体は最小画質のまま作り直す。
+            qualityBeforeAudioOnly = SettingsStore.shared.streamingQuality(media: .video, profile: newProfile)
+        } else {
+            quality = SettingsStore.shared.streamingQuality(media: .video, profile: newProfile)
+        }
+        // 設定パネルを開いていれば、画質の表示も追いつかせる。
+        refreshSettingsPanelRows()
+        // 画質が変わるのでセッションも作り直す (画質切り替えと同じ)。
+        sessionID = UUID().uuidString
+        startPlayback(at: current.isFinite ? current : 0)
+        if !wasPlaying {
+            pauseEngine()
+            updatePlayPauseIcon()
+        }
+        messageLabel.text = newProfile == .cellular
+            ? "モバイル回線向けの画質プロファイルに切り替えました。"
+            : "Wi-Fi 回線向けの画質プロファイルに切り替えました。"
+        return quality
+    }
+
+    private func makePlaybackRateMenu() -> UIMenu {
+        let current = SettingsStore.shared.playbackRate
+        return UIMenu(children: SettingsStore.playbackRateChoices.map { rate in
+            UIAction(
+                title: SettingsStore.playbackRateText(rate),
+                state: rate == current ? .on : .off
+            ) { [weak self] _ in
+                self?.setPlaybackRate(rate)
+            }
+        })
+    }
+
+    /// 再生速度を変える。再生中ならその場で効かせ、設定へ書き戻す
+    /// (次回も同じ速度で始まる。Web 版 (改造) の効き方と同じ)。
+    private func setPlaybackRate(_ rate: Double) {
+        SettingsStore.shared.playbackRate = rate
+#if canImport(MobileVLCKit)
+        if let vlcPlayer, vlcPlayer.isPlaying {
+            vlcPlayer.rate = Float(rate)
+        }
+#endif
+        if let player, player.rate != 0 {
+            player.rate = Float(rate)
+        }
+        updateNowPlaying()
+        scheduleHideControls()
+        // 設定パネルを開いていれば、値の表示も追いつかせる。
+        refreshSettingsPanelRows()
+    }
+
+    /// 設定されている再生速度で再生を始める。
+    /// AVPlayer の play() は速度が 1倍に戻るため、再生の開始はここへ集約する
+    /// (VLCKit 経路でも、再生を始めてから速度を合わせる順番は同じにする)。
+    private func playAtCurrentRate() {
+        playbackIntentPlaying = true
+        // 明示的に再生する操作が来たら、開始待ちへの「止める」印は消す
+        // (開始の用意ができたときに、そのまま再生が始まるように)。
+        pendingStartPause = false
+        // 再生が再開されたら、次の話の自動再生の数え下げは取り消す
+        // (Web 版も、再生が再開されたら数え下げを取り消す)。
+        // 数え下げ前の「次の話の取り込み」がまだ終わっていない場合も、
+        // 終わった出来事を古くして、応答が来ても数え下げを始めない。
+        playbackEndEventID += 1
+        cancelAutoplayCountdown()
+#if canImport(MobileVLCKit)
+        if let vlcPlayer {
+            vlcPlayer.play()
+            let rate = SettingsStore.shared.playbackRate
+            if rate != 1 {
+                vlcPlayer.rate = Float(rate)
+            }
+            updatePlayPauseIcon()
+            return
+        }
+#endif
+        guard let player else { return }
+        player.play()
+        let rate = SettingsStore.shared.playbackRate
+        if rate != 1 {
+            player.rate = Float(rate)
+        }
+        updatePlayPauseIcon()
+    }
+
+    /// 再生を止める (再生の仕組みによらない)。
+    private func pauseEngine() {
+        playbackIntentPlaying = false
+#if canImport(MobileVLCKit)
+        // 利用者が止めたら、移動後の自動再開の印は消す
+        // (止めたのに勝手に再開しないため)。
+        vlcResumeAfterSeek = false
+#endif
+        // 開始の用意 (中継の URL の解決) を待っている間に止める操作が
+        // 来たら、印を残す。仕組みがまだ無いのでここで止める対象は
+        // まだ無く、開始の締め側で再生を始めないようにするために使う。
+        if startResolutionInFlight {
+            pendingStartPause = true
+        }
+#if canImport(MobileVLCKit)
+        if let vlcPlayer {
+            vlcPlayer.pause()
+            return
+        }
+#endif
+        player?.pause()
+    }
+
+    @objc private func markWatched() {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await APIClient.shared.markWatched(videoID: program.id, duration: program.duration)
+                self.watchedButton.isHidden = true
+                self.buttonsFlowView.setNeedsLayout()
+                self.messageLabel.text = "視聴済みにしました。一覧に戻ると表示が更新されます。"
+            } catch {
+                self.messageLabel.text = "視聴済みにできませんでした。"
+            }
+        }
+    }
+
+    // MARK: - コメント (ニコニコ実況の過去ログ)
+
+    /// 過去ログコメントを取りに行く (画面を開いたときに1回だけ)。
+    /// 取れたら、件数を情報欄に出し、その時点の再生位置から流し始める。
+    /// 取れなかった録画 (チャンネル情報が無い等) では、コメントなしのまま
+    /// 再生を続ける (Web 版も取得できなければコメントなしで続ける)。
+    private func loadJikkyoComments() {
+        let videoID = program.id
+        Task { [weak self] in
+            guard let self else { return }
+            guard let result = await APIClient.shared.fetchJikkyoComments(videoID: videoID) else {
+                self.jikkyoLoadState = .failed("コメントを取得できませんでした。")
+                self.updateCommentEmptyState()
+                return
+            }
+            guard result.is_success else {
+                let detail = result.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.jikkyoLoadState = .failed(detail.isEmpty ? "コメントを取得できませんでした。" : detail)
+                self.updateCommentEmptyState()
+                return
+            }
+            // 盛り上がりの計算は、ミュートで取り除く前のコメント全体から
+            // 行う (Web 版も同じ材料で計算する)。アプリだけで完結する
+            // ため常時有効。
+            self.buildExcitement(from: result.comments)
+            // 一覧と流れる表示で共用する。時刻の昇順に並べ直しておく。
+            // 設定のミュート (キーワード・ユーザー ID・機械的な判定) に
+            // かかるコメントは、ここで取り除いてから両方へ渡す。
+            let sorted = SyncedSettingsStore.shared.filteredComments(
+                result.comments.sorted { $0.time < $1.time })
+            self.jikkyoComments = sorted
+            self.jikkyoLoadState = .loaded
+            self.commentCount = sorted.count
+            self.commentFollowIndex = -1
+            self.updateStatusText()
+            self.commentOverlay.setComments(sorted)
+            self.commentTableView.reloadData()
+            self.updateCommentEmptyState()
+        }
+    }
+
+    /// 端末内モードの実況コメント。ダウンロード時に保存した副ファイル
+    /// (配信再生で使う取得口の応答そのもの) から読む。放送時の
+    /// 過去ログで後から増えることはないため、保存した一式で確定する。
+    /// 盛り上がりの計算は端末内モードでは行わない (波形と
+    /// ダイジェストは出さないため)。
+    private func loadOfflineJikkyoComments() {
+        guard let record = offlineRecord,
+              let url = OfflineVideoLibrary.shared.commentsURL(for: record),
+              let data = try? Data(contentsOf: url),
+              let result = try? JSONDecoder().decode(JikkyoCommentsResponse.self, from: data),
+              result.is_success else {
+            jikkyoLoadState = .failed("コメントを取得できませんでした。")
+            updateCommentEmptyState()
+            return
+        }
+        let sorted = SyncedSettingsStore.shared.filteredComments(
+            result.comments.sorted { $0.time < $1.time })
+        jikkyoComments = sorted
+        jikkyoLoadState = .loaded
+        commentCount = sorted.count
+        commentFollowIndex = -1
+        updateStatusText()
+        commentOverlay.setComments(sorted)
+        commentTableView.reloadData()
+        updateCommentEmptyState()
+    }
+
+    /// 情報欄の状態行 (録画期間・コメント数) を組み直す。
+    /// 材料が無い行は出さず、全部なければ行ごと隠す。
+    private func updateStatusText() {
+        var lines: [String] = []
+        if let recording = recordingStatusText() {
+            lines.append(recording)
+        }
+        if let count = commentCount {
+            lines.append("コメント数: \(count)")
+        }
+        statusLabel.text = lines.isEmpty ? nil : lines.joined(separator: "\n")
+        statusLabel.isHidden = statusLabel.text == nil
+    }
+
+    /// コメント表示の切り替え。設定は端末に保存し、次回も同じ状態で始める
+    /// (Web 版も端末側に保存する)。
+    @objc private func toggleComments() {
+        SettingsStore.shared.showComments.toggle()
+        updateCommentButton()
+        applyCommentDisplayState()
+        scheduleHideControls()
+    }
+
+    /// コメント切り替えボタンの見た目を、現在の設定に合わせる。
+    /// 絵は本家の再生部品の揃いで、オンとオフで絵自体が替わる
+    /// (オフは斜線入りの絵)。明るさの出し分けは従来どおり。
+    private func updateCommentButton() {
+        let on = SettingsStore.shared.showComments
+        commentButton.setImage(
+            UIImage.bundledTemplateIcon(
+                named: on ? "ic_dplayer_comment" : "ic_dplayer_comment_off", pointSize: 24,
+                fallbackSystemName: on ? "text.bubble.fill" : "text.bubble"),
+            for: .normal)
+        commentButton.tintColor = .white
+        commentButton.alpha = on ? 1 : 0.4
+        commentButton.accessibilityLabel = on ? "コメント表示オン" : "コメント表示オフ"
+    }
+
+    /// コメントを流すかどうかを、重ね物へ反映する。
+    /// 音声のみの間は映像が出ていないので、コメントも流さない。
+    private func applyCommentDisplayState() {
+        commentOverlay.setDisplayEnabled(SettingsStore.shared.showComments && !audioOnly)
+    }
+
+    // MARK: - 字幕
+
+    /// 字幕表示の切り替え。設定は端末に保存し、次回も同じ状態で始める
+    /// (コメント表示の切り替えと同じ考え方)。
+    @objc private func toggleCaptions() {
+        SettingsStore.shared.showCaptions.toggle()
+        updateCaptionButton()
+        applyCaptionDisplayState()
+        scheduleHideControls()
+    }
+
+    /// 字幕切り替えボタンの見た目を、現在の設定に合わせる。
+    /// 絵は本家の再生部品の字幕の絵で、オン・オフとも同じ絵を使い、
+    /// 明るさで出し分ける (本家も絵は1種類で状態を切り替える)。
+    private func updateCaptionButton() {
+        let on = SettingsStore.shared.showCaptions
+        captionButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_subtitle", pointSize: 24,
+                                        fallbackSystemName: on ? "captions.bubble.fill" : "captions.bubble"),
+            for: .normal)
+        captionButton.tintColor = .white
+        captionButton.alpha = on ? 1 : 0.4
+        captionButton.accessibilityLabel = on ? "字幕表示オン" : "字幕表示オフ"
+    }
+
+    /// 字幕を出すかどうかを、重ね物へ反映する。
+    /// 音声のみの間は映像が出ていないので、字幕も出さない。
+    private func applyCaptionDisplayState() {
+        captionOverlayView.isHidden = !(SettingsStore.shared.showCaptions && !audioOnly)
+        if !captionOverlayView.isHidden {
+            refreshCaptions()
+        }
+    }
+
+    /// 字幕の絵を、いまの再生位置に合わせて更新する。
+    /// 進み具合の更新 (0.5秒ごと) と、字幕の包みが届いたときに呼ばれる。
+    private func refreshCaptions() {
+        guard !captionOverlayView.isHidden else { return }
+        if captionEngine.update(position: currentPosition()) {
+            captionOverlayView.setImage(captionEngine.currentImage)
+        }
+        // 映像の描画側が字幕より上に重なることがあるため、通常画面では
+        // 字幕を映像の枠の中で一番上に保つ。
+        if captionOverlayView.superview === surfaceView {
+            surfaceView.bringSubviewToFront(captionOverlayView)
+        }
+    }
+
+    // MARK: - 情報欄のタブとコメント一覧
+
+    /// 情報欄のタブボタンの中身 (絵の上に文字の縦並び、Web 版パネル下部の
+    /// ナビと同じ形) を作る。
+    private func buildInfoTabButton(_ button: RippleButton, iconView: UIImageView, titleLabel: UILabel,
+                                    selectionBackground: UIView,
+                                    assetName: String, fallbackSymbol: String,
+                                    title: String, action: Selector) {
+        // 選択中のタブの後ろに敷く地 (Web 版 Panel.vue のスマホ縦の
+        // 指定: ボタンの箱 幅 77px・高さ 38px・角丸 5px、地 #5B2D3C)。
+        // 選択中だけ出す (出し分けは updateInfoTabButtons)。
+        selectionBackground.backgroundColor = AppPalette.panelTabSelection
+        selectionBackground.layer.cornerRadius = 5
+        selectionBackground.isHidden = true
+        selectionBackground.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(selectionBackground)
+        // 絵は本家のパネルのタブと同じ絵を同梱素材から出す
+        // (大きさは従来のまま)。
+        iconView.image = UIImage.bundledTemplateIcon(
+            named: assetName, pointSize: 19, fallbackSystemName: fallbackSymbol)
+        iconView.contentMode = .scaleAspectFit
+        titleLabel.text = title
+        titleLabel.font = .scaledSystemFont(ofSize: 10.5)
+        titleLabel.textAlignment = .center
+        let stack = UIStackView(arrangedSubviews: [iconView, titleLabel])
+        stack.axis = .vertical
+        stack.spacing = 2
+        stack.alignment = .center
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(stack)
+        NSLayoutConstraint.activate([
+            selectionBackground.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            selectionBackground.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            selectionBackground.widthAnchor.constraint(equalToConstant: 77),
+            selectionBackground.heightAnchor.constraint(equalToConstant: 38),
+            stack.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+        ])
+        button.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    /// タブごとのボタン一式 (並びの組み直しと色の付け直しで使う)。
+    private func infoTabParts(_ tab: InfoTab)
+        -> (button: RippleButton, iconView: UIImageView, titleLabel: UILabel, selectionBackground: UIView) {
+        switch tab {
+        case .info:
+            return (infoTabButton, infoTabIconView, infoTabTitleLabel, infoTabSelectionBackground)
+        case .series:
+            return (seriesTabButton, seriesTabIconView, seriesTabTitleLabel, seriesTabSelectionBackground)
+        case .comment:
+            return (commentTabButton, commentTabIconView, commentTabTitleLabel, commentTabSelectionBackground)
+        case .twitter:
+            return (twitterTabButton, twitterTabIconView, twitterTabTitleLabel, twitterTabSelectionBackground)
+        }
+    }
+
+    /// タブを設定の出し分けで出すかどうか。番組情報はパネルの
+    /// 土台として常に出す。追加タブ (シリーズ・Twitter) は、
+    /// 段階的な公開の解放が済んだ端末でのみ出す。
+    private func isInfoTabVisible(_ tab: InfoTab) -> Bool {
+        switch tab {
+        case .info: return true
+        case .series: return SettingsStore.shared.extraPanelTabsUnlocked
+            && SettingsStore.shared.panelShowSeriesTab
+        case .comment: return SettingsStore.shared.panelShowCommentTab
+        case .twitter: return SettingsStore.shared.extraPanelTabsUnlocked
+            && SettingsStore.shared.panelShowTwitterTab
+        }
+    }
+
+    /// タブの並びを、実物があるタブ × 設定の出し分けで組み直す。
+    /// 選択中のタブが隠れたら、番組情報に倒す (番組情報は常に出る)。
+    private func refreshInfoTabVisibility() {
+        for arranged in infoTabStack.arrangedSubviews {
+            infoTabStack.removeArrangedSubview(arranged)
+            arranged.removeFromSuperview()
+        }
+        for tab in availableInfoTabs where isInfoTabVisible(tab) {
+            infoTabStack.addArrangedSubview(infoTabParts(tab).button)
+        }
+        if !availableInfoTabs.contains(selectedInfoTab) || !isInfoTabVisible(selectedInfoTab) {
+            selectedInfoTab = .info
+        }
+        updateInfoTabButtons()
+    }
+
+    /// タブの色と地を選択状態に合わせる (選択中は primary の色と
+    /// 地 #5B2D3C、他は通常の文字色で地なし。Web 版パネルのナビと同じ)。
+    private func updateInfoTabButtons() {
+        for tab in availableInfoTabs {
+            let parts = infoTabParts(tab)
+            let color = tab == selectedInfoTab ? AppPalette.accent : AppPalette.text
+            parts.iconView.tintColor = color
+            parts.titleLabel.textColor = color
+            parts.selectionBackground.isHidden = tab != selectedInfoTab
+        }
+    }
+
+    @objc private func selectInfoTab() { applyInfoTab(.info) }
+
+    @objc private func selectSeriesTab() { applyInfoTab(.series) }
+
+    @objc private func selectCommentTab() { applyInfoTab(.comment) }
+
+    @objc private func selectTwitterTab() { applyInfoTab(.twitter) }
+
+    /// 情報欄のタブを切り替える。切り替えの状態は利用者設定に保存し、
+    /// 次に開いたとき (と Web 版) に引き継ぐ (生放送側と同じ扱い)。
+    /// コメントを開いたときは、その時点の再生位置のコメントが見える
+    /// よう追随し直す。
+    private func applyInfoTab(_ tab: InfoTab, save: Bool = true) {
+        selectedInfoTab = tab
+        if save {
+            var settings = SyncedSettingsStore.shared.current
+            if settings.videoPanelActiveTab != tab.rawValue {
+                settings.videoPanelActiveTab = tab.rawValue
+                SyncedSettingsStore.shared.update(settings)
+            }
+        }
+        scrollView.isHidden = tab != .info
+        seriesTableView.isHidden = tab != .series
+        seriesStatusLabel.isHidden = tab != .series || seriesLoadState == .loaded
+        commentTableView.isHidden = tab != .comment
+        twitterPanel.isHidden = tab != .twitter
+        twitterPanel.setActive(tab == .twitter)
+        updateInfoTabButtons()
+        if tab == .series {
+            loadSeriesIfNeeded()
+        }
+        if tab == .comment {
+            commentFollowIndex = -1
+            commentListManualScrollAt = nil
+            // 表のレイアウトが確定してから追随させる (確定前だと位置が合わない)。
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.selectedInfoTab == .comment else { return }
+                self.updateCommentListFollow(current: self.currentPosition(), force: true)
+            }
+        }
+    }
+
+    // MARK: シリーズタブ
+
+    /// シリーズタブを開いたときに、同じシリーズの録画を読み込む。
+    /// 一度読み込んだら、この画面の中では読み直さない。
+    /// シリーズの ID が手元の情報に無いときは、録画の詳細を
+    /// 取り直してから確かめる (一覧から渡された情報には ID が
+    /// 入っているが、古い控えから開いた場合に備える)。
+    private func loadSeriesIfNeeded() {
+        guard seriesLoadState == .idle else { return }
+        seriesLoadState = .loading
+        updateSeriesStatus()
+        let currentProgram = program
+        Task { [weak self] in
+            guard let self else { return }
+            var seriesID = currentProgram.series_id
+            if seriesID == nil {
+                seriesID = (await APIClient.shared.fetchVideo(videoID: currentProgram.id))?.series_id
+            }
+            guard let seriesID else {
+                self.seriesLoadState = .noSeries
+                self.updateSeriesStatus()
+                return
+            }
+            guard let series = await APIClient.shared.fetchSeries(seriesID: seriesID) else {
+                self.seriesLoadState = .failed
+                self.updateSeriesStatus()
+                return
+            }
+            // 放送期間をまたいで1本にまとめ、同じ録画の重なりを除き、
+            // 放送日時の古い順に並べる (録画一覧の並びに合わせる)。
+            var seen: Set<Int> = []
+            var programs: [RecordedProgram] = []
+            for period in series.broadcast_periods {
+                for item in period.recorded_programs where seen.insert(item.id).inserted {
+                    programs.append(item)
+                }
+            }
+            programs.sort {
+                ($0.startDate ?? .distantPast) < ($1.startDate ?? .distantPast)
+            }
+            self.seriesPrograms = programs
+            self.seriesTabSeriesID = series.id
+            self.seriesTabSeriesTitle = series.title
+            self.seriesLoadState = .loaded
+            self.seriesTableView.reloadData()
+            self.updateSeriesStatus()
+        }
+    }
+
+    /// シリーズタブの状態の文字を、取得の状態に合わせて出し分ける。
+    private func updateSeriesStatus() {
+        switch seriesLoadState {
+        case .idle, .loading:
+            seriesStatusLabel.text = "読み込み中…"
+        case .noSeries:
+            seriesStatusLabel.text = "この録画にはシリーズ情報がありません。"
+        case .failed:
+            seriesStatusLabel.text = "シリーズの情報を取得できませんでした。"
+        case .loaded:
+            seriesStatusLabel.text = seriesPrograms.isEmpty
+                ? "このシリーズの録画はまだありません。" : nil
+        }
+        seriesStatusLabel.isHidden = selectedInfoTab != .series
+            || (seriesLoadState == .loaded && !seriesPrograms.isEmpty)
+    }
+
+    /// シリーズ一覧のサムネイルを取る。取れたら、その録画を出して
+    /// いる行だけ描き直す。
+    private func loadSeriesThumbnail(for target: RecordedProgram, into cell: VideoCell) {
+        if let cached = seriesThumbnailCache[target.id] {
+            cell.setThumbnail(cached)
+            return
+        }
+        if let record = OfflineVideoLibrary.shared.record(videoID: target.id),
+           let url = OfflineVideoLibrary.shared.thumbnailURL(for: record),
+           let data = try? Data(contentsOf: url),
+           let image = UIImage(data: data) {
+            seriesThumbnailCache[target.id] = image
+            cell.setThumbnail(image)
+            return
+        }
+        guard !seriesThumbnailLoading.contains(target.id) else { return }
+        seriesThumbnailLoading.insert(target.id)
+        Task { [weak self] in
+            guard let self else { return }
+            var image: UIImage?
+            if let data = try? await APIClient.shared.fetchThumbnail(videoID: target.id) {
+                image = UIImage(data: data)
+            }
+            self.seriesThumbnailLoading.remove(target.id)
+            guard let image else { return }
+            self.seriesThumbnailCache[target.id] = image
+            if let row = self.seriesPrograms.firstIndex(where: { $0.id == target.id }),
+               let visibleCell = self.seriesTableView.cellForRow(
+                   at: IndexPath(row: row, section: 0)) as? VideoCell,
+               visibleCell.thumbnailProgramID == target.id {
+                visibleCell.setThumbnail(image)
+            }
+        }
+    }
+
+    /// コメント一覧の空表示を、取得の状態に合わせて出し分ける
+    /// (Web 版コメントパネルの案内の文に合わせる)。
+    private func updateCommentEmptyState() {
+        guard jikkyoComments.isEmpty else {
+            commentTableView.backgroundView = nil
+            return
+        }
+        switch jikkyoLoadState {
+        case .loading:
+            commentEmptyLabel.text = "まだコメントがありません。\nこの録画番組に対応する、ニコニコ実況の過去ログコメントを取得しています..."
+        case .failed(let message):
+            commentEmptyLabel.text = "コメントがありません。\n\(message)"
+        case .loaded:
+            commentEmptyLabel.text = "まだコメントがありません。\nこの録画番組に対応する、ニコニコ実況の過去ログコメントはありませんでした。"
+        }
+        if commentTableView.backgroundView == nil {
+            let container = UIView()
+            commentEmptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(commentEmptyLabel)
+            NSLayoutConstraint.activate([
+                commentEmptyLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                commentEmptyLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 32),
+                commentEmptyLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -32),
+            ])
+            commentTableView.backgroundView = container
+        }
+    }
+
+    /// コメント一覧の追随 (Web 版コメントパネルと同じ考え方: 再生位置を
+    /// 過ぎた最後のコメントが一覧の下端に来るよう、自動でスクロールする)。
+    /// 利用者が手でスクロールしている間と、その後しばらくは動かさない。
+    private func updateCommentListFollow(current: Double, force: Bool = false) {
+        guard selectedInfoTab == .comment, !jikkyoComments.isEmpty,
+              commentTableView.bounds.height > 0,
+              !commentTableView.isDragging, !commentTableView.isDecelerating else { return }
+        if !force, let manualAt = commentListManualScrollAt,
+           Date().timeIntervalSince(manualAt) < 4 { return }
+        guard current.isFinite else { return }
+        var target = -1
+        for (index, comment) in jikkyoComments.enumerated() {
+            if comment.time <= current { target = index } else { break }
+        }
+        guard target >= 0, target != commentFollowIndex else { return }
+        let isJump = commentFollowIndex < 0 || abs(target - commentFollowIndex) > 20
+        commentFollowIndex = target
+        commentTableView.scrollToRow(
+            at: IndexPath(row: target, section: 0), at: .bottom, animated: !isJump)
+    }
+
+    // MARK: - おやすみタイマー
+
+    /// おやすみタイマーの切り替え (Web 版 SleepTimerManager の写し)。
+    /// 押すたびに オフ → 15分 → 30分 → 60分 → 番組の終わりで停止 → オフ と巡り、
+    /// 切り替えるたびに知らせを出す。分モードは残り時間を1秒ごとに減らし、
+    /// 0 になったら再生を止める (Web 版と同じく、止めている間も減り続ける)。
+    /// 「番組の終わりで停止」は Web 版では次の話の自動再生を止めるための印で、
+    /// アプリには自動再生が無いため、番組の終わりで止まる通常の終わり方と
+    /// 結果は同じになる (印と表示だけが Web 版どおりに働く)。
+    @objc private func cycleSleepTimer() {
+        let modes = Self.sleepTimerModes
+        applySleepTimerMode(modes[(sleepTimerModeIndex + 1) % modes.count])
+    }
+
+    /// おやすみタイマーの巡回の並び (情報欄のボタンはこの順に巡り、
+    /// 設定パネルではこの中から直接選ぶ)。
+    private static let sleepTimerModes = ["off", "15", "30", "60", "end"]
+
+    /// おやすみタイマーの形を切り替える (巡回と、設定パネルからの
+    /// 直接の選択で共用)。
+    private func applySleepTimerMode(_ mode: String) {
+        if let index = Self.sleepTimerModes.firstIndex(of: mode) {
+            sleepTimerModeIndex = index
+        }
+        stopSleepTimerTicker()
+        sleepTimerRemainingSeconds = nil
+        switch mode {
+        case "15", "30", "60":
+            sleepTimerMode = .minutes
+            sleepTimerRemainingSeconds = Int(mode)! * 60
+            sleepTimerTicker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                self?.tickSleepTimer()
+            }
+            messageLabel.text = "おやすみタイマー: \(mode) 分後に停止します"
+        case "end":
+            sleepTimerMode = .end
+            messageLabel.text = "おやすみタイマー: この番組の終わりで停止します"
+        default:
+            sleepTimerMode = .off
+            messageLabel.text = "おやすみタイマーをオフにしました"
+        }
+        updateSleepTimerButton()
+        buttonsFlowView.setNeedsLayout()
+        refreshSettingsPanelRows()
+    }
+
+    /// 設定パネルに出す、おやすみタイマーの現在の値の文。
+    private var sleepTimerValueText: String {
+        switch sleepTimerMode {
+        case .off:
+            return "オフ"
+        case .minutes:
+            let remaining = sleepTimerRemainingSeconds ?? 0
+            return String(format: "残り %d:%02d", remaining / 60, remaining % 60)
+        case .end:
+            return "番組の終わりで停止"
+        }
+    }
+
+    /// 設定パネルのおやすみタイマーの選択肢 (巡回と同じ顔ぶれ)。
+    private func makeSleepTimerMenu() -> UIMenu {
+        let currentMode = Self.sleepTimerModes[sleepTimerModeIndex]
+        let options: [(mode: String, title: String)] = [
+            ("off", "オフ"), ("15", "15分"), ("30", "30分"), ("60", "60分"),
+            ("end", "番組の終わりで停止"),
+        ]
+        return UIMenu(children: options.map { option in
+            UIAction(title: option.title,
+                     state: option.mode == currentMode ? .on : .off) { [weak self] _ in
+                self?.applySleepTimerMode(option.mode)
+            }
+        })
+    }
+
+    /// 分モードの1秒ごとの処理。残り時間を減らし、0 になったら再生を止めて
+    /// オフに戻す (Web 版の onTick と同じ)。
+    private func tickSleepTimer() {
+        guard var remaining = sleepTimerRemainingSeconds else { return }
+        remaining -= 1
+        if remaining <= 0 {
+            sleepTimerRemainingSeconds = nil
+            sleepTimerMode = .off
+            sleepTimerModeIndex = 0
+            stopSleepTimerTicker()
+            pauseEngine()
+            updatePlayPauseIcon()
+            messageLabel.text = "おやすみタイマーで停止しました"
+        } else {
+            sleepTimerRemainingSeconds = remaining
+        }
+        updateSleepTimerButton()
+        buttonsFlowView.setNeedsLayout()
+    }
+
+    private func stopSleepTimerTicker() {
+        sleepTimerTicker?.invalidate()
+        sleepTimerTicker = nil
+    }
+
+    /// おやすみタイマーのボタンの文と色を、現在の状態に合わせる。
+    /// 文は Web 版パネルと同じ: オフは「おやすみタイマー」、分モードは
+    /// 「おやすみ (残り M:SS)」、終わりで停止は「おやすみ (番組の終わりで停止)」。
+    /// 有効な間は Web 版と同じく primary の地に白い文字にする。
+    /// おやすみタイマーのボタンの絵。本家と同じ Fluent の
+    /// timer-16-filled の素材を、Web 版の大きさ (18px) に合わせて
+    /// 出す。色はボタンの状態に付いてくるよう型 (template) で出し、
+    /// updateSleepTimerButton の色替えが絵にも効くようにする。
+    /// 素材が無いときは標準のタイマーの絵で受ける。
+    private static func sleepTimerChipIcon() -> UIImage? {
+        let base = UIImage(named: "ic_fluent_timer_16_filled")
+            ?? UIImage(systemName: "timer",
+                       withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular))
+        guard let base else { return nil }
+        let target = CGSize(width: 18, height: 18)
+        let scaled = UIGraphicsImageRenderer(size: target).image { _ in
+            let scale = min(target.width / base.size.width, target.height / base.size.height)
+            let size = CGSize(width: base.size.width * scale, height: base.size.height * scale)
+            let origin = CGPoint(
+                x: (target.width - size.width) / 2, y: (target.height - size.height) / 2)
+            base.draw(in: CGRect(origin: origin, size: size))
+        }
+        return scaled.withRenderingMode(.alwaysTemplate)
+    }
+
+    private func updateSleepTimerButton() {
+        switch sleepTimerMode {
+        case .off:
+            sleepTimerButton.setTitle("おやすみタイマー", for: .normal)
+        case .minutes:
+            let remaining = sleepTimerRemainingSeconds ?? 0
+            sleepTimerButton.setTitle(
+                String(format: "おやすみ (残り %d:%02d)", remaining / 60, remaining % 60),
+                for: .normal)
+        case .end:
+            sleepTimerButton.setTitle("おやすみ (番組の終わりで停止)", for: .normal)
+        }
+        if sleepTimerMode == .off {
+            sleepTimerButton.backgroundColor = AppPalette.panel
+            sleepTimerButton.setTitleColor(AppPalette.metaText, for: .normal)
+            sleepTimerButton.tintColor = AppPalette.metaText
+        } else {
+            sleepTimerButton.backgroundColor = AppPalette.accent
+            sleepTimerButton.setTitleColor(.white, for: .normal)
+            sleepTimerButton.tintColor = .white
+        }
+        // 設定パネルを開いていれば、そちらの値の文も追いつかせる
+        // (分モードは1秒ごとに変わるため、文だけ差し替える)。
+        settingsPanel.setValueText("sleepTimer", sleepTimerValueText)
+    }
+
+    @objc private func toggleProtection() {
+        guard SettingsStore.shared.isLoggedIn else {
+            // 未ログインなら、切り替えはせずログインへ案内する。
+            let alert = UIAlertController(
+                title: "ログインが必要です",
+                message: "保護の切り替えには、設定タブで KonomiTV へのログインが必要です。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+            alert.addAction(UIAlertAction(title: "設定を開く", style: .default) { [weak self] _ in
+                self?.mainTabBarController?.selectedIndex = 4
+            })
+            present(alert, animated: true)
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let next = try await APIClient.shared.toggleProtection(videoID: program.id)
+                self.currentProtected = next
+                self.protectButton.setTitle(next ? "保護を外す" : "保護する", for: .normal)
+                self.buttonsFlowView.setNeedsLayout()
+                self.messageLabel.text = next ? "保護しました。" : "保護を外しました。"
+            } catch let error as APIError {
+                self.messageLabel.text = error.protectionFailureMessage
+            } catch {
+                self.messageLabel.text = "保護を切り替えられませんでした。"
+            }
+        }
+    }
+
+    // MARK: - 再生
+
+    /// 再生を始める (作り直す)。いま効いている画質が H.265 / HEVC かどうかで
+    /// 再生の仕組みを出し分ける。画質の切り替えで H.264 ⇄ HEVC が切り替わったら、
+    /// 仕組みごと作り直す (呼び出し側が位置を引き継いで渡す)。
+    /// 中継の URL が要る経路では、解決を非同期に行い、画面を止めずに
+    /// 待つ (用意ができたら開始する)。中継が必須の構成で用意が
+    /// できなかった場合は、直接再生に落ちず失敗として知らせ、
+    /// 再生ボタンで始め直せるようにする。
+    private func startPlayback(at seconds: Double, isSessionRecovery: Bool = false) {
+        startPlaybackCount += 1
+        let startCount = startPlaybackCount
+        // 小窓再生の最中に離れたまま残っている前の再生画面があったら、
+        // 先に片付ける (2つの再生が重ならないようにするため)。
+        // 片付け側の小窓再生の終了の合図が遅れて届いても、二重に
+        // 片付けないよう、印は先に消しておく。
+        if let retained = Self.retainedForPiP, retained !== self {
+            Self.retainedForPiP = nil
+            retained.leftScreenDuringPiP = false
+            retained.stopPlayback()
+        }
+        // 新しい開始では、前の開始の fMP4 の控えと取り直しの予約は
+        // 引き継がない (古い開始の失敗の受け皿が、新しい開始を
+        // 邪魔しないようにするため)。
+        fmp4StartContext = nil
+        fmp4RetryWorkItem?.cancel()
+        fmp4RetryWorkItem = nil
+        fmp4StartWatchdog?.invalidate()
+        fmp4StartWatchdog = nil
+        fmp4PlaybackProgressed = false
+        // 新しい開始では、再生はまだ始まっていないものとして扱う
+        // (開始前の移動の控えと、その反映の判定に使う)。
+        playbackDidStart = false
+        seekDisplayTarget = nil
+        seekDisplayDeadline = nil
+        // セッションの作り直しによる開始では、作り直しを試した印を
+        // 引き継ぐ (作り直しが繰り返し起きないようにするため)。
+        // それ以外の開始 (利用者の操作や画質の切り替えなど) では
+        // 印を戻し、また作り直せるようにする。
+        if !isSessionRecovery {
+            keepAliveRecoveryAttempted = false
+            keepAliveDeadNotified = false
+        }
+        // 端末内モードでは配信セッションを使わず、端末内の MP4 を
+        // 再生する (入口を分ける。配信モードから同じ画面の中で
+        // 切り替える作りにはしない)。
+        if isOfflineMode {
+            startOfflinePlayback(at: seconds)
+            return
+        }
+        guard let url = APIClient.shared.playlistURL(videoID: program.id, quality: quality, profile: profile, sessionID: sessionID) else {
+            messageLabel.text = "接続先が設定されていません。"
+            return
+        }
+        // 新しい開始が来たら、前の開始待ちへの「止める」印は引き継がない
+        // (この開始の後に来た止める操作だけが、この開始に効く)。
+        pendingStartPause = false
+        if isHEVCQuality(quality, profile: profile) {
+            // H.265 / HEVC は、fMP4 形式で出せるかどうかを確かめてから
+            // 再生の仕組みを決める (startHEVCPlayback)。
+            startHEVCPlayback(url: url, at: seconds, startCount: startCount)
+            return
+        }
+#if canImport(MobileVLCKit)
+        teardownVLCPlayback()
+#endif
+        if SettingsStore.shared.avPlaybackRequiresRelay {
+            // 中継が必須の方式では、中継の URL を非同期に解決してから
+            // 始める。用意できなかった場合は失敗として知らせる。
+            startResolutionInFlight = true
+            showStartLoadingMessage()
+            StreamRelayServer.shared.relayURL(for: url) { [weak self] relayedURL in
+                guard let self, !self.didLeaveScreen,
+                      self.startPlaybackCount == startCount else { return }
+                self.startResolutionInFlight = false
+                self.clearStartLoadingMessage()
+                guard let relayedURL else {
+                    self.messageLabel.text = "中継の用意ができず、再生を開始できませんでした。再生ボタンでもう一度お試しください。"
+                    self.pendingStartPause = false
+                    self.pendingRelayRetryPosition = seconds
+                    return
+                }
+                self.startAVPlayback(asset: AVURLAsset(url: relayedURL), at: seconds)
+                self.pendingRelayRetryPosition = nil
+                self.finishStartPlayback(at: seconds)
+            }
+            return
+        }
+        // ここへ来るのは認証方式が「なし」のときだけ (それ以外は
+        // 上の分岐で中継経由になる)。付けるヘッダーは無いため、
+        // 元の URL でそのまま材料を作る。
+        startAVPlayback(asset: AVURLAsset(url: url), at: seconds)
+        pendingRelayRetryPosition = nil
+        finishStartPlayback(at: seconds)
+    }
+
+    /// H.265 / HEVC の開始。まず、サーバーが fMP4 形式で出せるか
+    /// どうかを、合図 (segment_format=fmp4) つきでプレイリストを
+    /// 取りに行って確かめる。初期化ファイルの行 (EXT-X-MAP) が
+    /// あれば fMP4 で出せるということなので、標準の再生部品
+    /// (AVPlayer) で再生する。無ければ従来どおり VLCKit で再生する
+    /// (本家サーバー・10bit・映像構成が途中で変わる録画・録画中の
+    /// 追いかけ再生は、サーバー側が従来の出し方で返すため、この
+    /// 落ち方になる)。確かめる材料が取れなかったときも VLCKit に
+    /// 落とす (従来の動きを保つため)。
+    /// 確かめは非同期に行い、その間も画面は止めない。開始の用意を
+    /// 待っている扱い (startResolutionInFlight) は、振り分け先の
+    /// 開始が終わるまで続ける (待つ間に止める操作が来たら、開始の
+    /// 締めで再生を始めないようにするため)。
+    private func startHEVCPlayback(url: URL, at seconds: Double, startCount: Int) {
+        startResolutionInFlight = true
+        showStartLoadingMessage()
+        let videoID = program.id
+        let probeQuality = quality
+        let probeProfile = profile
+        let probeSessionID = sessionID
+        Task { [weak self] in
+            guard let self else { return }
+            let body = await APIClient.shared.fetchPlaylist(
+                videoID: videoID, quality: probeQuality, profile: probeProfile,
+                sessionID: probeSessionID, fmp4: true)
+            guard !self.didLeaveScreen, self.startPlaybackCount == startCount else { return }
+            if let body, body.contains("#EXT-X-MAP"),
+               let fmp4URL = APIClient.shared.playlistURL(
+                   videoID: videoID, quality: probeQuality, profile: probeProfile,
+                   sessionID: probeSessionID, fmp4: true) {
+                self.startFMP4Playback(url: fmp4URL, fallbackURL: url, at: seconds, startCount: startCount)
+            } else {
+                self.startVLCPlaybackFlow(url: url, at: seconds, startCount: startCount)
+            }
+        }
+    }
+
+    /// H.265 / HEVC を fMP4 形式で、標準の再生部品 (AVPlayer) で
+    /// 再生する開始。通常画質の経路と同じ作りで、中継が必須の認証
+    /// 方式では中継の URL を非同期に解決してから始める (用意が
+    /// できなかった場合は、直接再生に落ちず失敗として知らせ、
+    /// 再生ボタンで始め直せるようにする)。字幕は、通常画質と同じく
+    /// 再生部品の受け取り口 (メタデータ) から受ける (fMP4 の中の
+    /// 字幕データは emsg の形で届く想定)。
+    /// 開始に失敗したときの受け皿 (取り直しと、従来の VLC 経路への
+    /// 落ち方) のために、合図なしの URL (fallbackURL) と合わせて
+    /// 開始の控えを置く。取り直しの開始では同じ通し番号で呼ばれる
+    /// ため、控えは置き直さず、取り直し済みの印を保つ。
+    private func startFMP4Playback(url: URL, fallbackURL: URL, at seconds: Double, startCount: Int) {
+        if fmp4StartContext?.startCount != startCount {
+            fmp4StartContext = FMP4StartContext(
+                fmp4URL: url, fallbackURL: fallbackURL,
+                seconds: seconds, startCount: startCount, retried: false)
+        }
+        // この試みの進み具合の判定は、この開始位置から数え直す
+        // (取り直しの開始でも、その試みの開始位置が基準になる)。
+        fmp4AttemptStartPosition = seconds
+        fmp4PlaybackProgressed = false
+#if canImport(MobileVLCKit)
+        teardownVLCPlayback()
+#endif
+        if SettingsStore.shared.avPlaybackRequiresRelay {
+            startResolutionInFlight = true
+            showStartLoadingMessage()
+            StreamRelayServer.shared.relayURL(for: url) { [weak self] relayedURL in
+                guard let self, !self.didLeaveScreen,
+                      self.startPlaybackCount == startCount else { return }
+                self.startResolutionInFlight = false
+                self.clearStartLoadingMessage()
+                guard let relayedURL else {
+                    self.messageLabel.text = "中継の用意ができず、再生を開始できませんでした。再生ボタンでもう一度お試しください。"
+                    self.pendingStartPause = false
+                    self.pendingRelayRetryPosition = seconds
+                    return
+                }
+                self.startAVPlayback(asset: AVURLAsset(url: relayedURL), at: seconds)
+                self.pendingRelayRetryPosition = nil
+                self.finishStartPlayback(at: seconds)
+                self.armFMP4StartWatchdog(startCount: startCount)
+            }
+            return
+        }
+        startResolutionInFlight = false
+        clearStartLoadingMessage()
+        // ここへ来るのは認証方式が「なし」のときだけ (それ以外は
+        // 上の分岐で中継経由になる)。
+        startAVPlayback(asset: AVURLAsset(url: url), at: seconds)
+        pendingRelayRetryPosition = nil
+        finishStartPlayback(at: seconds)
+        armFMP4StartWatchdog(startCount: startCount)
+    }
+
+    /// fMP4 経路で、再生位置が実際に進む前に再生部品の項目が失敗
+    /// したときの受け皿。続きの位置から開始すると、再生部品の最初の
+    /// 取りに行きは「続きの位置の区切り」になるが、サーバー側でその
+    /// 区切りの用意が間に合わないと 422 が返ることがあり、再生部品は
+    /// そのまま項目を失敗扱いにして取り直さない (実機で確認済み)。
+    /// 受け皿が無いと、そのまま「再生を開始できませんでした。」で
+    /// 行き止まりになる。まず少し待ってから再生部品でもう一度だけ
+    /// 始め直し (用意が間に合えば新しい経路のまま開始できる)、
+    /// それでも駄目なら同じセッション・同じ位置のまま従来の VLC
+    /// 経路へ落とす。
+    /// 対象は「再生位置が実際に進む前」の失敗だけ。「始まった」
+    /// ことの判定は再生状態ではなく位置の進み具合で行う (状態だけ
+    /// 先に「再生中」になり、位置が進まないまま失敗する形がある
+    /// ため)。位置が進んだあとの失敗と、他の経路 (通常画質・生放送
+    /// など) の開始失敗は扱わず、今までどおり呼び出し側の失敗表示に
+    /// 任せる。扱えた場合は true を返す。
+    private func handleFMP4StartFailureIfNeeded() -> Bool {
+        guard !fmp4PlaybackProgressed,
+              var context = fmp4StartContext,
+              context.startCount == startPlaybackCount else { return false }
+        if !context.retried {
+            // 取り直しは1回だけ。少し待ってから始める (待つ間は
+            // タイマーの予約だけで、画面の操作は止めない)。
+            context.retried = true
+            fmp4StartContext = context
+            messageLabel.text = "再生の開始に失敗しました。少し待ってからもう一度試します。"
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.didLeaveScreen,
+                      let context = self.fmp4StartContext,
+                      context.startCount == self.startPlaybackCount,
+                      !self.fmp4PlaybackProgressed else { return }
+                self.fmp4RetryWorkItem = nil
+                self.retryFMP4Playback(context: context)
+            }
+            fmp4RetryWorkItem?.cancel()
+            fmp4RetryWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.fmp4RetryDelay, execute: work)
+            return true
+        }
+        // 取り直しても駄目なら、従来の VLC 経路へ落とす。落ちたことが
+        // 利用者に伝わるよう、知らせを出してから始める (開始側の
+        // 読み込み表示は、知らせ欄が空でないため上書きしない。再生が
+        // 始まったあとも知らせは残る)。
+        fmp4StartContext = nil
+        fmp4StartWatchdog?.invalidate()
+        fmp4StartWatchdog = nil
+        let position = pendingPreStartSeek ?? context.seconds
+        pendingPreStartSeek = nil
+        let intentPlaying = playbackIntentPlaying
+        messageLabel.text = "新しい再生方式で開始できなかったため、従来の方式で再生します。"
+        startVLCPlaybackFlow(url: context.fallbackURL, at: position, startCount: context.startCount)
+        if !intentPlaying {
+            // 止めていた場合は、落ちた先でも止めたままにする
+            // (セッション作り直しの復旧と同じ扱い)。
+            pauseEngine()
+            updatePlayPauseIcon()
+        }
+        return true
+    }
+
+    /// fMP4 経路の取り直し。同じ合図つきの URL で、再生部品の項目を
+    /// 作り直して始める。開始位置は、待っている間に利用者が指定した
+    /// 移動先があればそちらを優先する。止めていた場合は、始め直した
+    /// 後も止めたままにする (セッション作り直しの復旧と同じ扱い)。
+    private func retryFMP4Playback(context: FMP4StartContext) {
+        let position = pendingPreStartSeek ?? context.seconds
+        pendingPreStartSeek = nil
+        let intentPlaying = playbackIntentPlaying
+        // 前の失敗の知らせは消し、開始側の読み込み表示に任せる。
+        messageLabel.text = nil
+        startFMP4Playback(url: context.fmp4URL, fallbackURL: context.fallbackURL,
+                          at: position, startCount: context.startCount)
+        if !intentPlaying {
+            pauseEngine()
+            updatePlayPauseIcon()
+        }
+    }
+
+    /// fMP4 経路のこの試みで、再生位置が開始位置から意味のある幅
+    /// だけ進んだかどうかを確認し、進んでいたら「始まった」印を
+    /// 立てる。進み具合の定期観測 (0.5 秒ごと) から呼ばれる。
+    /// 始まる前に利用者が指定した移動先がまだ反映待ちの間は判定
+    /// しない (移動先へ実際に移ったあと、その位置を開始位置として
+    /// 数え直す。反映前の位置と移動先との距離で誤らないため)。
+    /// 印が立ったら、開始の見張りは役目を終えるため止める。
+    private func refreshFMP4ProgressMark() {
+        guard fmp4StartContext != nil, !fmp4PlaybackProgressed,
+              pendingPreStartSeek == nil else { return }
+        let current = currentPosition()
+        if current.isFinite,
+           current > fmp4AttemptStartPosition + Self.fmp4ProgressThreshold {
+            fmp4PlaybackProgressed = true
+            fmp4StartWatchdog?.invalidate()
+            fmp4StartWatchdog = nil
+        }
+    }
+
+    /// fMP4 経路の開始の見張りを仕掛ける。見張りの時点で再生位置が
+    /// 開始位置から進んでいなければ、項目が失敗扱いになっていなく
+    /// ても受け皿 (取り直し→駄目なら VLC へ) へつなぐ。材料が全部
+    /// 届いたのに次へ進めず、失敗扱いにもならないまま固まる形への
+    /// 備え (失敗表示すら出ないまま黒画面で止まってしまう)。
+    /// 見張りはタイマーだけなので、待っている間も画面の操作は
+    /// 止まらない。通常の開始では、位置が進んだ時点で見張りが
+    /// 止まるため働かない。
+    private func armFMP4StartWatchdog(startCount: Int) {
+        fmp4StartWatchdog?.invalidate()
+        fmp4StartWatchdog = Timer.scheduledTimer(
+            withTimeInterval: Self.fmp4StartWatchdogDelay, repeats: false
+        ) { [weak self] _ in
+            guard let self, !self.didLeaveScreen,
+                  self.startPlaybackCount == startCount,
+                  let context = self.fmp4StartContext,
+                  context.startCount == startCount else { return }
+            self.fmp4StartWatchdog = nil
+            // 進み具合は、見張りの時点の位置でも確かめ直す (定期
+            // 観測が回っていない間に進んでいた場合に備える)。
+            self.refreshFMP4ProgressMark()
+            // 位置が進んでいたら、開始は成り立っている。利用者が
+            // 止めている場合は、始まらないのが正常なので見張りは
+            // 働かせない。取り直しが既に予約されている場合は、
+            // そちらの開始で見張りも仕掛け直される。
+            guard !self.fmp4PlaybackProgressed,
+                  self.playbackIntentPlaying,
+                  self.fmp4RetryWorkItem == nil else { return }
+            if self.handleFMP4StartFailureIfNeeded() { return }
+            // 受け皿でも扱えなかった場合は、真っ黒のまま無言に
+            // せず、失敗を知らせる。
+            self.messageLabel.text = "再生を開始できませんでした。"
+        }
+    }
+
+    /// H.265 / HEVC を VLCKit で再生する開始 (従来の経路)。
+    /// 中継経由が前提で、用意を非同期に待ってから始める。
+    private func startVLCPlaybackFlow(url: URL, at seconds: Double, startCount: Int) {
+#if canImport(MobileVLCKit)
+        startResolutionInFlight = true
+        showStartLoadingMessage()
+        StreamRelayServer.shared.relayURL(for: url) { [weak self] relayedURL in
+            guard let self, !self.didLeaveScreen,
+                  self.startPlaybackCount == startCount else { return }
+            self.startResolutionInFlight = false
+            self.clearStartLoadingMessage()
+            if relayedURL == nil, SettingsStore.shared.vlcPlaybackRequiresRelay {
+                // 中継が必須の構成で用意ができなかった場合は、直接再生に
+                // 落ちず失敗として知らせる。開始位置を控えておく。
+                self.messageLabel.text = "中継の用意ができず、再生を開始できませんでした。再生ボタンでもう一度お試しください。"
+                self.pendingStartPause = false
+                self.pendingRelayRetryPosition = seconds
+                return
+            }
+            self.startVLCPlayback(url: url, relayedURL: relayedURL, at: seconds)
+            self.pendingRelayRetryPosition = nil
+            self.finishStartPlayback(at: seconds)
+        }
+#else
+        // VLCKit が組み込まれていないビルドでは、fMP4 で出せない
+        // H.265 / HEVC を映像として出せない (標準の再生部品では
+        // 音だけになる)。その旨だけ知らせる。
+        startResolutionInFlight = false
+        clearStartLoadingMessage()
+        messageLabel.text = "このビルドには H.265 / HEVC 再生の部品が組み込まれていません。"
+#endif
+    }
+
+    /// 中継の用意を待つ間、知らせ欄が空いていれば読み込み中を出す
+    /// (続きから再生する等の知らせが出ているときは、そちらを優先する)。
+    private func showStartLoadingMessage() {
+        if (messageLabel.text ?? "").isEmpty {
+            messageLabel.text = Self.startLoadingMessage
+        }
+    }
+
+    /// 読み込み中の知らせを出していたら消す
+    /// (他の知らせに替わっていたら触らない)。
+    private func clearStartLoadingMessage() {
+        if messageLabel.text == Self.startLoadingMessage {
+            messageLabel.text = nil
+        }
+    }
+
+    /// 開始の締め (どちらの仕組みでも共通)。
+    /// CM自動スキップの判定はこの開始位置から見張り、再生を始めて、
+    /// ロック画面の表示とセッション維持を仕掛ける。
+    private func finishStartPlayback(at seconds: Double) {
+        lastObservedPosition = seconds
+        // コメントの表示も開始位置に合わせる (その位置より前のコメントは流さない)。
+        commentOverlay.reset(to: seconds)
+        // 共通の視聴履歴への書き戻しの起点を、この開始に合わせる
+        // (Web 版もプレイヤーを作るたびに30秒の数え直しになる)。
+        let now = Date().timeIntervalSince1970
+        playbackOpenedAt = now
+        lastHistorySyncAt = now
+        scheduleHistoryRegistration()
+        // 開始の用意を待つ間に止める操作があった場合は、再生を始めず
+        // 止めたままにする (画質の切り替えなどで、止めていたものを
+        // 作り直したときの扱いを、開始が非同期になっても保つため)。
+        if pendingStartPause {
+            pendingStartPause = false
+        } else {
+            playAtCurrentRate()
+        }
+        updatePlayPauseIcon()
+        updateNowPlaying()
+        startKeepAlive()
+        scheduleHideControls()
+    }
+
+    /// 端末内モードの開始。端末内の MP4 を標準の再生部品で再生する。
+    /// keep-alive・中継・画質切り替えは無く、小窓再生 (PiP) は
+    /// 通常の AVPlayer 経路と同じく使える。字幕は副ファイルから
+    /// 読み込んで、既存の字幕の仕組みへ流し込む。
+    private func startOfflinePlayback(at seconds: Double) {
+#if canImport(MobileVLCKit)
+        teardownVLCPlayback()
+#endif
+        guard let record = offlineRecord,
+              let url = OfflineVideoLibrary.shared.videoURL(for: record) else {
+            messageLabel.text = "端末内のファイルが見つかりませんでした。"
+            return
+        }
+        startAVPlayback(asset: AVURLAsset(url: url), at: seconds)
+        // 字幕は、再生部品の用意 (字幕の蓄えの初期化を含む) が終わった
+        // あとで副ファイルから流し込む。
+        loadOfflineCaptions()
+        pendingRelayRetryPosition = nil
+        finishOfflineStartPlayback(at: seconds)
+    }
+
+    /// 端末内モードの開始の締め。配信セッションの維持 (keep-alive) は
+    /// 行わない。それ以外は通常の開始の締めと同じ (コメントの表示位置、
+    /// 視聴履歴への書き戻しの起点、再生の開始、ロック画面の表示)。
+    private func finishOfflineStartPlayback(at seconds: Double) {
+        lastObservedPosition = seconds
+        commentOverlay.reset(to: seconds)
+        let now = Date().timeIntervalSince1970
+        playbackOpenedAt = now
+        lastHistorySyncAt = now
+        scheduleHistoryRegistration()
+        if pendingStartPause {
+            pendingStartPause = false
+        } else {
+            playAtCurrentRate()
+        }
+        updatePlayPauseIcon()
+        updateNowPlaying()
+        scheduleHideControls()
+    }
+
+    /// 字幕の副ファイルを読み、包みを字幕の本体へ入れる。
+    /// 副ファイルの読み解きは1回だけだが、包みの流し込みは開始の
+    /// たびに行う (再生部品の用意で字幕の蓄えが初期化されるため)。
+    /// 包みはすべて入れておき、再生位置に合わせた流し込みは字幕の
+    /// 本体側 (update) が行う。シークでの流し直しも本体側の仕組みで
+    /// 効く。
+    /// 副ファイルの正は「字幕だけの小さな TS」で、配信の字幕と
+    /// 同じ取り出し方 (TSID3Extractor) で包みと時刻印を取り出す。
+    /// 時刻は TS の時刻印のまま扱う。TS として包みが取れなかった
+    /// 場合は、読み分けとして JSON 形式の読み方へ落とす。
+    private func loadOfflineCaptions() {
+        guard let record = offlineRecord else { return }
+        if !offlineCaptionsLoaded {
+            offlineCaptionsLoaded = true
+            if let url = OfflineVideoLibrary.shared.captionsURL(for: record),
+               let data = try? Data(contentsOf: url) {
+                let extractor = TSID3Extractor()
+                extractor.feed(data)
+                extractor.finish()
+                offlineCaptionPackets = extractor.captionPackets
+                offlineCaptionVideoFirstPTS = extractor.videoFirstPTS
+                if offlineCaptionPackets.isEmpty {
+                    offlineCaptionCues = ConvertedCaptionsParser.parse(data)
+                }
+            }
+        }
+        guard !offlineCaptionPackets.isEmpty || !offlineCaptionCues.isEmpty else { return }
+        captionEngine.resetForNewPlayback()
+        if !offlineCaptionPackets.isEmpty {
+            captionEngine.ingestOfflinePackets(
+                offlineCaptionPackets, videoFirstPTS: offlineCaptionVideoFirstPTS)
+        } else {
+            for cue in offlineCaptionCues {
+                captionEngine.ingest(
+                    position: cue.time,
+                    payload: ConvertedCaptionsParser.unwrapPayload(cue.payload))
+            }
+        }
+        refreshCaptions()
+    }
+
+    /// 視聴履歴への登録用タイマー。Web 版と同じく、視聴画面を開いて
+    /// 30秒経ったら履歴に登録する (登録自体は WatchedHistorySync 側で、
+    /// 既に項目があれば位置の更新として処理される)。
+    private func scheduleHistoryRegistration() {
+        historyRegistrationTimer?.invalidate()
+        historyRegistrationTimer = nil
+        guard WatchedHistorySync.isEnabled, !recordingInProgress else { return }
+        historyRegistrationTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            let current = currentPosition()
+            guard current.isFinite else { return }
+            runHistorySync(current: current, registerIfNeeded: true)
+        }
+    }
+
+    /// 指定した画質・区分の組み合わせが H.265 / HEVC かどうか。
+    /// 判定は、サーバーへ実際に渡す画質名の組み立て (SettingsStore.apiQuality)
+    /// を正本にし、"-hevc" が付く経路かどうかで見る (通信節約がオンのとき)。
+    private func isHEVCQuality(_ base: String, profile: PlaybackProfile) -> Bool {
+        SettingsStore.shared.apiQuality(base: base, media: .video, profile: profile)
+            .contains("-hevc")
+    }
+
+    /// AVPlayer 経路の開始 (従来どおり)。
+    /// 渡す材料 (asset) は呼び出し側で用意する。中継が必須の方式では、
+    /// 中継の URL を非同期に解決してから材料を作って渡す (用意が
+    /// できなかった場合は、呼び出し側が失敗として知らせる)。
+    private func startAVPlayback(asset: AVURLAsset, at seconds: Double) {
+        let item = AVPlayerItem(asset: asset)
+        // 字幕データの受け取り口を、この再生項目へ付ける。
+        attachCaptionMetadataOutput(to: item)
+        // 再生が終わったことを知る見張り (次の話の自動再生と、
+        // 追いかけ再生の先端到達の扱いに使う)。項目を作り直すたびに
+        // 見張りも付け替える。
+        if let itemEndObserver {
+            NotificationCenter.default.removeObserver(itemEndObserver)
+        }
+        itemEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+        ) { [weak self] _ in
+            self?.handlePlaybackEnded()
+        }
+        // 読み込みに失敗したら、真っ黒のまま無言にせず、その旨を表示する。
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            DispatchQueue.main.async {
+                // 実行される時点で今の再生項目が別のものに替わっていたら、
+                // 古い項目の失敗を今の再生の失敗として表示しない。
+                guard let self, !self.didLeaveScreen,
+                      self.player?.currentItem === item else { return }
+                // fMP4 経路の開始失敗には受け皿がある (少し待ってからの
+                // 取り直しと、従来の VLC 経路への落ち方)。そちらで
+                // 扱えたら、ここでは失敗表示にしない。
+                if self.handleFMP4StartFailureIfNeeded() { return }
+                self.messageLabel.text = "再生を開始できませんでした。"
+            }
+        }
+        if let player {
+            player.replaceCurrentItem(with: item)
+        } else {
+            let newPlayer = AVPlayer(playerItem: item)
+            // 既定の動きでは、止まりにくくなるまで映像がたまるのを
+            // 待ってから再生が始まるため、出だしが遅くなる。届いた
+            // 分から再生を始め、貯めは再生と同時に進める形にする
+            // (貯めの量そのものは変えていない)。
+            newPlayer.automaticallyWaitsToMinimizeStalling = false
+            newPlayer.actionAtItemEnd = .pause
+            player = newPlayer
+            let layer = AVPlayerLayer(player: newPlayer)
+            layer.videoGravity = .resizeAspect
+            layer.frame = surfaceView.bounds
+            // 音声のみの最中に仕組みが切り替わって作り直された場合も、
+            // 映像を出したままにしない (切り替え側が隠すのは既存の層だけのため)。
+            layer.isHidden = audioOnly
+            surfaceView.layer.addSublayer(layer)
+            playerLayer = layer
+            // 小窓再生の受け口は、映像の層と一緒に用意する
+            // (層が替わらない作り直しでは、受け口もそのまま使う)。
+            setupPictureInPictureIfPossible(layer: layer)
+            // 字幕の重ね物は、後から足した映像の層より上に保つ。
+            surfaceView.bringSubviewToFront(captionOverlayView)
+            timeObserver = newPlayer.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+                queue: .main
+            ) { [weak self] _ in
+                self?.updateProgress()
+            }
+            // 一時停止中は上の定期観測が進まないため、再生状態の変化はこちらでも拾い、
+            // 画面内のボタンとロック画面の表示を追随させる。
+            timeControlObservation = newPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+                guard let self else { return }
+                self.updatePlayPauseIcon()
+                self.updateNowPlaying()
+                // 再生が実際に始まった合図。始まる前に利用者が指定した
+                // 移動があれば、ここで反映する (開始位置の復元より優先)。
+                // セッションの作り直しで復旧した場合に、古い失敗表示が
+                // 残っていたら消す (VLCKit 経路の扱いに揃える)。
+                if newPlayer.timeControlStatus == .playing {
+                    self.playbackDidStart = true
+                    if let pendingSeek = self.pendingPreStartSeek {
+                        self.pendingPreStartSeek = nil
+                        // fMP4 経路の試みでは、進み具合の判定の基準を
+                        // 実際に移った先へ合わせる (移動先へ飛んだ
+                        // だけで「始まった」ことにしないため)。
+                        if self.fmp4StartContext?.startCount == self.startPlaybackCount {
+                            self.fmp4AttemptStartPosition = pendingSeek
+                        }
+                        self.seek(to: pendingSeek)
+                    }
+                    if self.messageLabel.text == "再生を開始できませんでした。" {
+                        self.messageLabel.text = nil
+                    }
+                }
+                // 画質の切り替え後に再生が再開したら、切り替え完了時点の
+                // 書き戻しを行う (開始時点で書き戻したのと同じ値を、
+                // 完了の合図としてもう一度保存する)。
+                if newPlayer.timeControlStatus == .playing,
+                   let pending = self.pendingQualityWriteBack,
+                   pending == self.quality {
+                    SettingsStore.shared.setStreamingQuality(pending, media: .video, profile: self.profile)
+                    self.pendingQualityWriteBack = nil
+                }
+            }
+        }
+        if seconds > 0 {
+            player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+        }
+    }
+
+#if canImport(MobileVLCKit)
+    /// VLCKit 経路の開始。プレイリストを VLC に渡す
+    /// (TS に入った HEVC を読み解けるのはこちら)。
+    /// 描き先は常に映像の枠 (surfaceView)。全画面はこの画面の中の
+    /// 状態で、枠の置き場所は変わらないため、そのまま全画面に出る。
+    ///
+    /// 渡す URL は、アプリ内の中継 (StreamRelayServer) 経由にする。
+    /// VLCKit には再生の取りに行く処理へ任意のヘッダーを付ける公式の
+    /// 入口が無く、Cloudflare Access の合言葉が HLS の分割ファイルに
+    /// 付かないため、外回線では開始すらできない (0.24 で実機確認済み)。
+    /// 中継が合言葉付きで取りに行き、プレイリスト内の URL も中継経由に
+    /// 書き換える。中継の URL の解決は、呼び出し側 (startPlayback) が
+    /// 非同期に行ってから渡す。中継が必須でない構成で中継が使えない
+    /// ときは元の URL (url) に落ち、中継が必須の構成で用意ができて
+    /// いないときは、呼び出し側が失敗として知らせる (ここへは来ない)。
+    /// メディアオプションの ":http-header" は、中継を使わない場合の
+    /// 補いとして残す (効くかどうかは libVLC 側の実装次第で、単独では
+    /// 分割ファイルまで届かないことが分かっている)。
+    private func startVLCPlayback(url: URL, relayedURL: URL?, at seconds: Double) {
+        teardownAVPlayback()
+        // 前の再生部品を止める処理は裏へ渡す (止める呼び出しが終わるまで
+        // 待つと、作り直しの間ずっと画面側が固まってしまうため)。
+        if let oldPlayer = vlcPlayer {
+            vlcPlayer = nil
+            stopVLCPlayerInBackground(oldPlayer)
+        }
+        vlcTimeTimer?.invalidate()
+        vlcStartWatchdog?.invalidate()
+        vlcStartWatchdog = nil
+        vlcDidStartPlaying = false
+        vlcResumeAfterSeek = false
+        let vlc = VLCMediaPlayer()
+        vlc.delegate = self
+        // 描き先は常に surfaceView (全画面でも置き場所は変わらない)。
+        vlc.drawable = surfaceView
+        let media = VLCMedia(url: relayedURL ?? url)
+        // 受け取りの溜めは録画用の多めの値にする (先読みを厚くして
+        // 止まりにくくするため。値の根拠は vlcRecordedNetworkCaching の定義側)。
+        media.addOption(":network-caching=\(Self.vlcRecordedNetworkCaching)")
+        // 続きの開始位置は、再生が始まってから移るのではなく、最初から
+        // 再生部品へ渡す (先頭から一瞬再生されてから飛ぶ、という
+        // 動きがなくなる)。字幕は、中継が区切りファイルから取り出す
+        // 映像の時刻印で位置を合わせる作りのため、途中から始めても
+        // 合い方は崩れない (プレイリストは今までどおり先頭から
+        // 中継を通り、区切りの長さも全部渡る)。
+        if seconds > 0 {
+            media.addOption(":start-time=\(seconds)")
+        }
+        if audioOnly {
+            media.addOption(":no-video")
+        }
+        // 認証の合言葉をヘッダーとして付ける
+        // (中継を使わない場合の補い。上のコメント参照)。
+        for (key, value) in SettingsStore.shared.serverAuthHeaders {
+            media.addOption(":http-header=\(key): \(value)")
+        }
+        vlc.media = media
+        vlcPlayer = vlc
+        // 字幕: 蓄えを空にし直し、アプリ内の中継へ抜き取り口を登録する。
+        // 中継は、プレイリストを通すときに区切りの長さを、区切りファイルを
+        // 通すときに中身から取り出した字幕の包みを、こちらへ渡してくれる
+        // (再生そのものには触れない)。渡し先ではメイン側で受ける。
+        captionEngine.resetForNewPlayback()
+        let captionVideoID = program.id
+        StreamRelayServer.shared.setCaptionTap(StreamRelayServer.CaptionTap(
+            pathMarker: "/api/streams/video/\(captionVideoID)/",
+            onPlaylist: { [weak self] durations in
+                DispatchQueue.main.async {
+                    self?.captionEngine.ingestRelayPlaylist(durations: durations)
+                }
+            },
+            onSegment: { [weak self] sequence, packets, videoFirstPTS in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.captionEngine.ingestRelaySegment(
+                        sequence: sequence, packets: packets, videoFirstPTS: videoFirstPTS)
+                    self.refreshCaptions()
+                }
+            }))
+        // 開始の見張り: 30秒たっても再生が始まらなければ、その旨を表示する
+        // (エラー状態になった場合はデリゲート側でもっと早く表示する)。
+        // サーバーが混んでいて最初の分割ファイルが遅いことがあるため、
+        // 短すぎる見張りは誤って表示してしまう。30秒はその境目。
+        vlcStartWatchdog = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
+            guard let self, let vlcPlayer = self.vlcPlayer, !self.vlcDidStartPlaying else { return }
+            if vlcPlayer.state != .playing && vlcPlayer.state != .paused {
+                self.messageLabel.text = "再生を開始できませんでした。"
+            }
+        }
+        // 開始位置の控え (デリゲート側で、":start-time" の指定が効いて
+        // いなかった場合の受け皿として使う)。
+        vlcPendingStartPosition = seconds > 0 ? seconds : nil
+        // 前の再生で保留していた開始位置の補正は、新しい開始では
+        // 意味を持たないため破棄する。
+        vlcPendingStartCorrection = nil
+        // 進み具合の見張りは 0.5 秒ごとのタイマーで行う
+        // (AVPlayer の定期観測にあたる)。
+        vlcTimeTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.updateProgress()
+        }
+    }
+
+    /// VLC の再生部品を止める。止める呼び出しは、終わるまで呼び出し側の
+    /// 処理が返ってこない形のため、画面の切り替わりや作り直しの最中など
+    /// 画面側の処理の中で呼ぶと、その間ずっと画面が固まってしまう。
+    /// 部品への参照を呼び出し側で先に手放したうえで、止める処理自体は
+    /// 裏へ渡し、画面側はすぐ返るようにする。
+    private func stopVLCPlayerInBackground(_ player: VLCMediaPlayer) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            player.stop()
+        }
+    }
+
+    /// VLCKit 経路の後片付け。
+    private func teardownVLCPlayback() {
+        // 字幕の抜き取り口も解除する (中継は他の再生と共用ため、
+        // 残しておくと関係ない経路でも読み取りが続いてしまう)。
+        StreamRelayServer.shared.setCaptionTap(nil)
+        vlcTimeTimer?.invalidate()
+        vlcTimeTimer = nil
+        vlcStartWatchdog?.invalidate()
+        vlcStartWatchdog = nil
+        vlcPendingStartPosition = nil
+        vlcPendingStartCorrection = nil
+        vlcResumeAfterSeek = false
+        if let oldPlayer = vlcPlayer {
+            vlcPlayer = nil
+            stopVLCPlayerInBackground(oldPlayer)
+        }
+    }
+
+    /// VLCKit 経路の移動。VLC の位置は全体に対する割合で指定する。
+    /// 全体の長さは VLC が読み取った長さを優先し、取れないときは
+    /// 番組の長さで代用する。
+    private func vlcSeek(to seconds: Double) {
+        guard let vlcPlayer else { return }
+        let length = vlcLengthSeconds
+        let denom = (length.isFinite && length > 0) ? length : effectiveDuration
+        guard denom > 0 else { return }
+        let clamped = max(0, min(seconds, denom))
+        vlcPlayer.position = Float(clamped / denom)
+    }
+
+    /// VLC が読み取った全体の長さ (秒)。取れないときは NaN。
+    private var vlcLengthSeconds: Double {
+        guard let vlcPlayer, let media = vlcPlayer.media else { return .nan }
+        let ms = media.length.intValue
+        return ms > 0 ? Double(ms) / 1000 : .nan
+    }
+#endif
+
+    /// 字幕データの受け取り口を、AVPlayer の再生項目へ付ける。
+    /// 届いた包みはファイル末尾の受け取り側で字幕の本体へ渡す。
+    /// 再生を作り直すたびに、字幕の蓄えも空にし直す。
+    private func attachCaptionMetadataOutput(to item: AVPlayerItem) {
+        captionEngine.resetForNewPlayback()
+        let output = AVPlayerItemMetadataOutput(identifiers: nil)
+        output.setDelegate(self, queue: .main)
+        item.add(output)
+        captionMetadataOutput = output
+    }
+
+    /// AVPlayer 経路の後片付け。
+    private func teardownAVPlayback() {
+        // 小窓再生の受け口も外す。最中なら先に終える (映像の層が
+        // 無くなるため、そのままでは小窓だけ残ってしまう)。
+        if let pipController {
+            if pipController.isPictureInPictureActive {
+                pipController.stopPictureInPicture()
+            }
+            self.pipController = nil
+        }
+        updatePiPButton()
+        if let itemEndObserver {
+            NotificationCenter.default.removeObserver(itemEndObserver)
+            self.itemEndObserver = nil
+        }
+        if let player, let timeObserver {
+            player.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
+        player?.pause()
+        player = nil
+        playerLayer?.removeFromSuperlayer()
+        playerLayer = nil
+        // 字幕データの受け取り口も外す (蓄えは次の再生の開始で空にする)。
+        captionMetadataOutput = nil
+    }
+
+    /// 別の画面へ進んで戻ってきたときに、片付け済みの再生を作り直す。
+    /// 離れる直前の位置から再開し、離れる前に止めていた場合は
+    /// 作り直したあとも止めたままにする。コメントの流れる表示と
+    /// ロック画面の受け口も、画面を開いたときと同じように用意し直す。
+    private func resumePlaybackAfterReturn() {
+        commentOverlay.start()
+        beginNowPlaying()
+        // 追いかけ再生の先端追従は、離れるときに止めている。戻ってきたら
+        // 最新の録画状態を取り直し、まだ録画中なら追従を復旧する。
+        // 離れている間に録画が終わっていたら、通常の録画へ移行する。
+        // 端末内モードでは録画状態の取り直しはしない (追いかけ再生に
+        // ならないため)。
+        let generation = playbackGeneration
+        let videoID = program.id
+        if !isOfflineMode {
+            Task { [weak self] in
+            guard let self else { return }
+            let latest = await APIClient.shared.fetchVideo(videoID: videoID)
+            // 取り直しの間にまた画面を離れていたら、何もしない
+            // (離れた先の状態は、戻ったときの取り直しが扱う)。
+            guard !self.didLeaveScreen, self.playbackGeneration == generation else { return }
+            if let latest {
+                if latest.isRecording {
+                    if self.recordingInProgress {
+                        self.chaseFollowActive = true
+                        self.chaseLastStatusPollAt = Date().timeIntervalSince1970
+                        self.chaseStallSince = 0
+                    }
+                } else if self.recordingInProgress {
+                    self.handleRecordingFinished()
+                }
+            } else if self.recordingInProgress {
+                // 状態を取り直せなかったときは、録画中だった見込みの
+                // まま追従を暫定で戻す。そのままでは通常の状態確認が
+                // 追従を前提にしていて二度と試されず、追従が戻らない
+                // ままになるため。次の状態確認 (間隔を待たずに行う)
+                // で、録画が終わっていれば通常の録画へ移行する。
+                self.chaseFollowActive = true
+                self.chaseLastStatusPollAt = 0
+                self.chaseStallSince = 0
+            }
+            }
+        }
+        startPlayback(at: positionBeforeLeave)
+        if !wasPlayingBeforeLeave {
+            pauseEngine()
+            updatePlayPauseIcon()
+        }
+        // おやすみタイマー (分数指定) の刻みが止まっていたら回し直す。
+        if sleepTimerRemainingSeconds != nil, sleepTimerTicker == nil {
+            sleepTimerTicker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                self?.tickSleepTimer()
+            }
+        }
+    }
+
+    private func stopPlayback() {
+        playbackGeneration += 1
+        // fMP4 の開始失敗の取り直しの予約と控えも消す (離れたあとに
+        // 古い開始の受け皿が動かないようにするため)。
+        fmp4RetryWorkItem?.cancel()
+        fmp4RetryWorkItem = nil
+        fmp4StartContext = nil
+        fmp4StartWatchdog?.invalidate()
+        fmp4StartWatchdog = nil
+        commentOverlay.stop()
+        cancelAutoplayCountdown()
+        fastSeekBackController.invalidate()
+        fastSeekForwardController.invalidate()
+        chaseFollowActive = false
+        stopSleepTimerTicker()
+        stopKeepAlive()
+        pendingPreStartSeek = nil
+        seekDisplayTarget = nil
+        seekDisplayDeadline = nil
+        historyRegistrationTimer?.invalidate()
+        historyRegistrationTimer = nil
+        // 離れるときは最後の再生位置を報告する (Web 版が破棄時に報告するのと同じ)。
+        if hasActiveEngine {
+            let current = currentPosition()
+            // 戻ってきたときの作り直し用に、位置と再生中だったかを控える。
+            if current.isFinite {
+                positionBeforeLeave = current
+                wasPlayingBeforeLeave = isCurrentlyPlaying()
+            }
+            // 端末内モードでは、最後の位置を端末内の控えへ書く
+            // (サーバーの視聴状態への報告はしない)。
+            if isOfflineMode, current.isFinite {
+                OfflineVideoLibrary.shared.updatePosition(
+                    videoID: program.id, position: current, updatedAt: Date())
+            }
+            // 送るのは、いまの位置と、まだ送れていない到達最大位置の
+            // 大きい方。定期報告が失敗したあと巻き戻して離れても、
+            // 到達した最大位置が失われないようにするため。
+            let reportTarget = max(current, maxUnreportedPosition)
+            if !isOfflineMode, current.isFinite, reportTarget > lastReportedPosition {
+                // 送れたときだけ「報告済みの位置」を進める。定期報告が
+                // 失敗していた場合も、ここで最後の位置が送り直される。
+                let videoID = program.id
+                Task { [weak self] in
+                    if (try? await APIClient.shared.reportWatched(
+                        videoID: videoID, position: reportTarget)) != nil {
+                        guard let self else { return }
+                        self.lastReportedPosition = max(self.lastReportedPosition, reportTarget)
+                        if self.maxUnreportedPosition <= reportTarget {
+                            self.maxUnreportedPosition = -1
+                        }
+                    }
+                }
+            }
+            // 共通の視聴履歴にも最後の位置を書き戻す (Web 版が破棄時に
+            // 履歴の位置を更新するのと同じ)。視聴状態への報告とは別系統。
+            if current.isFinite, WatchedHistorySync.isEnabled, !recordingInProgress {
+                // まだ送られていない古い定期保存が、この最後の保存より
+                // 後から送られて上書きしないよう、世代を進めて無効にする。
+                historySyncEpoch += 1
+                let videoID = program.id
+                let registerIfNeeded = Date().timeIntervalSince1970 - playbackOpenedAt >= 30
+                Task {
+                    await WatchedHistorySync.syncPosition(
+                        videoID: videoID, position: current, registerIfNeeded: registerIfNeeded)
+                }
+            }
+        }
+#if canImport(MobileVLCKit)
+        teardownVLCPlayback()
+#endif
+        teardownAVPlayback()
+        NowPlayingManager.shared.end(owner: self)
+    }
+
+    /// 再生中は定期的に keep-alive を送り、サーバー側のセッションを維持する。
+    /// 最初の1回は少し置いてから送る。開始直後は、再生部品がまだ再生
+    /// リストを取りに行っておらず、サーバー側にセッションができて
+    /// いないため、その時点で送っても無効になる。以前は開始直後＋
+    /// 10秒ごとで、実質の初回がサーバー側の持ち時間 (約10秒) とほぼ
+    /// 重なり、サーバー側の用意が遅れたときにセッションが先に切れて
+    /// 再生が固まっていた。間隔は持ち時間の半分 (5秒) にし、1回の
+    /// 失敗や遅れがあっても、次が持ち時間のうちに届くようにしている。
+    private func startKeepAlive() {
+        stopKeepAlive()
+        keepAliveConsecutiveFailures = 0
+        keepAliveFirstTimer = Timer.scheduledTimer(
+            withTimeInterval: Self.keepAliveFirstDelay, repeats: false
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.sendKeepAlive()
+            self.keepAliveTimer = Timer.scheduledTimer(
+                withTimeInterval: Self.keepAliveInterval, repeats: true
+            ) { [weak self] _ in
+                self?.sendKeepAlive()
+            }
+        }
+    }
+
+    /// セッション維持の合図を止める。
+    private func stopKeepAlive() {
+        keepAliveFirstTimer?.invalidate()
+        keepAliveFirstTimer = nil
+        keepAliveTimer?.invalidate()
+        keepAliveTimer = nil
+    }
+
+    private func sendKeepAlive() {
+        let videoID = program.id
+        let quality = quality
+        let profile = profile
+        let sentSessionID = sessionID
+        Task { [weak self] in
+            let accepted = await APIClient.shared.keepAlive(
+                videoID: videoID, quality: quality, profile: profile, sessionID: sentSessionID)
+            guard let self else { return }
+            self.handleKeepAliveResult(accepted, sessionID: sentSessionID)
+        }
+    }
+
+    /// 合図の結果を受ける。成功したら失敗の数えを戻す。失敗が続いたら、
+    /// セッションが切れたものとして扱う。以前は結果を捨てていたため、
+    /// 切れてもアプリは気づけず、再生中の見た目のまま固まっていた。
+    private func handleKeepAliveResult(_ accepted: Bool, sessionID sentSessionID: String) {
+        // 別のセッションに切り替わったあとや、画面を離れたあとに遅れて
+        // 届いた結果は、今の再生のものとして扱わない。
+        guard !didLeaveScreen, sentSessionID == sessionID else { return }
+        if accepted {
+            keepAliveConsecutiveFailures = 0
+            return
+        }
+        keepAliveConsecutiveFailures += 1
+        guard keepAliveConsecutiveFailures >= Self.keepAliveFailureLimit else { return }
+        if !keepAliveRecoveryAttempted {
+            keepAliveRecoveryAttempted = true
+            rebuildDeadSession()
+        } else if !keepAliveDeadNotified {
+            // 作り直しても合図が届かないままなら、それ以上は繰り返さず、
+            // 切れたことを知らせる (開始前の失敗表示は、開始の見張りと
+            // 文面を揃える)。
+            keepAliveDeadNotified = true
+            messageLabel.text = playbackDidStart
+                ? "再生中にサーバーとの接続が切れました。"
+                : "再生を開始できませんでした。"
+        }
+    }
+
+    /// 切れたセッションを作り直して、再生をやり直す。
+    /// 位置は、いまの再生位置 (開始前なら、利用者が指定した移動先が
+    /// あればそちら) を使う。止めていた場合は、作り直した後も止めた
+    /// ままにする。
+    private func rebuildDeadSession() {
+        let intentPlaying = playbackIntentPlaying
+        let position = pendingPreStartSeek ?? currentPosition()
+        pendingPreStartSeek = nil
+        // 古いセッション向けの合図は止める (新しい開始の締めで、新しい
+        // セッション向けに仕掛け直される)。
+        stopKeepAlive()
+        sessionID = UUID().uuidString
+        // 前の失敗表示は消し、開始側の読み込み表示に任せる。
+        messageLabel.text = nil
+        startPlayback(at: position.isFinite ? position : 0, isSessionRecovery: true)
+        if !intentPlaying {
+            pauseEngine()
+            updatePlayPauseIcon()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // 映像の高さ: 幅なりの 16:9 が情報欄の最低限 (120pt) を残して収まるならそのまま、
+        // 収まらない (主に横向き) なら収まる高さまで縮める。
+        // 映像自体は resizeAspect で全体が収まるため、切れることはない。
+        // 全画面の間は高さの決まり自体を外しているため、ここでは触らない。
+        if !isFullscreen, let heightConstraint = videoHeightConstraint {
+            let ideal = view.bounds.width * 9.0 / 16.0
+            let available = view.bounds.height
+                - view.safeAreaInsets.top
+                - view.safeAreaInsets.bottom
+                - 120
+            let target = max(120, min(ideal, available))
+            if abs(heightConstraint.constant - target) > 0.5 {
+                heightConstraint.constant = target
+            }
+        }
+        // 映像の層は常に映像の枠の中にあり、枠の大きさに合わせる
+        // (全画面で枠が広がったときも同じ)。
+        if playerLayer?.superlayer === surfaceView.layer {
+            playerLayer?.frame = surfaceView.bounds
+        }
+        bandView.setNeedsDisplay()
+        // 全画面で設定パネルを開いている間は、高さの上限 (画面の
+        // 55%) を画面の大きさに追いつかせる (回転で高さが変わるため)。
+        if isFullscreen, settingsPanelOpen,
+           let heightConstraint = settingsPanelOverlayHeightConstraint {
+            let target = min(panelContentHeight, view.bounds.height * 0.55)
+            if abs(heightConstraint.constant - target) > 0.5 {
+                heightConstraint.constant = target
+            }
+        }
+        // 全画面でないときに縦向きと横向きを行き来したら、設定
+        // パネルの置き方 (下寄せ/固定) も画面の形に合わせて
+        // 決め直す。開いている間だけが対象 (閉じている間は、次に
+        // 開くときに決め直される)。
+        if !isFullscreen, settingsPanelOpen,
+           settingsPanelUsesBottomPlacement != settingsPanelBottomApplied {
+            applySettingsPanelPlacement()
+        }
+        // クロップの変形は枠の大きさで決まるため、配置のたびに
+        // 掛け直す (回転や全画面の切り替えで大きさが変わるため)。
+        applyCropTransform()
+    }
+
+    // MARK: - 再生の仕組みによらない読み取り口
+
+    /// どちらかの仕組みで再生の用意ができているか。
+    private var hasActiveEngine: Bool {
+        if player != nil { return true }
+#if canImport(MobileVLCKit)
+        if vlcPlayer != nil { return true }
+#endif
+        return false
+    }
+
+    /// 現在の再生位置 (秒)。
+    private func currentPosition() -> Double {
+#if canImport(MobileVLCKit)
+        if let vlcPlayer {
+            let ms = vlcPlayer.time.intValue
+            return ms > 0 ? Double(ms) / 1000 : 0
+        }
+#endif
+        return player?.currentTime().seconds ?? 0
+    }
+
+    /// いま再生中かどうか。
+    private func isCurrentlyPlaying() -> Bool {
+#if canImport(MobileVLCKit)
+        if let vlcPlayer { return vlcPlayer.isPlaying }
+#endif
+        return (player?.rate ?? 0) != 0
+    }
+
+    /// ロック画面の表示に渡す再生速度 (止まっているときは 0)。
+    private func currentRateValue() -> Double {
+#if canImport(MobileVLCKit)
+        if let vlcPlayer {
+            return vlcPlayer.isPlaying ? Double(vlcPlayer.rate) : 0
+        }
+#endif
+        return Double(player?.rate ?? 0)
+    }
+
+    /// 再生側が読み取った全体の長さ (秒)。定まらないときは NaN
+    /// (録画中の追いかけ再生では HLS 側の長さが定まらないため)。
+    private var currentItemDurationSeconds: Double {
+#if canImport(MobileVLCKit)
+        if vlcPlayer != nil { return vlcLengthSeconds }
+#endif
+        return player?.currentItem?.duration.seconds ?? .nan
+    }
+
+    // MARK: - 進み具合の表示
+
+    /// シークバーの最大値。HLS 側の長さが取れればそれ、取れなければ番組の長さを使う
+    /// (録画中の追いかけ再生では HLS 側の長さが定まらないため)。
+    private var effectiveDuration: Double {
+        let d = currentItemDurationSeconds
+        if d.isFinite, d > 0 {
+            return d
+        }
+        return program.duration
+    }
+
+    /// 表示を飛び先に合わせる控えが効いている間は、その位置を返す。
+    /// 再生部品の実位置が飛び先へ近づいたら (または待ちの期限が
+    /// 過ぎたら) 控えを解いて nil を返す (実位置を表示する)。
+    private func activeSeekDisplayTarget(realPosition: Double) -> Double? {
+        guard let target = seekDisplayTarget else { return nil }
+        if abs(realPosition - target) <= 2
+            || Date() > (seekDisplayDeadline ?? .distantPast) {
+            seekDisplayTarget = nil
+            seekDisplayDeadline = nil
+            return nil
+        }
+        return target
+    }
+
+    /// 時刻表示を「現在時刻 / 全体の長さ」の1つの文字列へ組み直す。
+    /// 区切りの前後は文字列の中の半角スペース1つで固定のため、
+    /// 秒・分・時の桁数が増えても間隔は広がらない。
+    private func refreshTimeDisplay() {
+        playbackTimeLabel.text = "\(timeCurrentText) / \(timeDurationText)"
+    }
+
+    private func updateProgress() {
+        guard hasActiveEngine else { return }
+        updateCaptureButton()
+        let current = currentPosition()
+        if current.isFinite {
+            // fMP4 経路の試みでは、位置の進み具合から「始まった」
+            // 印を立てる (開始失敗の受け皿の条件に使う)。
+            refreshFMP4ProgressMark()
+            // 表示は、利用者が指定した移動先に合わせる。再生が始まる
+            // 前は開始前の移動先、始まってからは飛び先へ移るまでの間
+            // の合わせ分 (再生部品の位置はまだ古いままなので、そのまま
+            // 出すと、止まったまま固まったように見えてしまう)。
+            let displayPosition = (!playbackDidStart ? pendingPreStartSeek : nil)
+                ?? activeSeekDisplayTarget(realPosition: current)
+                ?? current
+            timeCurrentText = TimeFormat.hms(displayPosition)
+            refreshTimeDisplay()
+            if !isScrubbing {
+                let duration = effectiveDuration
+                seekSlider.value = duration > 0 ? Float(displayPosition / duration) : 0
+            }
+            applyCMAutoSkipIfNeeded(current: current)
+            applyDigestSkipIfNeeded(current: current)
+            updateHighlightReel(current: current)
+            updateChaseFollow(current: current)
+            updateCommentListFollow(current: current)
+            // 端末内モードでは、サーバーの視聴状態への報告はしない
+            // (書き戻しは共通の視聴履歴への同期だけにする)。
+            if !isOfflineMode {
+                reportWatchedPositionIfNeeded(current: current)
+            }
+            syncWatchedHistoryIfNeeded(current: current)
+            saveOfflinePositionIfNeeded(current: current)
+            refreshCaptions()
+        }
+        let duration = effectiveDuration
+        let itemDuration = currentItemDurationSeconds
+        timeDurationText = recordingInProgress && !itemDuration.isFinite
+            ? "録画中"
+            : TimeFormat.hms(duration)
+        refreshTimeDisplay()
+        bandView.duration = duration
+        bandView.setNeedsDisplay()
+        updatePlayPauseIcon()
+        updateNowPlaying()
+    }
+
+    /// CM自動スキップ。再生中に CM 区間の開始を跨いだ瞬間だけ、区間の終わりへ飛ばす
+    /// (改造側の仕様確認済み)。シークで区間の真ん中へ入った直後や、区間の中から
+    /// 再開した場合は発動しない。番組最後の区間への特別扱いもしない。
+    private func applyCMAutoSkipIfNeeded(current: Double) {
+        let previous = lastObservedPosition
+        lastObservedPosition = current
+        guard SettingsStore.shared.cmAutoSkip,
+              isCurrentlyPlaying(), !isScrubbing else { return }
+        for section in program.cmSections {
+            // 開始を跨いでいて、区間の中にいて、位置の進みが連続している
+            // (シークの飛びではない) ときだけ発動する。0.5秒間隔のチェックで
+            // 速度2倍でも進みは約1秒なので、2秒を上限にしている。
+            if previous < section.start_time,
+               current >= section.start_time,
+               current < section.end_time,
+               current - previous <= 2.0 {
+                seek(to: section.end_time)
+                break
+            }
+        }
+    }
+
+    /// 端末内モードの再生位置を、端末内の控えへ随時書く (約5秒間隔)。
+    /// オンライン時は、共通の視聴履歴への書き戻し (syncWatchedHistoryIfNeeded)
+    /// も通常と同じ間隔で並行して行われる。
+    private func saveOfflinePositionIfNeeded(current: Double) {
+        guard let record = offlineRecord, current.isFinite else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastOfflinePositionSavedAt >= 5 else { return }
+        lastOfflinePositionSavedAt = now
+        OfflineVideoLibrary.shared.updatePosition(
+            videoID: record.videoID, position: current, updatedAt: Date())
+    }
+
+    /// 共通の視聴履歴への定期的な書き戻し。Web 版のリズムに合わせ、
+    /// 再生中は10秒間隔で位置を更新する (登録は30秒後のタイマー側)。
+    /// 30秒より前は、履歴に項目がある場合だけ更新し、無い場合は
+    /// 手順側で送らずに終わる。失敗しても再生は続ける (利用者には見せない)。
+    private func syncWatchedHistoryIfNeeded(current: Double) {
+        guard WatchedHistorySync.isEnabled, !recordingInProgress else { return }
+        guard isCurrentlyPlaying() else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastHistorySyncAt >= 10 else { return }
+        runHistorySync(current: current, registerIfNeeded: now - playbackOpenedAt >= 30)
+    }
+
+    /// 書き戻しを1回分動かす。動いている間は重ねて動かさない
+    /// (次の間隔で、その時点の位置で送り直される)。
+    /// lastHistorySyncAt は、動かした時点で進める。
+    private func runHistorySync(current: Double, registerIfNeeded: Bool) {
+        guard !historySyncInFlight else { return }
+        historySyncInFlight = true
+        lastHistorySyncAt = Date().timeIntervalSince1970
+        let videoID = program.id
+        let epoch = historySyncEpoch
+        Task { [weak self] in
+            guard let self else { return }
+            // 画面を離れるときの最後の保存で世代が進んでいたら、この
+            // 古い位置の保存は送らない (保存自体は共通の順番待ちで
+            // 直列化されているが、順番待ちに入る前の取りこぼしを防ぐ)。
+            if self.historySyncEpoch == epoch {
+                await WatchedHistorySync.syncPosition(
+                    videoID: videoID, position: current, registerIfNeeded: registerIfNeeded)
+            }
+            self.historySyncInFlight = false
+        }
+    }
+
+    /// 視聴進捗の定期報告。Web 版の報告の間隔に合わせる
+    /// (10秒以上進んだら最大5秒に1回、それ以外も20秒に1回は送る)。
+    /// サーバーは到達した最大位置だけを残すので、戻し見をしても状態は後退しない。
+    private func reportWatchedPositionIfNeeded(current: Double) {
+        // 到達した最大位置は、送れたかどうかによらず控えておく。
+        // 報告が失敗したあと巻き戻すと、いまの位置だけでは最大位置が
+        // 分からなくなり、二度と送られなくなってしまうため。
+        if current.isFinite, current > maxUnreportedPosition {
+            maxUnreportedPosition = current
+        }
+        // 送る位置は、いまの位置ではなく、まだ送れていない最大位置。
+        let target = maxUnreportedPosition
+        guard target > lastReportedPosition else { return }
+        let now = Date().timeIntervalSince1970
+        let advanced = target - lastReportAttemptPosition
+        let elapsed = now - lastReportedAt
+        guard (advanced >= 10 && elapsed >= 5) || (advanced > 0 && elapsed >= 20) else { return }
+        lastReportAttemptPosition = target
+        lastReportedAt = now
+        let videoID = program.id
+        Task { [weak self] in
+            guard let self else { return }
+            if (try? await APIClient.shared.reportWatched(videoID: videoID, position: target)) != nil {
+                // 送れたときだけ「報告済みの位置」を進める。失敗した
+                // 位置は報告済みにならないため、次回の報告や画面を
+                // 離れるときの最後の報告で送り直される。
+                self.lastReportedPosition = max(self.lastReportedPosition, target)
+                if self.maxUnreportedPosition <= target {
+                    self.maxUnreportedPosition = -1
+                }
+            } else {
+                // 失敗したら、試みた位置を送れた位置まで戻しておく。
+                // そうしないと「進んだ量」の判定で進んだことになり、
+                // 間隔が開いても同じ位置が送り直されなくなる。
+                self.lastReportAttemptPosition = self.lastReportedPosition
+            }
+        }
+    }
+
+    private func updatePlayPauseIcon() {
+        // 移動の確定直後で、再生部品がまだ飛び先へ移っている最中は、
+        // 再生の意図がある間は「再生中」の見た目にする (止まったまま
+        // 固まったように見せないため)。
+        let playing = isCurrentlyPlaying()
+            || (playbackIntentPlaying
+                && activeSeekDisplayTarget(realPosition: currentPosition()) != nil)
+        playPauseButton.setImage(
+            UIImage.bundledTemplateIcon(
+                named: playing ? "ic_dplayer_pause" : "ic_dplayer_play", pointSize: 40,
+                fallbackSystemName: playing ? "pause.fill" : "play.fill"),
+            for: .normal
+        )
+        // 止まっている間は操作帯を出したままにする (Web 版も停止中は消えない)。
+        if !playing {
+            setControlsVisible(true)
+        }
+    }
+
+    // MARK: - 操作帯の出し入れ
+
+    @objc private func toggleControls() {
+        setControlsVisible(!controlsVisible)
+        if controlsVisible {
+            scheduleHideControls()
+        }
+    }
+
+    private func setControlsVisible(_ visible: Bool) {
+        // 進み具合の更新のたびに呼ばれるため、状態が変わるときだけ動かす。
+        guard visible != controlsVisible else { return }
+        controlsVisible = visible
+        UIView.animate(withDuration: 0.25) {
+            self.bottomGradient.alpha = visible ? 1 : 0
+            self.controlsContainer.alpha = visible ? 1 : 0
+            self.centerTransport.alpha = visible ? 1 : 0
+            // シークバーも操作帯と一緒に透明度で出し入れする
+            // (つまみは操作表示中だけ出る)。
+            self.seekBarContainer.alpha = visible ? 1 : 0
+            // 全画面の上部帯も、操作帯と一緒に透明度で出し入れする
+            // (全画面でないときは隠したままなので、透明度は効かない)。
+            self.fsTopGradient.alpha = visible ? 1 : 0
+            self.fsTopBar.alpha = visible ? 1 : 0
+        }
+        controlsContainer.isUserInteractionEnabled = visible
+        centerTransport.isUserInteractionEnabled = visible
+        seekBarContainer.isUserInteractionEnabled = visible
+        fsTopBar.isUserInteractionEnabled = visible
+        updateExcitementStripVisibility()
+        if isFullscreen {
+            setNeedsStatusBarAppearanceUpdate()
+        }
+        if !visible {
+            hideTimer?.invalidate()
+            hideTimer = nil
+        }
+    }
+
+    /// 再生中だけ、しばらく触らなければ操作帯を消すタイマーを仕掛け直す。
+    private func scheduleHideControls() {
+        hideTimer?.invalidate()
+        hideTimer = nil
+        guard isCurrentlyPlaying(), !isScrubbing else { return }
+        hideTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
+            self?.setControlsVisible(false)
+        }
+    }
+
+    // MARK: - 再生中の設定パネル
+
+    /// いまの設定パネルが、縦向きの下寄せの置き方になるかどうか
+    /// (全画面でなく、画面が縦長なとき)。
+    private var settingsPanelUsesBottomPlacement: Bool {
+        !isFullscreen && view.bounds.height >= view.bounds.width
+    }
+
+    /// 下寄せの閉じた位置へのずらし (パネルの高さ分だけ下へずらし、
+    /// 画面の下端の外へ出す)。パネルの高さがまだ決まっていない
+    /// ときは、高さの決まりの値から出す。
+    private var settingsPanelBottomClosedOffset: CGFloat {
+        if settingsPanel.bounds.height > 0 {
+            return settingsPanel.bounds.height
+        }
+        if let constant = settingsPanelBottomHeightConstraint?.constant, constant > 0 {
+            return constant
+        }
+        return view.bounds.height * 0.4
+    }
+
+    /// 後ろの暗い覆いが押されたとき (本家と同じく、設定を閉じる)。
+    @objc private func settingsCoverTapped() {
+        closeSettingsPanel()
+    }
+
+    /// 設定ボタンの受け口。開いていれば閉じ、閉じていれば開く。
+    /// 開いている間も再生は背後で続く (画面遷移はしない)。
+    /// クロップの調整パネルが出ている間は、両方まとめて閉じる。
+    @objc private func toggleSettingsPanel() {
+        if cropPanelOpen {
+            closeSettingsPanel()
+            return
+        }
+        if settingsPanelOpen {
+            closeSettingsPanel()
+            return
+        }
+        settingsPanelOpen = true
+        refreshSettingsPanelRows()
+        settingsPanel.isHidden = false
+        applySettingsPanelPlacement()
+        setControlsVisible(true)
+        scheduleHideControls()
+        if settingsPanelUsesBottomPlacement {
+            // 下寄せは、本家と同じく下からせり上がる形で出し、
+            // 後ろの暗い覆いは薄く出しながら重ねる。枠を先に
+            // 確定させてから、閉じた位置のずらしを掛けて動かす
+            // (クロップの調整パネルも同じ枠のため一緒に動く)。
+            view.layoutIfNeeded()
+            let closed = CGAffineTransform(
+                translationX: 0, y: settingsPanelBottomClosedOffset)
+            settingsPanel.transform = closed
+            cropPanel.transform = closed
+            settingsCoverView.alpha = 0
+            UIView.animate(withDuration: 0.25) {
+                self.settingsPanel.transform = .identity
+                self.cropPanel.transform = .identity
+                self.settingsCoverView.alpha = 1
+                self.view.layoutIfNeeded()
+            }
+        } else {
+            UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        }
+    }
+
+    /// 設定パネルを閉じる (パネルの閉じるボタンからも呼ばれる)。
+    /// クロップの調整パネルが出ていれば一緒に閉じる。
+    private func closeSettingsPanel() {
+        guard settingsPanelOpen else { return }
+        settingsPanelOpen = false
+        cropPanelOpen = false
+        if settingsPanelUsesBottomPlacement {
+            // 下寄せは下へ滑らせてから隠し、後ろの暗い覆いも
+            // 一緒に薄く消す。滑り終わる前に開き直されたときは、
+            // 隠す片付けをしない。
+            applySettingsPanelPlacement()
+            let closed = CGAffineTransform(
+                translationX: 0, y: settingsPanelBottomClosedOffset)
+            UIView.animate(withDuration: 0.25, animations: {
+                self.settingsPanel.transform = closed
+                self.cropPanel.transform = closed
+                self.settingsCoverView.alpha = 0
+            }, completion: { _ in
+                guard !self.settingsPanelOpen else { return }
+                self.cropPanel.isHidden = true
+                self.settingsPanel.isHidden = true
+                self.settingsCoverView.isHidden = true
+                self.settingsCoverView.alpha = 1
+            })
+        } else {
+            cropPanel.isHidden = true
+            settingsPanel.isHidden = true
+            applySettingsPanelPlacement()
+            UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        }
+        scheduleHideControls()
+    }
+
+    /// パネルに出ている中身の高さ (クロップの調整パネルを重ねて
+    /// いる間はそちら)。
+    private var panelContentHeight: CGFloat {
+        cropPanelOpen ? cropPanel.contentHeight : settingsPanel.contentHeight
+    }
+
+    /// L字画面のクロップの調整パネルを開く (設定パネルに重ねる)。
+    /// スライダーを動かすと、その場で映像の切り取りが変わる
+    /// (パネル側の onValuesChanged から applyCropTransform が走る)。
+    private func openCropPanel() {
+        cropPanel.setValues(SettingsStore.shared.lshapedScreenCrop)
+        cropPanelOpen = true
+        cropPanel.isHidden = false
+        applySettingsPanelPlacement()
+        setControlsVisible(true)
+        scheduleHideControls()
+        UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+    }
+
+    /// クロップの調整パネルを閉じて、設定パネルに戻る。
+    private func closeCropPanel() {
+        guard cropPanelOpen else { return }
+        cropPanelOpen = false
+        cropPanel.isHidden = true
+        refreshSettingsPanelRows()
+        UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        scheduleHideControls()
+    }
+
+    /// L字画面のクロップを映像まわりへ反映する。映像の枠と実況
+    /// コメントの重ね物へ同じ変形を掛け、字幕 (映像の枠の中) と
+    /// コメントも映像と一緒に切り取る。クロップが効いている間は
+    /// 映像の入れ物で範囲外を隠す (拡大した分が情報欄へはみ出さ
+    /// ないように)。
+    private func applyCropTransform() {
+        let values = SettingsStore.shared.lshapedScreenCrop
+        values.applyTransform(to: surfaceView)
+        values.applyTransform(to: commentOverlay)
+        videoContainer.clipsToBounds = !values.isIdentityTransform
+    }
+
+    /// 設定パネルの置き方を、画面の形に合わせて決め直す。
+    /// 全画面では映像へ重ねて出す (映像を確認しながら操作できる
+    /// よう、画面の下側へ寄せた浮きパネルにし、中身はスクロール
+    /// できる)。全画面の見出し帯に重ならないよう、上端は見出し帯の
+    /// 下までに収める。縦向きの通常画面では、本家のスマホ縦の形に
+    /// 合わせ、画面の下に寄せて重ねる (高さは中身に合わせ、後ろは
+    /// 暗い覆いで薄暗くし、映像は上に出たままにする。情報欄は映像の
+    /// 下に付けたまま動かさず、開いている間のスクロールの位置も
+    /// 保たれる)。横向きの通常画面では映像の下へ固定する (映像は
+    /// 覆わず、情報欄がその分下がる)。
+    private func applySettingsPanelPlacement() {
+        if isFullscreen {
+            settingsPanelBottomApplied = false
+            NSLayoutConstraint.deactivate(settingsPanelDockedConstraints)
+            NSLayoutConstraint.deactivate(settingsPanelBottomConstraints)
+            NSLayoutConstraint.deactivate(infoTopVideoConstraints)
+            NSLayoutConstraint.activate(infoTopPanelConstraints)
+            // 下寄せのずらしが残っていると浮き箱の位置がずれるため、
+            // 置き方が替わるときは戻す。暗い覆いも消す。
+            settingsPanel.transform = .identity
+            cropPanel.transform = .identity
+            settingsCoverView.isHidden = true
+            settingsCoverView.alpha = 1
+            // 浮き箱の形 (角丸 7pt、地は本家の設定箱と同じ
+            // 半透明の黒)。クロップの調整パネルも同じ枠に重なる
+            // ため、地を揃える。
+            settingsPanel.layer.cornerRadius = 7
+            settingsPanel.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
+            cropPanel.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
+            if settingsPanelOpen {
+                settingsPanelOverlayHeightConstraint?.constant =
+                    min(panelContentHeight, view.bounds.height * 0.55)
+                NSLayoutConstraint.activate(settingsPanelOverlayConstraints)
+            } else {
+                NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
+            }
+        } else if settingsPanelUsesBottomPlacement {
+            settingsPanelBottomApplied = true
+            NSLayoutConstraint.deactivate(settingsPanelDockedConstraints)
+            NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
+            NSLayoutConstraint.deactivate(infoTopPanelConstraints)
+            NSLayoutConstraint.activate(infoTopVideoConstraints)
+            NSLayoutConstraint.activate(settingsPanelBottomConstraints)
+            settingsPanelBottomHeightConstraint?.constant =
+                min(panelContentHeight, view.bounds.height * 0.55)
+            // 下寄せの地は、本家のスマホ縦の箱と同じテーマの
+            // 背景色。角丸は付けない。クロップの調整パネルも
+            // 同じ枠に重なるため、地を揃える。
+            settingsPanel.layer.cornerRadius = 0
+            settingsPanel.backgroundColor = AppPalette.background
+            cropPanel.backgroundColor = AppPalette.background
+            if settingsPanelOpen {
+                // 暗い覆い・設定パネル・クロップの調整パネルの
+                // 順に前面へ出す (覆いが後ろの画面全体を薄暗くし、
+                // パネルがその上に重なる)。
+                settingsCoverView.isHidden = false
+                view.bringSubviewToFront(settingsCoverView)
+                view.bringSubviewToFront(settingsPanel)
+                view.bringSubviewToFront(cropPanel)
+            }
+        } else {
+            settingsPanelBottomApplied = false
+            NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
+            NSLayoutConstraint.deactivate(settingsPanelBottomConstraints)
+            NSLayoutConstraint.deactivate(infoTopVideoConstraints)
+            NSLayoutConstraint.activate(infoTopPanelConstraints)
+            settingsPanel.transform = .identity
+            cropPanel.transform = .identity
+            settingsCoverView.isHidden = true
+            settingsCoverView.alpha = 1
+            settingsPanel.layer.cornerRadius = 0
+            settingsPanel.backgroundColor = AppPalette.panel
+            cropPanel.backgroundColor = AppPalette.panel
+            NSLayoutConstraint.activate(settingsPanelDockedConstraints)
+            settingsPanelDockedHeightConstraint?.constant =
+                settingsPanelOpen ? min(panelContentHeight, 336) : 0
+        }
+    }
+
+    /// 設定パネルの行を、今の状態で組み直す。
+    private func refreshSettingsPanelRows() {
+        settingsPanel.setRows(buildSettingsPanelRows())
+        if settingsPanelOpen {
+            applySettingsPanelPlacement()
+        }
+    }
+
+    /// 設定パネルの中身。情報欄のボタン群と同じ受け口へつなぎ、
+    /// 状態の持ち方は今までと変えない。最下部はプレイヤーの再起動。
+    private func buildSettingsPanelRows() -> [PlayerSettingsPanelView.Row] {
+        let store = SettingsStore.shared
+        let rows: [PlayerSettingsPanelView.Row] = [
+            .init(key: "quality", title: "画質", control: .value(
+                text: SettingsStore.qualityDisplayName(
+                    quality, dataSaverMode: store.dataSaverMode(media: .video, profile: profile)),
+                menu: makeQualityMenu())),
+            .init(key: "profile", title: "モバイル回線向け画質", control: .toggle(
+                isOn: profile == .cellular,
+                onChange: { [weak self] on in
+                    guard let self, on != (self.profile == .cellular) else { return }
+                    self.toggleProfile()
+                    self.refreshSettingsPanelRows()
+                })),
+            .init(key: "rate", title: "再生速度", control: .value(
+                text: SettingsStore.playbackRateText(store.playbackRate),
+                menu: makePlaybackRateMenu())),
+            .init(key: "audioOnly", title: "音声のみ再生", control: .toggle(
+                isOn: audioOnly,
+                onChange: { [weak self] on in
+                    guard let self, on != self.audioOnly else { return }
+                    self.toggleAudioOnly()
+                    self.refreshSettingsPanelRows()
+                })),
+            .init(key: "repeat", title: "リピート再生", control: .toggle(
+                isOn: store.repeatPlayback,
+                onChange: { on in
+                    SettingsStore.shared.repeatPlayback = on
+                })),
+            .init(key: "comments", title: "実況コメント表示", control: .toggle(
+                isOn: store.showComments,
+                onChange: { [weak self] on in
+                    guard let self, on != SettingsStore.shared.showComments else { return }
+                    self.toggleComments()
+                })),
+            .init(key: "captions", title: "字幕表示", control: .toggle(
+                isOn: store.showCaptions,
+                onChange: { [weak self] on in
+                    guard let self, on != SettingsStore.shared.showCaptions else { return }
+                    self.toggleCaptions()
+                })),
+            .init(key: "sleepTimer", title: "おやすみタイマー", control: .value(
+                text: sleepTimerValueText,
+                menu: makeSleepTimerMenu())),
+            .init(key: "captureSaveMode", title: "キャプチャの保存先", control: .value(
+                text: SyncedSettingsStore.shared.current.captureSaveMode.title,
+                menu: makeCaptureSaveModeMenu())),
+            .init(key: "captureCaptionMode", title: "キャプチャの字幕", control: .value(
+                text: SyncedSettingsStore.shared.current.captureCaptionMode.title,
+                menu: makeCaptureCaptionModeMenu())),
+            .init(key: "lshapedCrop", title: "L字画面のクロップ", control: .disclosure(
+                text: SettingsStore.shared.lshapedScreenCropEnabled ? "オン" : "オフ",
+                handler: { [weak self] in self?.openCropPanel() })),
+            .init(key: "restart", title: "プレイヤーを再起動", control: .action(
+                handler: { [weak self] in self?.restartPlayer() })),
+        ]
+        if isOfflineMode {
+            // 端末内モードでは、画質・プロファイル・音声のみの行は
+            // 出さない (配信セッションが無いため)。
+            return rows.filter { !["quality", "profile", "audioOnly"].contains($0.key) }
+        }
+        return rows
+    }
+
+    /// ダウンロードボタンの表示を、いまの状態に合わせる。
+    /// 拡張オプションの「オフライン再生」が入っていないときと、
+    /// サーバーに変換の口が無い (または未確認の) ときは出さない。
+    /// ダウンロード済み・進行中は、状態が分かる文言の押せない表示にする。
+    private func refreshDownloadButton() {
+        guard !isOfflineMode else {
+            downloadButton.isHidden = true
+            return
+        }
+        guard AppEdition.offlineEnabled else {
+            downloadButton.isHidden = true
+            return
+        }
+        if OfflineVideoLibrary.shared.contains(videoID: program.id) {
+            downloadButton.setTitle("ダウンロード済み", for: .normal)
+            downloadButton.isEnabled = false
+            downloadButton.isHidden = false
+            return
+        }
+        if let phase = OfflineDownloadManager.shared.phase(for: program.id) {
+            switch phase {
+            case .waitingConversion:
+                downloadButton.setTitle("変換待ち…", for: .normal)
+            case .converting(let progress):
+                downloadButton.setTitle(
+                    progress.map { "変換中… \(Int($0))%" } ?? "変換中…", for: .normal)
+            case .downloading(let fraction):
+                downloadButton.setTitle("ダウンロード中… \(Int(fraction * 100))%", for: .normal)
+            case .failed:
+                downloadButton.setTitle("ダウンロード (再試行)", for: .normal)
+                downloadButton.isEnabled = true
+                downloadButton.isHidden = false
+                return
+            }
+            downloadButton.isEnabled = false
+            downloadButton.isHidden = false
+            return
+        }
+        if OfflineDownloadManager.shared.conversionAPIAvailable == true {
+            downloadButton.setTitle("ダウンロード", for: .normal)
+            downloadButton.isEnabled = true
+            downloadButton.isHidden = false
+        } else {
+            downloadButton.isHidden = true
+        }
+    }
+
+    @objc private func downloadButtonTapped() {
+        OfflineDownloadUI.startDownloadFlow(program: program, presenter: self)
+    }
+
+    /// キャプチャの保存先の選択肢 (同期設定 capture_save_mode)。
+    /// アプリでは端末内にも必ず残るため、ここで変わるのは
+    /// サーバーへも送るかどうか。
+    private func makeCaptureSaveModeMenu() -> UIMenu {
+        let current = SyncedSettingsStore.shared.current.captureSaveMode
+        return UIMenu(children: CaptureSaveMode.allCases.map { mode in
+            UIAction(title: mode.title, state: mode == current ? .on : .off) { [weak self] _ in
+                var settings = SyncedSettingsStore.shared.current
+                settings.captureSaveMode = mode
+                SyncedSettingsStore.shared.update(settings)
+                self?.refreshSettingsPanelRows()
+            }
+        })
+    }
+
+    /// キャプチャの字幕の合成方法の選択肢 (同期設定
+    /// capture_caption_mode)。再生中の設定パネルからも確認・変更
+    /// できるように置く。
+    private func makeCaptureCaptionModeMenu() -> UIMenu {
+        let current = SyncedSettingsStore.shared.current.captureCaptionMode
+        return UIMenu(children: CaptureCaptionMode.allCases.map { mode in
+            UIAction(title: mode.title, state: mode == current ? .on : .off) { [weak self] _ in
+                var settings = SyncedSettingsStore.shared.current
+                settings.captureCaptionMode = mode
+                SyncedSettingsStore.shared.update(settings)
+                self?.refreshSettingsPanelRows()
+            }
+        })
+    }
+
+    /// プレイヤーの再起動 (設定パネルの最下部と、操作帯のボタン)。
+    /// 今の配信を作り直して現在位置から再生し直す、手動の受け皿。
+    /// 自動の作り直し
+    /// (セッション維持の合図の失敗で働く rebuildDeadSession) とは別に、
+    /// 利用者が自分で押せる入口として置く。止めていた場合は、
+    /// 作り直した後も止めたままにする。
+    @objc private func restartPlayer() {
+        guard !didLeaveScreen else { return }
+        let intentPlaying = playbackIntentPlaying
+        let position = pendingPreStartSeek ?? currentPosition()
+        pendingPreStartSeek = nil
+        stopKeepAlive()
+        // 新しいセッションとして始めるため、合図の失敗の数えも戻す。
+        keepAliveConsecutiveFailures = 0
+        keepAliveRecoveryAttempted = false
+        keepAliveDeadNotified = false
+        sessionID = UUID().uuidString
+        messageLabel.text = nil
+        startPlayback(at: position.isFinite ? position : 0, isSessionRecovery: true)
+        if !intentPlaying {
+            pauseEngine()
+            updatePlayPauseIcon()
+        }
+        showPlayerNotice("プレイヤーを再起動しました。")
+        setControlsVisible(true)
+        scheduleHideControls()
+    }
+
+    // MARK: - キャプチャ
+
+    /// 撮影できる状態かどうか。音声のみ・小窓再生の間は映像が
+    /// 得られないため対象外にする。撮影の間も再生は止めない。
+    private var canCaptureVideo: Bool {
+        guard !audioOnly, !captureController.isCapturing, !pipInProgress else { return false }
+#if canImport(MobileVLCKit)
+        if let vlcPlayer { return vlcPlayer.hasVideoOut }
+#endif
+        return (player?.currentItem?.presentationSize.width ?? 0) > 0
+    }
+
+    private func updateCaptureButton() {
+        let enabled = canCaptureVideo
+        captureButton.isEnabled = enabled
+        captureButton.alpha = enabled ? 1 : 0.35
+    }
+
+    @objc private func captureVideo() {
+        guard canCaptureVideo else { return }
+        let capturedAt = Date()
+        let filePosition = currentPosition()
+        // 再生位置は、録画ファイルの先頭ではなく番組の開始から
+        // 数えた秒で記録する (本家の EXIF の決まり)。録画開始の
+        // 余白ぶんを差し引く。
+        let programOffset: Double = {
+            if let start = program.startDate,
+               let recordingStart = program.recorded_video.recordingStartDate {
+                return start.timeIntervalSince(recordingStart)
+            }
+            return program.recordingStartMargin
+        }()
+        let metadata = CaptureMetadata(
+            capturedAt: capturedAt,
+            playbackPosition: max(0, filePosition - programOffset),
+            networkID: program.network_id, serviceID: program.service_id,
+            eventID: program.event_id, title: program.title,
+            description: program.description,
+            startTime: program.start_time, endTime: program.end_time,
+            duration: program.duration)
+        let generation = playbackGeneration
+        let item = player?.currentItem
+        var request = VideoCaptureController.Request(
+            playerItem: item,
+            caption: SettingsStore.shared.showCaptions
+                ? captionEngine.currentCaptionImage : nil,
+            superimpose: captionEngine.currentSuperimposeImage,
+            metadata: metadata, capturedAt: capturedAt,
+            channelName: program.channel?.name ?? "",
+            videoID: program.id, filePosition: filePosition,
+            isCurrent: { [weak self] in
+                guard let self, !self.didLeaveScreen,
+                      self.playbackGeneration == generation,
+                      !self.pipInProgress else { return false }
+                return self.player?.currentItem === item
+            })
+#if canImport(MobileVLCKit)
+        request.vlcPlayer = vlcPlayer
+#endif
+        captureController.capture(request)
+        updateCaptureButton()
+    }
+
+    // MARK: - 拡張版の再生画面まわりの機能
+
+    /// 映像の上に知らせを出して、少し経ったら消す (生放送一覧の知らせと同じ出方)。
+    private func showPlayerNotice(_ text: String) {
+        playerNoticeLabel.text = text
+        playerNoticeDismissWork?.cancel()
+        UIView.animate(withDuration: 0.2) { self.playerNoticeView.alpha = 1 }
+        let work = DispatchWorkItem { [weak self] in
+            UIView.animate(withDuration: 0.3) { self?.playerNoticeView.alpha = 0 }
+        }
+        playerNoticeDismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    // MARK: 前の話・次の話
+
+    /// 前の話・次の話の有無を、単体取得の応答で確かめる
+    /// (改造サーバーは単体取得の応答にだけ前後の ID を付ける)。
+    /// ボタンは、有ることが分かったものだけ出す。
+    private func loadEpisodeNeighbors() {
+        let videoID = program.id
+        Task { [weak self] in
+            guard let self,
+                  let latest = await APIClient.shared.fetchVideo(videoID: videoID) else { return }
+            self.previousEpisodeID = latest.previous_episode_id
+            self.nextEpisodeID = latest.next_episode_id
+            self.prevEpisodeButton.isHidden = latest.previous_episode_id == nil
+            self.nextEpisodeButton.isHidden = latest.next_episode_id == nil
+            self.buttonsFlowView.setNeedsLayout()
+        }
+    }
+
+    @objc private func goToPreviousEpisode() {
+        navigateToEpisode(id: previousEpisodeID)
+    }
+
+    @objc private func goToNextEpisode() {
+        navigateToEpisode(id: nextEpisodeID)
+    }
+
+    /// 指定した録画の再生画面へ移る。番組データを取り直してから開く
+    /// (開き先でも前後の確認などが要るため)。
+    private func navigateToEpisode(id: Int?) {
+        guard let id, !isNavigatingToEpisode else { return }
+        // 手で別の話へ移る操作でも「終わった」出来事は古くなる
+        // (取り込み中の次の話で自動再生を始めないため)。
+        playbackEndEventID += 1
+        // 移動が終わるまでは前後のボタンを押せないようにし、連打で
+        // 複数の再生画面が積まれないようにする。
+        isNavigatingToEpisode = true
+        prevEpisodeButton.isEnabled = false
+        nextEpisodeButton.isEnabled = false
+        let generation = playbackGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isNavigatingToEpisode = false
+                self.prevEpisodeButton.isEnabled = true
+                self.nextEpisodeButton.isEnabled = true
+            }
+            if let target = await APIClient.shared.fetchVideo(videoID: id) {
+                // 取得の間に画面を離れていたら、古い画面からは移らない。
+                guard !self.didLeaveScreen, self.playbackGeneration == generation else { return }
+                self.navigationController?.pushViewController(
+                    PlayerViewController(program: target), animated: true)
+            } else if !self.didLeaveScreen {
+                self.messageLabel.text = "番組を取得できませんでした。"
+            }
+        }
+    }
+
+    // MARK: マイリスト
+
+    /// マイリストボタンの文面と印を、いまの登録状態に合わせる
+    /// (Web 版パネルと同じ: 追加済みはチェックの印で「マイリストに追加済み」、
+    /// 未追加は＋の印で「マイリストに追加」)。
+    private func updateMylistButtonTitle() {
+        let inMylist = SyncedSettingsStore.shared.isInMylist(videoID: program.id)
+        mylistButton.setTitle(inMylist ? "マイリストに追加済み" : "マイリストに追加", for: .normal)
+        mylistButton.setImage(
+            UIImage(systemName: inMylist ? "checkmark" : "plus",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)),
+            for: .normal)
+        mylistButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 6)
+    }
+
+    /// マイリストへの追加・削除を切り替える。マイリストは視聴履歴と揃えて、
+    /// ログイン中かつ「設定をデバイス間で同期する」がオンのときだけ働く。
+    /// その条件を満たさないときは切り替えず、知らせで案内する。
+    @objc private func toggleMylist() {
+        guard SyncedSettingsStore.isSyncEnabled else {
+            showPlayerNotice(SettingsStore.shared.isLoggedIn
+                ? "マイリストを使うには、「設定をデバイス間で同期する」をオンにしてください。"
+                : "マイリストを使うには、ログインが必要です。")
+            return
+        }
+        let videoID = program.id
+        Task { [weak self] in
+            guard let self else { return }
+            // 他の画面や Web 版での変更に追いついてから切り替える
+            // (古い控えで切り替えると、別の登録を巻き戻しかねないため)。
+            _ = await SyncedSettingsStore.shared.refreshFromServer()
+            let added = SyncedSettingsStore.shared.toggleMylist(videoID: videoID)
+            self.updateMylistButtonTitle()
+            self.showPlayerNotice(added ? "マイリストに追加しました。" : "マイリストから削除しました。")
+        }
+    }
+
+    // MARK: しおり
+
+    /// いまの再生位置にしおりを足す (表示名は付けない。Web 版と同じ)。
+    @objc private func addBookmark() {
+        let position = currentPosition()
+        guard position.isFinite else { return }
+        let videoID = program.id
+        Task { [weak self] in
+            guard let self else { return }
+            if await APIClient.shared.createBookmark(
+                videoID: videoID, position: position, label: "") != nil {
+                self.showPlayerNotice("しおりを追加しました (\(TimeFormat.hms(position)))")
+            } else {
+                self.showPlayerNotice("しおりの追加に失敗しました。")
+            }
+        }
+    }
+
+    // MARK: 場面一覧・コメント検索
+
+    @objc private func showSceneList() {
+        let sceneList = SceneListViewController(
+            program: program, highlightSegments: highlightSegments)
+        sceneList.onSeek = { [weak self] time in
+            self?.seek(to: time)
+        }
+        present(sceneList, animated: true)
+    }
+
+    @objc private func showCommentSearch() {
+        // 検索の対象は、再生画面が取得済みのコメントの一覧
+        // (ミュート設定で取り除いた分は含まれない)。
+        let search = CommentSearchViewController(comments: jikkyoComments)
+        search.onSeek = { [weak self] time in
+            self?.seek(to: time)
+        }
+        present(search, animated: true)
+    }
+
+    // MARK: 次回を予約・シリーズ予約
+
+    /// 次回の放送を番組表から探し、既定の録画設定でそのまま予約する
+    /// (Web 版パネルの「次回を予約」と同じ手順)。
+    /// 検索キーワードは番組名からマークと話数表記を除いたもの、
+    /// チャンネルはこの番組のものに固定する。候補は未来の放送で、
+    /// この録画と同じ放送でないものから、開始が一番早いものを選ぶ。
+    @objc private func reserveNextBroadcast() {
+        guard !isReservingNext else { return }
+        isReservingNext = true
+        let source = program
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isReservingNext = false }
+            let condition = ReservationConditions.buildSeriesSearchCondition(
+                title: source.title, seriesTitle: source.series_title,
+                networkID: source.network_id, serviceID: source.service_id,
+                transportStreamID: source.channel?.transport_stream_id)
+            do {
+                let result = try await APIClient.shared.searchPrograms(condition: condition)
+                let now = Date()
+                let candidates = result.programs
+                    .filter { candidate in
+                        guard let start = candidate.startDate, start > now else { return false }
+                        // この録画と同じ放送 (イベント) は次回ではないため除く。
+                        if let eventID = source.event_id, let candidateEventID = candidate.event_id {
+                            return candidateEventID != eventID
+                        }
+                        return true
+                    }
+                    .sorted { ($0.startDate ?? .distantFuture) < ($1.startDate ?? .distantFuture) }
+                guard let next = candidates.first else {
+                    self.showPlayerNotice("次回の放送が見つかりませんでした。")
+                    return
+                }
+                // 既定の録画設定が取れなかったら、代用の設定では作らず
+                // 失敗として知らせる (下の catch で表示される)。
+                let recordSettings = try await APIClient.shared.fetchDefaultRecordSettings()
+                try await APIClient.shared.addReservation(
+                    programID: next.id, recordSettings: recordSettings)
+                if let start = next.startDate {
+                    let formatter = DateFormatter()
+                    formatter.locale = Locale(identifier: "ja_JP")
+                    formatter.dateFormat = "M/d H:mm"
+                    self.showPlayerNotice(
+                        "次回「\(next.title)」(\(formatter.string(from: start))〜) を予約しました。")
+                } else {
+                    self.showPlayerNotice("次回「\(next.title)」を予約しました。")
+                }
+            } catch {
+                self.showPlayerNotice(Self.noticeMessage(
+                    from: error, fallback: "次回の放送を予約できませんでした。"))
+            }
+        }
+    }
+
+    /// シリーズ予約 (キーワード自動予約の条件) を作る。以後は同じ
+    /// シリーズが自動で予約される (Web 版パネルの「シリーズ予約」と同じ)。
+    @objc private func createSeriesReservation() {
+        guard !isCreatingSeries else { return }
+        isCreatingSeries = true
+        let source = program
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isCreatingSeries = false }
+            let recordSettings: RecordSettings
+            do {
+                recordSettings = try await APIClient.shared.fetchDefaultRecordSettings()
+            } catch {
+                // 既定の録画設定が取れなかったら、代用の設定では
+                // 作らず、その旨を知らせて終わる。
+                self.showPlayerNotice("録画設定を取得できなかったため、シリーズ予約は作成していません。")
+                return
+            }
+            let result = await ReservationConditions.addSeriesReservation(
+                title: source.title, seriesTitle: source.series_title,
+                networkID: source.network_id, serviceID: source.service_id,
+                transportStreamID: source.channel?.transport_stream_id,
+                recordSettings: recordSettings)
+            switch result {
+            case .created(let keyword):
+                self.showPlayerNotice(
+                    "シリーズ予約を作成しました。以後の「\(keyword)」は自動で予約されます。")
+            case .duplicate:
+                self.showPlayerNotice("このシリーズの自動予約はすでに作成されています。")
+            case .failed(let error):
+                self.showPlayerNotice(Self.noticeMessage(
+                    from: error, fallback: "シリーズ予約を作成できませんでした。"))
+            }
+        }
+    }
+
+    /// サーバーからの文が入っている失敗はその文を、それ以外は予備の文を返す。
+    private static func noticeMessage(from error: Error, fallback: String) -> String {
+        if let apiError = error as? APIError, case .message(let text) = apiError {
+            return text
+        }
+        return fallback
+    }
+
+    // MARK: 盛り上がりの波形とダイジェスト再生
+
+    /// 実況コメント (ミュートで取り除く前の全体) から盛り上がりの密度と
+    /// 見どころ区間を計算し、波形の帯を操作帯へ差し込む。
+    /// コメントが50件に満たない録画では、帯も見どころも出さない (Web 版と同じ)。
+    private func buildExcitement(from rawComments: [JikkyoComment]) {
+        guard rawComments.count >= minCommentsForHighlights else { return }
+        let density = computeCommentDensity(
+            positions: rawComments.map { $0.time }, duration: program.duration)
+        let segments = extractHighlightSegments(density: density)
+        excitementDensity = density
+        highlightSegments = segments
+        excitementStrip.densities = density.densities
+        excitementStrip.segments = segments
+        excitementStrip.duration = density.duration
+        // 帯はシークバーの直上に重ねて置いてあり、シーク操作中だけ
+        // 出す (出し分けは updateExcitementStripVisibility)。
+        updateExcitementStripVisibility()
+        if !segments.isEmpty {
+            digestButton.isHidden = false
+            buttonsFlowView.setNeedsLayout()
+        }
+    }
+
+    /// 盛り上がりの波形の帯の出し分け。材料が揃っていて、シーク操作中
+    /// で、操作帯が出ているときだけ出す。全画面では、設定「全画面でも
+    /// 盛り上がり波形を表示する」がオフならシーク中も出さない
+    /// (設定の意味は今までどおり)。
+    private func updateExcitementStripVisibility() {
+        let show = isScrubbing && controlsVisible && excitementDensity != nil
+            && (!isFullscreen || SettingsStore.shared.showExcitementInFullscreen)
+        if excitementStrip.isHidden == show {
+            excitementStrip.isHidden = !show
+        }
+    }
+
+    @objc private func toggleDigestPlayback() {
+        setDigestPlayback(!digestPlaybackEnabled)
+        showPlayerNotice(digestPlaybackEnabled
+            ? "ダイジェスト再生を開始しました"
+            : "ダイジェスト再生を終了しました")
+    }
+
+    /// ダイジェスト再生の入り切りと、ボタンの見た目 (入っている間は
+    /// Web 版と同じくピンクの地に白い文字で、文にも (ON) を付ける)。
+    private func setDigestPlayback(_ enabled: Bool) {
+        digestPlaybackEnabled = enabled
+        digestButton.setTitle(enabled ? "ダイジェスト再生（ON）" : "ダイジェスト再生", for: .normal)
+        if enabled {
+            digestButton.backgroundColor = AppPalette.accent
+            digestButton.setTitleColor(.white, for: .normal)
+        } else {
+            digestButton.backgroundColor = AppPalette.panel
+            digestButton.setTitleColor(AppPalette.metaText, for: .normal)
+        }
+        buttonsFlowView.setNeedsLayout()
+    }
+
+    /// ダイジェスト再生の見張り (Web 版と同じく 300ミリ秒に間引く)。
+    /// 再生位置が見どころ区間の外にあれば、次の区間の開始へ飛ばす。
+    /// 区間がもう無ければ、ダイジェスト再生を終える。
+    private func applyDigestSkipIfNeeded(current: Double) {
+        guard digestPlaybackEnabled, !highlightSegments.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastDigestCheckAt >= 0.3 else { return }
+        lastDigestCheckAt = now
+        guard isCurrentlyPlaying(), !isScrubbing else { return }
+        if highlightSegments.contains(where: { current >= $0.start && current < $0.end }) {
+            return
+        }
+        if let next = highlightSegments.first(where: { $0.start > current }) {
+            seek(to: next.start)
+            showPlayerNotice("盛り上がりシーンへスキップしました")
+        } else {
+            setDigestPlayback(false)
+            showPlayerNotice("ダイジェスト再生が終了しました")
+        }
+    }
+
+    // MARK: 長押しの高速シーク
+
+    /// 送り・戻しボタンへ長押しの高速シークを取り付ける (拡張版だけ)。
+    private func setupFastSeek() {
+        fastSeekBackController.attach(to: skipBackButton)
+        fastSeekForwardController.attach(to: skipForwardButton)
+        // 消音は持ち主へ一元化する (送り・戻しが同時に進んでも、
+        // 最後の1つが終わるまで音は戻らない)。
+        fastSeekMuteKeeper.isMutedProvider = { [weak self] in self?.isEngineMuted ?? false }
+        fastSeekMuteKeeper.setMutedHandler = { [weak self] muted in self?.setEngineMuted(muted) }
+        for controller in [fastSeekBackController, fastSeekForwardController] {
+            controller.muteKeeper = fastSeekMuteKeeper
+            controller.positionProvider = { [weak self] in self?.currentPosition() ?? 0 }
+            controller.seekHandler = { [weak self] position in self?.seek(to: position) }
+            controller.isMutedProvider = { [weak self] in self?.isEngineMuted ?? false }
+            controller.setMutedHandler = { [weak self] muted in self?.setEngineMuted(muted) }
+            controller.onStart = { [weak self] direction in
+                self?.showPlayerNotice(direction > 0 ? "高速早送り中 (長押し)" : "高速巻き戻し中 (長押し)")
+            }
+            controller.onKeepControlsVisible = { [weak self] in
+                guard let self else { return }
+                self.hideTimer?.invalidate()
+                self.hideTimer = nil
+                self.setControlsVisible(true)
+            }
+            controller.onEnd = { [weak self] in self?.scheduleHideControls() }
+        }
+    }
+
+    /// いま音が消えているかどうか (再生の仕組みによらない読み取り口)。
+    private var isEngineMuted: Bool {
+#if canImport(MobileVLCKit)
+        if let vlcPlayer {
+            return (vlcPlayer.audio?.volume ?? 100) == 0
+        }
+#endif
+        return player?.isMuted ?? false
+    }
+
+    /// 音を消す・戻す (再生の仕組みによらない操作口)。
+    /// VLCKit 経路には音を消す専用の入り口が無いため、音量を 0 にして
+    /// 戻すときは元の音量へ戻す。
+    private func setEngineMuted(_ muted: Bool) {
+#if canImport(MobileVLCKit)
+        if let vlcPlayer {
+            if muted {
+                savedVLCVolume = vlcPlayer.audio?.volume ?? 100
+                vlcPlayer.audio?.volume = 0
+            } else {
+                vlcPlayer.audio?.volume = savedVLCVolume ?? 100
+                savedVLCVolume = nil
+            }
+            return
+        }
+#endif
+        player?.isMuted = muted
+    }
+
+    // MARK: 再生の終わり (次の話の自動再生・追いかけ再生の先端到達)
+
+    /// 再生できる範囲の末端 (秒)。録画中の追いかけ再生では、番組全体の
+    /// 長さではなく「いま録れているところまで」が末端になる。
+    private var seekableEndSeconds: Double {
+#if canImport(MobileVLCKit)
+        if vlcPlayer != nil {
+            let length = vlcLengthSeconds
+            if length.isFinite, length > 0 { return length }
+        }
+#endif
+        if let ranges = player?.currentItem?.seekableTimeRanges,
+           let last = ranges.last?.timeRangeValue {
+            let end = (last.start + last.duration).seconds
+            if end.isFinite, end > 0 { return end }
+        }
+        let itemDuration = currentItemDurationSeconds
+        if itemDuration.isFinite, itemDuration > 0 { return itemDuration }
+        return program.duration
+    }
+
+    /// 再生が終わったときの扱い。
+    /// 追いかけ再生の先端到達なら先端への復帰を、おやすみタイマーの
+    /// 「番組の終わりで停止」が入っていれば停止の知らせを、
+    /// それ以外で次の話があれば自動再生の数え下げを始める。
+    /// 先端追従とおやすみタイマーは常時有効で、次の話の自動再生だけが
+    /// 拡張オプションのトグルの対象 (前の話・次の話と同じ)。
+    private func handlePlaybackEnded() {
+        guard !didLeaveScreen, hasActiveEngine else { return }
+        if chaseFollowActive {
+            recoverChasePlayback()
+            return
+        }
+        if sleepTimerMode == .end {
+            showPlayerNotice("おやすみタイマーのため、ここで停止します")
+            return
+        }
+        // リピート再生が入っていれば、次の話へは進まず、先頭から
+        // 再生し直す (Web 版プレイヤーのリピートと同じ扱い)。
+        if SettingsStore.shared.repeatPlayback {
+            seek(to: 0)
+            playAtCurrentRate()
+            return
+        }
+        guard AppEdition.episodeNavigationEnabled, let nextID = nextEpisodeID else { return }
+        let generation = playbackGeneration
+        let endEventID = playbackEndEventID
+        Task { [weak self] in
+            guard let self else { return }
+            guard let next = await APIClient.shared.fetchVideo(videoID: nextID) else { return }
+            // 取得の間に画面を離れていたら、数え下げを始めない。
+            // 取得の間に巻き戻して再生を再開したり、別の話へ移ったり
+            // していた場合も、その「終わった」出来事は古くなっている
+            // ので数え下げは始めない (終わりの扱いも応答時点で確かめる)。
+            guard !self.didLeaveScreen, self.playbackGeneration == generation,
+                  self.playbackEndEventID == endEventID,
+                  self.sleepTimerMode != .end,
+                  !self.isCurrentlyPlaying() else { return }
+            self.startAutoplayCountdown(nextProgram: next)
+        }
+    }
+
+    /// 次の話の自動再生の数え下げを始める (Web 版と同じ10秒)。
+    private func startAutoplayCountdown(nextProgram: RecordedProgram) {
+        guard !didLeaveScreen else { return }
+        autoplayNextProgram = nextProgram
+        autoplayRemainingSeconds = 10
+        autoplayTitleLabel.text = nextProgram.title
+        autoplayCountdownLabel.text = "あと \(autoplayRemainingSeconds) 秒"
+        autoplayCard.isHidden = false
+        setControlsVisible(true)
+        autoplayTimer?.invalidate()
+        autoplayTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, !self.didLeaveScreen else { return }
+            self.autoplayRemainingSeconds -= 1
+            if self.autoplayRemainingSeconds <= 0 {
+                self.navigateToAutoplayNext()
+            } else {
+                self.autoplayCountdownLabel.text = "あと \(self.autoplayRemainingSeconds) 秒"
+            }
+        }
+    }
+
+    /// 数え下げを取り消してカードを隠す。
+    private func cancelAutoplayCountdown() {
+        autoplayTimer?.invalidate()
+        autoplayTimer = nil
+        autoplayNextProgram = nil
+        autoplayCard.isHidden = true
+    }
+
+    @objc private func autoplayNowTapped() {
+        navigateToAutoplayNext()
+    }
+
+    @objc private func autoplayCancelTapped() {
+        cancelAutoplayCountdown()
+    }
+
+    /// 数え下げの終わり (または「今すぐ再生」) で、次の話の再生画面へ移る。
+    private func navigateToAutoplayNext() {
+        guard !didLeaveScreen, let next = autoplayNextProgram else { return }
+        cancelAutoplayCountdown()
+        navigationController?.pushViewController(
+            PlayerViewController(program: next), animated: true)
+    }
+
+    // MARK: ハイライト横断再生
+
+    /// ハイライト横断再生の対象かどうかを開くときに確かめる。
+    /// 順番の先頭がこの録画なら対象にし、別の録画が開かれた場合は
+    /// 横断再生自体を取り消す (Web 版と同じ)。
+    private func setupHighlightReel() {
+        let store = HighlightReelStore.shared
+        guard store.isActive, let item = store.currentItem else { return }
+        if item.videoID == program.id {
+            reelActive = true
+            updateReelBadge()
+        } else {
+            store.clear()
+        }
+    }
+
+    /// 左上の印の表示を、順番の進み具合に合わせる。
+    private func updateReelBadge() {
+        let store = HighlightReelStore.shared
+        guard reelActive, store.isActive else {
+            reelBadgeView.isHidden = true
+            return
+        }
+        reelBadgeLabel.text = "ハイライト再生中 \(store.index + 1)/\(store.items.count)"
+        reelBadgeView.isHidden = false
+    }
+
+    /// 印の取り消しボタン。横断再生をやめて、知らせを出す
+    /// (Web 版と同じ文面)。再生自体はそのまま続ける。
+    @objc private func reelAbortTapped() {
+        HighlightReelStore.shared.clear()
+        reelActive = false
+        updateReelBadge()
+        showPlayerNotice("ハイライト再生を終了しました")
+    }
+
+    /// 横断再生の見張り (進み具合の更新から呼ばれ、Web 版と同じ
+    /// 500ミリ秒に間引く)。区間の終わり (0.25秒手前) に達したら
+    /// 次の区間へ進む: 同じ録画ならその場で移動し、別の録画なら
+    /// その再生画面を開く。最後の区間が終わったら、キューを破棄して
+    /// 止め、終わったことを知らせる。
+    private func updateHighlightReel(current: Double) {
+        // 一時停止中は進めない (CM自動スキップ等の見張いと揃える)。
+        // 条件が無いと、区間の終わり近くで止めただけで次へ進んでしまう。
+        guard reelActive, isCurrentlyPlaying(), !didLeaveScreen else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastReelCheckAt >= 0.5 else { return }
+        lastReelCheckAt = now
+        let store = HighlightReelStore.shared
+        guard let item = store.currentItem, item.videoID == program.id else { return }
+        guard current >= item.end - 0.25 else { return }
+        proceedToNextReelItem()
+    }
+
+    /// 横断再生を次の区間へ進める。別の録画の区間は、取り込めてから
+    /// キューを進める。先にキューを進めてから取り込みに失敗すると、
+    /// キューの指す録画と画面の録画が食い違い、見張りが「この画面の
+    /// 区間ではない」として止まってしまうため。取り込めなかった区間は
+    /// 飛ばして次へ進み、もう区間が無ければ横断再生を終える
+    /// (知らせの文面と、キューや印の状態を食い違わせない)。
+    private func proceedToNextReelItem() {
+        let store = HighlightReelStore.shared
+        guard let next = store.nextItem else {
+            // 最後の区間が終わった。キューを破棄して止める。
+            store.advance()
+            reelActive = false
+            updateReelBadge()
+            pauseEngine()
+            showPlayerNotice("ハイライト再生が終了しました")
+            return
+        }
+        if next.videoID == program.id {
+            store.advance()
+            seek(to: next.start)
+            updateReelBadge()
+            return
+        }
+        // 取得中は重ねない。見張りは0.5秒ごとに呼ばれるため、
+        // 印が無いと同じ区間の取得が繰り返し走り、遅れて返った
+        // 応答が別の区間まで進めてしまうことがある。
+        guard !reelFetchInFlight else { return }
+        reelFetchInFlight = true
+        let nextID = next.videoID
+        // 照合は録画の ID だけでなく、キューの中での区間の番号まで
+        // 含める (同じ録画の区間が続く場合、ID だけでは別の区間と
+        // 見分けが付かないため)。
+        let nextIndex = store.index + 1
+        let generation = playbackGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let nextProgram = await APIClient.shared.fetchVideo(videoID: nextID)
+            self.reelFetchInFlight = false
+            // 取得の間に画面を離れたり、世代が変わったり、横断再生が
+            // 取り消されたり、キューの次の区間が別のものに変わって
+            // いたら、この取得の結果では進めない (成功・失敗とも)。
+            guard !self.didLeaveScreen, self.playbackGeneration == generation,
+                  self.reelActive,
+                  HighlightReelStore.shared.index + 1 == nextIndex,
+                  HighlightReelStore.shared.nextItem?.videoID == nextID else { return }
+            if let nextProgram {
+                HighlightReelStore.shared.advance()
+                self.navigationController?.pushViewController(
+                    PlayerViewController(program: nextProgram), animated: true)
+            } else {
+                // 取り込めなかった区間は飛ばして、次へ進む。
+                HighlightReelStore.shared.advance()
+                self.showPlayerNotice("次の録画を取り込めなかったため、その区間を飛ばしました")
+                self.proceedToNextReelItem()
+            }
+        }
+    }
+
+    // MARK: 追いかけ再生の先端追従
+
+    /// 先端追従の見張り (進み具合の更新から呼ばれる)。
+    /// 確認は2秒に間引き、録画が続いているかの確認は30秒ごとに行う。
+    /// 先端 (いま録れているところ) に追いついたら1回だけ知らせ、
+    /// 先端で止まったまま6秒続いたら、先端へ戻して再生を作り直す。
+    private func updateChaseFollow(current: Double) {
+        guard chaseFollowActive, hasActiveEngine, !didLeaveScreen else { return }
+        let now = Date().timeIntervalSince1970
+        if now - chaseLastStatusPollAt >= 30 {
+            chaseLastStatusPollAt = now
+            pollChaseRecordingStatus()
+        }
+        guard now - chaseLastTickAt >= 2 else { return }
+        chaseLastTickAt = now
+        let edge = seekableEndSeconds
+        guard edge.isFinite, edge > 0 else { return }
+        if current >= edge - 3 {
+            if !chaseEdgeNoticeShown {
+                chaseEdgeNoticeShown = true
+                showPlayerNotice("録画の先端に追いつきました。そのまま流れ続けます")
+            }
+            // 再生中のはずなのに位置が進まない状態が続いたら、止まったものとみなす。
+            if !chaseUserPaused, isCurrentlyPlaying() {
+                if abs(current - chaseStallPosition) < 0.1 {
+                    if chaseStallSince == 0 {
+                        chaseStallSince = now
+                    } else if now - chaseStallSince >= 6 {
+                        recoverChasePlayback()
+                    }
+                } else {
+                    chaseStallPosition = current
+                    chaseStallSince = 0
+                }
+            }
+        } else {
+            chaseStallPosition = current
+            chaseStallSince = 0
+        }
+    }
+
+    /// 録画がまだ続いているかをサーバーへ確かめる。
+    /// 終わっていたら先端追従をやめる (以降は通常の録画として扱う)。
+    private func pollChaseRecordingStatus() {
+        let videoID = program.id
+        let generation = playbackGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let latest = await APIClient.shared.fetchVideo(videoID: videoID)
+            // 確かめている間に画面を離れていたら、応答は捨てる。
+            // 離れるときに止めた履歴の登録タイマーが、録画の完了を
+            // きっかけに裏で作り直されてしまうため。戻ってきた場合は
+            // 復帰時の取り直しが録画の完了を扱う。
+            guard !self.didLeaveScreen, self.playbackGeneration == generation else { return }
+            if let latest, !latest.isRecording, self.recordingInProgress {
+                self.handleRecordingFinished()
+            }
+        }
+    }
+
+    /// 録画が終わったときの移行を一か所にまとめる。先端追従をやめ、
+    /// 録画中かどうかで止めていた視聴履歴の書き戻しや登録を始め、
+    /// 「視聴済みにする」ボタンの表示も通常の録画に合わせる。
+    private func handleRecordingFinished() {
+        recordingInProgress = false
+        chaseFollowActive = false
+        watchedButton.isHidden = (program.watched_ratio ?? 0) >= 1
+        // 登録用のタイマーはここから30秒で仕掛け直す。すでに30秒以上
+        // 見ている場合は、定期の書き戻し側が登録も含めて行う。
+        scheduleHistoryRegistration()
+        if hasActiveEngine {
+            let current = currentPosition()
+            if current.isFinite {
+                runHistorySync(current: current,
+                               registerIfNeeded: Date().timeIntervalSince1970 - playbackOpenedAt >= 30)
+            }
+        }
+    }
+
+    /// 先端へ戻して再生を作り直す (Web 版の、先端へ戻して流れを
+    /// 読み直す復帰にあたる)。利用者が自分で止めている間は再開しない。
+    /// 続けて起きすぎないよう、復帰は5秒に1回までに間引く。
+    private func recoverChasePlayback() {
+        let now = Date().timeIntervalSince1970
+        guard now - chaseLastRecoveryAt >= 5 else { return }
+        chaseLastRecoveryAt = now
+        chaseStallSince = 0
+        guard !chaseUserPaused, !didLeaveScreen else { return }
+        let edge = seekableEndSeconds
+        let target = (edge.isFinite && edge > 1.5) ? edge - 0.5 : currentPosition()
+        startPlayback(at: target)
+    }
+
+    // MARK: - ロック画面の「再生中」表示
+
+    /// ロック画面やコントロールセンターへの表示と、そちらからの操作の受け付けを始める。
+    /// 操作は画面内のボタンと同じ処理へつなぐので、状態がずれない。
+    private func beginNowPlaying() {
+        NowPlayingManager.shared.begin(owner: self, handlers: .init(
+            play: { [weak self] in
+                self?.playAtCurrentRate()
+                self?.chaseUserPaused = false
+            },
+            pause: { [weak self] in
+                self?.pauseEngine()
+                self?.updatePlayPauseIcon()
+                self?.chaseUserPaused = true
+            },
+            togglePlayPause: { [weak self] in
+                self?.togglePlayPause()
+            },
+            skipForward: { [weak self] in
+                self?.skipForward()
+            },
+            skipBackward: { [weak self] in
+                self?.skipBack()
+            },
+            seekTo: { [weak self] position in
+                self?.seek(to: position)
+            },
+            // 車のナビやイヤホンの「次へ／前へ」は、画面のチャプター移動ボタンと同じ処理へつなぐ。
+            // チャプターが無い録画ではボタンも押せないので、その場合は受け付けない。
+            nextChapter: program.chapterBoundaries.isEmpty ? nil : { [weak self] in
+                self?.nextChapter()
+            },
+            previousChapter: program.chapterBoundaries.isEmpty ? nil : { [weak self] in
+                self?.prevChapter()
+            }
+        ))
+        updateNowPlaying()
+        // サムネイルをアートワークとして取りに行く (取れなければ無しで出す)。
+        let videoID = program.id
+        Task { [weak self] in
+            guard let self,
+                  let data = try? await APIClient.shared.fetchThumbnail(videoID: videoID),
+                  let image = UIImage(data: data) else { return }
+            NowPlayingManager.shared.setArtwork(owner: self, image: image)
+        }
+    }
+
+    private func updateNowPlaying() {
+        guard hasActiveEngine else { return }
+        let current = currentPosition()
+        NowPlayingManager.shared.updateRecorded(
+            owner: self,
+            title: program.title,
+            subtitle: program.channel?.name,
+            elapsed: current.isFinite ? max(0, current) : 0,
+            duration: effectiveDuration,
+            rate: currentRateValue()
+        )
+    }
+
+    // MARK: - 操作
+
+    @objc private func togglePlayPause() {
+        // 中継の用意ができずに開始できなかった場合は、再生ボタンで
+        // 始め直す (開始位置は、失敗したときに控えたものを使う)。
+        if !hasActiveEngine, let retryPosition = pendingRelayRetryPosition {
+            pendingRelayRetryPosition = nil
+            startPlayback(at: retryPosition)
+            return
+        }
+        guard hasActiveEngine else { return }
+        if isCurrentlyPlaying() {
+            pauseEngine()
+            // 利用者が自分で止めた間は、追いかけ再生の先端追従で
+            // 勝手に再開しない。
+            chaseUserPaused = true
+        } else {
+            playAtCurrentRate()
+            chaseUserPaused = false
+        }
+        updatePlayPauseIcon()
+        scheduleHideControls()
+    }
+
+    /// 位置を動かす。
+    /// isUserInitiated が false の移動は、開始位置の指定に伴う内部の
+    /// 位置合わせ (再生部品が開始位置を効かせなかった場合の受け皿)
+    /// で、「利用者が動かした」印は付けない。印が付くと、保留中の
+    /// 確定した続き位置まで「利用者が動かした」扱いになり、捨て
+    /// られてしまうため。
+    private func seek(to seconds: Double, isUserInitiated: Bool = true) {
+        // 位置が動いたら「終わった」出来事は古くなる。終わった直後の
+        // 次の話の取り込みが終わっても、自動再生は始めない。
+        playbackEndEventID += 1
+        // 利用者 (または自動の移動) が位置を動かした印。開始直後に
+        // 並行して確かめている続きの位置が遅れて返ってきても、
+        // 動かした後の位置を上書きしないために使う。
+        if isUserInitiated {
+            userSeekedSinceStart = true
+        }
+        let clamped = max(0, min(seconds, effectiveDuration))
+        // 再生が始まる前の移動は、再生部品へ送っても届かず捨てられて
+        // しまうため、移動先を控えておく。再生が始まったときに反映し、
+        // 開始位置の復元 (受け皿・補正) より優先する。
+        if isUserInitiated, !playbackDidStart {
+            pendingPreStartSeek = clamped
+        }
+        // 再生が始まってからの移動では、再生部品の位置が飛び先へ移る
+        // までの間、表示だけ先に飛び先へ合わせる (古い位置で止まった
+        // ままに見えないようにするため)。
+        if isUserInitiated, playbackDidStart {
+            seekDisplayTarget = clamped
+            seekDisplayDeadline = Date().addingTimeInterval(Self.seekDisplayTimeout)
+        }
+        // CM自動スキップの判定は移動先から見張る
+        // (シークで CM 区間の真ん中へ入った直後は発動させないため)。
+        lastObservedPosition = clamped
+        // コメントの表示も移動先に合わせる (移動先より前のコメントは流さない)。
+        commentOverlay.reset(to: clamped)
+        // 字幕も移動先に合わせる。移動が完了して位置が定まってから
+        // 合わせるため、少し置いてから更新する (進み具合の更新でも
+        // 位置の飛びとして拾われ、そちらでも合わせ直される)。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.refreshCaptions()
+        }
+        // 移動の前後で、再生・停止の状態を保つ。再生中に移動したら、
+        // 移動先でも再生を再開する (移動後に止まったままになることが
+        // あるため)。止まっているときに移動したら、止まったままにする。
+        let wasPlaying = isUserInitiated && isCurrentlyPlaying()
+#if canImport(MobileVLCKit)
+        if vlcPlayer != nil {
+            vlcResumeAfterSeek = wasPlaying
+            vlcSeek(to: clamped)
+            return
+        }
+#endif
+        player?.seek(
+            to: CMTime(seconds: clamped, preferredTimescale: 600),
+            toleranceBefore: CMTime(seconds: 0.5, preferredTimescale: 600),
+            toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ) { [weak self] _ in
+            // 移動が終わった時点で止まっていたら、移動前に再生して
+            // いた場合だけ再開する。その間に利用者が止めていたら、
+            // そちらを優先する。
+            DispatchQueue.main.async {
+                guard let self, wasPlaying, self.playbackIntentPlaying,
+                      !self.isCurrentlyPlaying() else { return }
+                self.playAtCurrentRate()
+            }
+        }
+    }
+
+    @objc private func skipBack() {
+        guard hasActiveEngine else { return }
+        seek(to: currentPosition() - Double(SettingsStore.shared.seekBackwardSeconds))
+        scheduleHideControls()
+    }
+
+    @objc private func skipForward() {
+        guard hasActiveEngine else { return }
+        seek(to: currentPosition() + Double(SettingsStore.shared.seekForwardSeconds))
+        scheduleHideControls()
+    }
+
+    @objc private func prevChapter() {
+        guard hasActiveEngine else { return }
+        let current = currentPosition()
+        // 現在位置より手前にある一番近い境目へ。無ければ先頭へ。
+        let target = program.chapterBoundaries.filter { $0 < current - 1.0 }.last ?? 0
+        seek(to: target)
+        scheduleHideControls()
+    }
+
+    @objc private func nextChapter() {
+        guard hasActiveEngine else { return }
+        let current = currentPosition()
+        if let target = program.chapterBoundaries.first(where: { $0 > current + 0.5 }) {
+            seek(to: target)
+        }
+        scheduleHideControls()
+    }
+
+    @objc private func scrubBegan() {
+        isScrubbing = true
+        wasPlayingBeforeScrub = isCurrentlyPlaying()
+        pauseEngine()
+        hideTimer?.invalidate()
+        hideTimer = nil
+        // 波形の帯はシーク操作中だけ出す。
+        updateExcitementStripVisibility()
+        // プレビューを出し、タイル画像がまだなら取りに行く (初回だけ)。
+        showSeekPreview()
+        ensureSpriteLoading()
+    }
+
+    @objc private func scrubChanged() {
+        let target = Double(seekSlider.value) * effectiveDuration
+        timeCurrentText = TimeFormat.hms(target)
+        refreshTimeDisplay()
+        updateSeekPreview(target: target)
+    }
+
+    @objc private func scrubEnded() {
+        isScrubbing = false
+        updateExcitementStripVisibility()
+        seekPreviewView.isHidden = true
+        let target = Double(seekSlider.value) * effectiveDuration
+        seek(to: target)
+        if wasPlayingBeforeScrub {
+            playAtCurrentRate()
+#if canImport(MobileVLCKit)
+            // バーを動かすために一時的に止めていただけなので、飛び先で
+            // 止まったままになってしまった場合は、スキップと同じく
+            // 再開の対象にする。
+            vlcResumeAfterSeek = true
+#endif
+            chaseUserPaused = false
+        }
+        scheduleHideControls()
+    }
+
+    // MARK: - シーク中のプレビュー
+
+    /// 番組データにタイル情報があるかどうか。無い録画 (解析前・録画中など)
+    /// ではプレビューの映像は出さず、時刻だけ出す。
+    private var seekTileInfo: ThumbnailTileInfo? {
+        guard let tile = program.recorded_video.thumbnail_info?.tile,
+              tile.isUsableForTiles
+        else { return nil }
+        return tile
+    }
+
+    /// プレビューを出し、いまの指の位置で中身を合わせる。
+    private func showSeekPreview() {
+        seekPreviewView.isHidden = false
+        // 横位置の計算に使う幅を先に確定させる。
+        videoContainer.layoutIfNeeded()
+        updateSeekPreview(target: Double(seekSlider.value) * effectiveDuration)
+    }
+
+    /// プレビューの時刻・横位置・映像を、指の位置に合わせて直す。
+    /// 映像の切り出しはタイルが切り替わったときだけ (指の動きのたびには
+    /// 行わない)。タイル画像が届いていなければ時刻だけ出す。
+    private func updateSeekPreview(target: Double) {
+        seekPreviewTimeLabel.text = TimeFormat.hms(target)
+        // 横位置: つまみの中心に合わせ、映像の枠からはみ出さない範囲に収める。
+        let track = seekSlider.trackRect(forBounds: seekSlider.bounds)
+        let thumb = seekSlider.thumbRect(forBounds: seekSlider.bounds, trackRect: track, value: seekSlider.value)
+        let thumbCenter = seekSlider.convert(CGPoint(x: thumb.midX, y: 0), to: videoContainer).x
+        let halfWidth = videoContainer.bounds.width / 2
+        if halfWidth > 0 {
+            let limit = max(0, halfWidth - seekPreviewView.bounds.width / 2 - 4)
+            seekPreviewCenterConstraint?.constant = min(max(thumbCenter - halfWidth, -limit), limit)
+        }
+        // 映像: 対象のタイルが前回と違えば切り出し直す。
+        guard let tile = seekTileInfo, let sprite = spriteCGImage else {
+            seekPreviewImageView.isHidden = true
+            return
+        }
+        // タイル番号は安全な計算で求める (間隔が極端に小さい値でも
+        // 整数への変換で落ちない)。位置が使えない値なら映像は出さない。
+        guard let index = tile.tileIndex(at: target) else {
+            seekPreviewImageView.image = nil
+            seekPreviewImageView.isHidden = true
+            return
+        }
+        if index != seekPreviewTileIndex {
+            seekPreviewTileIndex = index
+            if let rect = tile.cropRect(
+                tileIndex: index, imageWidth: sprite.width, imageHeight: sprite.height),
+               let cropped = sprite.cropping(to: rect) {
+                seekPreviewImageView.image = UIImage(
+                    cgImage: cropped, scale: spriteImage?.scale ?? 1, orientation: .up)
+            } else {
+                // 切り出せなかったら、前のタイルの映像が残らないよう消す。
+                seekPreviewImageView.image = nil
+            }
+        }
+        seekPreviewImageView.isHidden = seekPreviewImageView.image == nil
+    }
+
+    /// タイル画像を取りに行く (シークを始めたときに1回だけ)。
+    /// 取得と読み解きは裏で行い、再生そのものは止めない。
+    /// 届いた絵の寸法がタイル情報と合わない場合 (サーバーが既定の画像を
+    /// 返した場合など) は、プレビューの映像は出さない。
+    private func ensureSpriteLoading() {
+        guard let tile = seekTileInfo, spriteLoadState == .idle else { return }
+        spriteLoadState = .loading
+        let videoID = program.id
+        Task { [weak self] in
+            guard let self else { return }
+            guard let data = await APIClient.shared.fetchTiledThumbnail(videoID: videoID) else {
+                self.spriteLoadState = .failed
+                return
+            }
+            let image = await Task.detached(priority: .userInitiated) {
+                UIImage(data: data)
+            }.value
+            guard let image, let cgImage = image.cgImage,
+                  cgImage.width == tile.image_width, cgImage.height == tile.image_height
+            else {
+                self.spriteLoadState = .failed
+                return
+            }
+            self.spriteImage = image
+            self.spriteCGImage = cgImage
+            self.spriteLoadState = .loaded
+            self.seekPreviewTileIndex = -1
+            // シークが続いていれば、その位置の映像をすぐ出す。
+            if self.isScrubbing {
+                self.updateSeekPreview(target: Double(self.seekSlider.value) * self.effectiveDuration)
+            }
+        }
+    }
+
+    private func switchQuality(_ newQuality: String) {
+        guard newQuality != quality else { return }
+        // 止めている間の切り替えで勝手に再開しないよう、作り直す前に
+        // 再生中だったかを控え、止めていた場合は作り直した後も止める。
+        let wasPlaying = isCurrentlyPlaying()
+        let current = currentPosition()
+        quality = newQuality
+        // 画質が変わるとサーバー側のストリームが別物になるため、セッションも作り直す。
+        sessionID = UUID().uuidString
+        // 設定パネルを開いていれば、画質の表示も追いつかせる。
+        refreshSettingsPanelRows()
+        startPlayback(at: current.isFinite ? current : 0)
+        if !wasPlaying {
+            pauseEngine()
+            updatePlayPauseIcon()
+        }
+    }
+
+    // MARK: - 全画面 (再生画面の中の状態)
+
+    /// 全画面ボタンの見た目を、全画面かどうかで切り替える
+    /// (入るときは広げる矢印、戻すときは縮める矢印)。
+    private func updateFullscreenEnterButton() {
+        // 絵は本家の再生部品の全画面の絵で、入る・戻すとも同じ絵
+        // (本家も絵は切り替えない)。状態の区別は案内の文で付ける。
+        fullscreenEnterButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_full", pointSize: 24,
+                                        fallbackSystemName: isFullscreen
+                                            ? "arrow.down.right.and.arrow.up.left"
+                                            : "arrow.up.left.and.arrow.down.right"),
+            for: .normal)
+        fullscreenEnterButton.tintColor = .white
+        fullscreenEnterButton.accessibilityLabel = isFullscreen ? "全画面を終了する" : "全画面にする"
+    }
+
+    @objc private func toggleFullscreen() {
+        if isFullscreen {
+            exitFullscreen()
+        } else {
+            enterFullscreen()
+        }
+    }
+
+    /// 全画面へ移る。別の画面へは移らず、この画面のまま、映像の
+    /// 入れ物を画面いっぱいに広げ、情報欄などを隠し、横向きを要求
+    /// する。映像の枠も、コメント・字幕・波形の重ね物も、置き場所を
+    /// 変えないため、再生は途切れず、付け替えで操作が固まることも
+    /// ない。画質やプロファイルの切り替えで再生の仕組みが替わっても、
+    /// 描き先は同じ枠のままなので、そのまま全画面で作り直せる。
+    private func enterFullscreen() {
+        guard !isFullscreen else { return }
+        isFullscreen = true
+        navigationController?.setNavigationBarHidden(true, animated: true)
+        infoTabBar.isHidden = true
+        scrollView.isHidden = true
+        commentTableView.isHidden = true
+        seriesTableView.isHidden = true
+        seriesStatusLabel.isHidden = true
+        twitterPanel.isHidden = true
+        videoContainerTopConstraint?.isActive = false
+        videoHeightConstraint?.isActive = false
+        NSLayoutConstraint.activate(videoContainerFullscreenConstraints)
+        fsTopGradient.isHidden = false
+        fsTopBar.isHidden = false
+        refreshControlsHeight()
+        // シークバーは全画面の置き方 (ボタンの列より上) へ。
+        applySeekBarPlacement()
+        // 設定パネルが開いていれば、全画面の置き方 (映像への重ね) へ
+        // 切り替える。波形の帯の出し分けも全画面の条件で見直す。
+        applySettingsPanelPlacement()
+        updateExcitementStripVisibility()
+        updateFullscreenEnterButton()
+        setControlsVisible(true)
+        scheduleHideControls()
+        setNeedsStatusBarAppearanceUpdate()
+        // 横向きへの回転を明示的に促す (iOS 16 以降の作法)。
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+            view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
+        }
+        view.setNeedsLayout()
+    }
+
+    /// 全画面を終え、通常の並びへ戻す。向きは、端末の向きへ戻す
+    /// 要求を出す (入るときの横向きへの要求は、戻す要求を出さないと
+    /// 残り続けるため)。
+    @objc private func exitFullscreen() {
+        guard isFullscreen else { return }
+        isFullscreen = false
+        navigationController?.setNavigationBarHidden(false, animated: true)
+        infoTabBar.isHidden = false
+        scrollView.isHidden = selectedInfoTab != .info
+        seriesTableView.isHidden = selectedInfoTab != .series
+        seriesStatusLabel.isHidden = selectedInfoTab != .series
+            || seriesLoadState == .loaded
+        commentTableView.isHidden = selectedInfoTab != .comment
+        twitterPanel.isHidden = selectedInfoTab != .twitter
+        NSLayoutConstraint.deactivate(videoContainerFullscreenConstraints)
+        videoContainerTopConstraint?.isActive = true
+        videoHeightConstraint?.isActive = true
+        fsTopGradient.isHidden = true
+        fsTopBar.isHidden = true
+        refreshControlsHeight()
+        // シークバーは通常の置き方 (映像の下の縁) へ戻す。
+        applySeekBarPlacement()
+        // 設定パネルが開いていれば、通常画面の置き方 (縦向きでは
+        // 下寄せ、横向きでは映像の下へ固定) へ戻す。波形の帯の
+        // 出し分けも通常画面の条件で見直す。
+        applySettingsPanelPlacement()
+        updateExcitementStripVisibility()
+        updateFullscreenEnterButton()
+        setNeedsStatusBarAppearanceUpdate()
+        restoreOrientationAfterFullscreen()
+        view.setNeedsLayout()
+    }
+
+    /// 操作帯の高さを決め直す。帯は本家 (DPlayer) と同じく
+    /// 50pt + 下の余白 6pt の 56pt。グラデーションは、帯に
+    /// シークバーの分 (24pt) を足した高さまで覆う (縦向きでは
+    /// 帯の下にシークバー、全画面では帯の上にシークバーが来る
+    /// ため、どちらの置き方でも合計は同じ)。
+    private func refreshControlsHeight() {
+        let height: CGFloat = 56
+        controlsHeightConstraint?.constant = height
+        gradientHeightConstraint?.constant = height + 24
+    }
+
+    /// シークバーと操作帯の置き場所を、画面の形に合わせて
+    /// 入れ替える (本家の組み方)。縦向き・全画面でないときは、
+    /// シークバーが映像の下の縁に幅いっぱいで重なり、操作帯は
+    /// その上に来る。全画面では、操作帯が一番下に来て、シーク
+    /// バーはボタンの列より上 (底から 54pt) に、左右 18pt 内側へ
+    /// 寄せて来る。シーク中のプレビューも、シークバーの上に来る
+    /// よう下端の付け先を入れ替える。盛り上がりの帯はシークバー
+    /// の入れ物の上端と左右に付いているため、どちらの置き方でも
+    /// シークバーに付いてくる。プレビューの横位置はつまみの位置
+    /// から計算するため、そのまま付いてくる。
+    private func applySeekBarPlacement() {
+        if isFullscreen {
+            seekBarBottomDockedConstraint?.isActive = false
+            seekBarLeadingDockedConstraint?.isActive = false
+            seekBarTrailingDockedConstraint?.isActive = false
+            controlsBottomDockedConstraint?.isActive = false
+            seekPreviewBottomDockedConstraint?.isActive = false
+            seekBarBottomFullscreenConstraint?.isActive = true
+            seekBarLeadingFullscreenConstraint?.isActive = true
+            seekBarTrailingFullscreenConstraint?.isActive = true
+            controlsBottomFullscreenConstraint?.isActive = true
+            seekPreviewBottomFullscreenConstraint?.isActive = true
+        } else {
+            seekBarBottomFullscreenConstraint?.isActive = false
+            seekBarLeadingFullscreenConstraint?.isActive = false
+            seekBarTrailingFullscreenConstraint?.isActive = false
+            controlsBottomFullscreenConstraint?.isActive = false
+            seekPreviewBottomFullscreenConstraint?.isActive = false
+            seekBarBottomDockedConstraint?.isActive = true
+            seekBarLeadingDockedConstraint?.isActive = true
+            seekBarTrailingDockedConstraint?.isActive = true
+            controlsBottomDockedConstraint?.isActive = true
+            seekPreviewBottomDockedConstraint?.isActive = true
+        }
+    }
+
+    // MARK: - 小窓再生 (PiP)
+
+    /// 小窓再生の受け口を用意する。標準の再生部品の映像の層が
+    /// できたときに呼ぶ。対応していない端末では用意しない
+    /// (ボタンも出ない)。
+    private func setupPictureInPictureIfPossible(layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported(),
+              let controller = AVPictureInPictureController(playerLayer: layer) else { return }
+        controller.delegate = self
+        pipController = controller
+        updatePiPButton()
+    }
+
+    /// 小窓再生ボタンの出し分けと見た目を合わせる。
+    /// 受け口がある (標準の再生部品の経路で再生している) ときで、
+    /// 音声のみでないときだけ出す。最中は終えるアイコンに変える。
+    private func updatePiPButton() {
+        let available = pipController != nil && !audioOnly
+        pipButton.isHidden = !available
+        // 絵は本家の再生部品の小窓の絵で、開始・終了とも同じ絵
+        // (本家も絵は切り替えない)。状態の区別は案内の文で付ける。
+        pipButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_pip", pointSize: 24,
+                                        fallbackSystemName: pipInProgress ? "pip.exit" : "pip.enter"),
+            for: .normal)
+        pipButton.tintColor = .white
+        pipButton.accessibilityLabel = pipInProgress ? "小窓再生を終了する" : "小窓再生にする"
+    }
+
+    @objc private func togglePiP() {
+        guard let pipController else { return }
+        if pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        } else {
+            pipController.startPictureInPicture()
+        }
+        scheduleHideControls()
+    }
+
+    /// 小窓から画面へ戻すときに、この画面を押し込む先。
+    /// 表示中のタブの画面の積み重ねを使う。
+    private func topNavigationControllerForPiPRestore() -> UINavigationController? {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+        guard let root = window?.rootViewController else { return nil }
+        if let tabBar = root as? MainTabBarController {
+            return tabBar.selectedTabViewController
+        }
+        if let navigation = root as? UINavigationController {
+            return navigation
+        }
+        return root.navigationController
+    }
+
+    /// 音声のみ: 映像だけを隠し、最小画質に切り替えて通信量を抑える。切ると元の画質に戻す。
+    /// 操作帯は映像の上に重なっているため、隠すのは映像の描画だけにする
+    /// (帯ごと隠すと、止める操作もできなくなる)。
+    /// VLCKit 経路では、画質切り替えで作り直すときに映像なし (:no-video) で
+    /// つなぎ直すので、描画自体が出ない (生放送の音声のみと同じ)。
+    @objc private func toggleAudioOnly() {
+        audioOnly.toggle()
+        playerLayer?.isHidden = audioOnly
+        if audioOnly {
+            qualityBeforeAudioOnly = quality
+            switchQuality(SettingsStore.audioOnlyQuality)
+        } else {
+            switchQuality(qualityBeforeAudioOnly
+                ?? SettingsStore.shared.streamingQuality(media: .video, profile: profile))
+            qualityBeforeAudioOnly = nil
+        }
+        // 音声のみの間はコメントを流さず、戻したら再開する。
+        applyCommentDisplayState()
+        // 字幕も同じく、音声のみの間は出さず、戻したら再開する。
+        applyCaptionDisplayState()
+        // 小窓再生は映像の層を出す仕組みのため、音声のみの間は
+        // ボタンを出さない (出し分けは updatePiPButton)。
+        updatePiPButton()
+    }
+}
+
+// MARK: - 小窓再生の受け口
+
+extension PlayerViewController: AVPictureInPictureControllerDelegate {
+    func pictureInPictureControllerWillStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        pipInProgress = true
+        updatePiPButton()
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        pipInProgress = false
+        updatePiPButton()
+        // 小窓再生の最中に画面を離れていて、画面へ戻る形で終わら
+        // なかった場合は、遅らせていた後片付けをここで行う
+        // (位置の報告やセッションの終了は、この時点の位置で行う)。
+        // 画面へ戻っていた場合は、戻す側で印を消してあるため
+        // ここでは何もしない。
+        if leftScreenDuringPiP {
+            leftScreenDuringPiP = false
+            Self.retainedForPiP = nil
+            stopPlayback()
+        }
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: Error
+    ) {
+        pipInProgress = false
+        updatePiPButton()
+        messageLabel.text = "小窓再生を開始できませんでした。"
+    }
+
+    /// 小窓から画面へ戻す操作があったときの受け口。
+    /// 画面がそのまま残っていればそのまま戻し、最中に離れて
+    /// 画面の積み重ねから外れていた場合は、表示中のタブへ
+    /// この画面を押し込んでから戻す。戻せたら、離れた扱いの
+    /// 印を消し、保持の控えも外す (再生はそのまま続く)。
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        if let navigation = navigationController, view.window != nil {
+            // 別の画面に覆われていたら、この画面まで戻してから知らせる。
+            if navigation.topViewController !== self {
+                navigation.popToViewController(self, animated: false)
+            }
+            completionHandler(true)
+            return
+        }
+        guard let navigation = topNavigationControllerForPiPRestore() else {
+            completionHandler(false)
+            return
+        }
+        // 戻す先で別の再生画面が再生していたら、そちらを片付けて
+        // から戻す (2つの再生を重ねないため)。
+        if let top = navigation.topViewController as? PlayerViewController, top !== self {
+            top.stopPlayback()
+        }
+        didLeaveScreen = false
+        leftScreenDuringPiP = false
+        Self.retainedForPiP = nil
+        navigation.pushViewController(self, animated: false)
+        completionHandler(true)
+    }
+}
+
+#if canImport(MobileVLCKit)
+extension PlayerViewController: VLCMediaPlayerDelegate {
+    /// VLC 側の状態変化に、画面内のボタンとロック画面の表示を追随させる
+    /// (生放送と同じ作り)。再生が始まった合図では、開始位置の指定が
+    /// 効いていなかった場合の受け皿の移動と、画質の切り替え完了時点の
+    /// 書き戻しも行う (AVPlayer 経路の再生状態の観測にあたる)。
+    func mediaPlayerStateChanged(_ aNotification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let vlcPlayer = self.vlcPlayer else { return }
+            // 送り主が今のプレイヤーでなければ無視する。プレイヤーを
+            // 作り直した直後に前のプレイヤーからの遅れた知らせが届くと、
+            // 開始位置の控えや失敗表示が今の再生のものとして扱われて
+            // ずれてしまうため。
+            if let sender = aNotification.object as? VLCMediaPlayer,
+               sender !== vlcPlayer {
+                return
+            }
+            if vlcPlayer.state == .playing {
+                self.vlcDidStartPlaying = true
+                self.playbackDidStart = true
+                self.vlcResumeAfterSeek = false
+                self.vlcStartWatchdog?.invalidate()
+                self.vlcStartWatchdog = nil
+                // 見張りが先に失敗を表示していた場合は、始まったので消す。
+                if self.messageLabel.text == "再生を開始できませんでした。" {
+                    self.messageLabel.text = nil
+                }
+                // 準備が終わった時点の移動は、どれか一方にまとめる
+                // (全部効かせると何度も飛んで見えるため)。優先順位は、
+                // 再生が始まる前に利用者が指定した移動先、保留していた
+                // 開始位置の補正 (サーバーで確定した続き位置)、仮の
+                // 開始位置の受け皿の順。
+                if let pendingSeek = self.pendingPreStartSeek {
+                    self.pendingPreStartSeek = nil
+                    self.vlcPendingStartCorrection = nil
+                    self.vlcPendingStartPosition = nil
+                    self.seek(to: pendingSeek)
+                } else if let correction = self.vlcPendingStartCorrection {
+                    self.vlcPendingStartCorrection = nil
+                    self.vlcPendingStartPosition = nil
+                    // 保留の間に利用者が自分で位置を動かしていたら、
+                    // その位置を優先して移らない。
+                    if !self.userSeekedSinceStart {
+                        self.seek(to: correction)
+                    }
+                } else if let start = self.vlcPendingStartPosition {
+                    self.vlcPendingStartPosition = nil
+                    // 開始位置はメディアの指定で最初から渡してある。
+                    // 指定が効いて、その位置から始まっているときは
+                    // 移り直さない (二重に飛んで見えるため)。指定が
+                    // 効かず先頭から始まっているときだけ、今まで
+                    // どおりここで移る。この移動は開始位置の指定に
+                    // 伴う内部の位置合わせなので、「利用者が動かした」
+                    // 印は付けない (後から届く確定した続き位置が、
+                    // 利用者の操作と間違われて捨てられないため)。
+                    if start > 0, abs(self.currentPosition() - start) > 3 {
+                        self.seek(to: start, isUserInitiated: false)
+                    }
+                }
+                if let pending = self.pendingQualityWriteBack,
+                   pending == self.quality {
+                    SettingsStore.shared.setStreamingQuality(pending, media: .video, profile: self.profile)
+                    self.pendingQualityWriteBack = nil
+                }
+            } else if vlcPlayer.state == .paused {
+                // 移動 (シーク) の直前に再生していたのに、移動先で
+                // 止まったままになってしまった場合は、再生を再開する。
+                // 利用者が自分で止めたときは印が消えているため、
+                // ここには入らない。
+                if self.vlcResumeAfterSeek, self.playbackIntentPlaying,
+                   !self.didLeaveScreen {
+                    self.vlcResumeAfterSeek = false
+                    self.playAtCurrentRate()
+                }
+            } else if vlcPlayer.state == .ended {
+                self.vlcResumeAfterSeek = false
+                // 再生が最後まで進んだ合図。ただし、途中の壊れた区間などで
+                // 手前で止まっただけの場合は、終わったものとして扱わない
+                // (追いかけ再生の先端到達は、先端付近での停止として扱う)。
+                if self.chaseFollowActive
+                    || self.currentPosition() >= self.effectiveDuration - 5 {
+                    self.handlePlaybackEnded()
+                }
+            } else if vlcPlayer.state == .error {
+                self.vlcResumeAfterSeek = false
+                // 失敗の表示は、開始前と開始後で分ける。開始前は開始の
+                // 失敗として、開始後は途中で止まったこととして知らせる
+                // (真っ黒のまま無言にしない)。
+                self.vlcStartWatchdog?.invalidate()
+                self.vlcStartWatchdog = nil
+                if !self.vlcDidStartPlaying {
+                    self.messageLabel.text = "再生を開始できませんでした。"
+                } else if !self.didLeaveScreen {
+                    self.messageLabel.text = "再生中にエラーが発生し、再生が止まりました。"
+                }
+            }
+            self.updatePlayPauseIcon()
+            self.updateNowPlaying()
+        }
+    }
+}
+#endif
+
+// MARK: - 字幕データの受け取り (通常画質)
+
+extension PlayerViewController: AVPlayerItemMetadataOutputPushDelegate {
+    /// AVPlayer から時刻つきデータが届いたときに呼ばれる (メイン側で受ける)。
+    /// 配信の字幕データは ID3 の PRIV フレームで届き、再生部品が渡す値は
+    /// 宛先名を含まない「字幕の中身」そのもの (識別子は id3/PRIV) という
+    /// 届き方を実機で確認済み (2026-11-23、版0.41 で受信34件すべて一致)。
+    /// 包みの位置は、届いた組の開始時刻をそのまま使う。
+    /// 取り出した包みは字幕の本体へ渡し、その場で表示にも反映する。
+    func metadataOutput(_ output: AVPlayerItemMetadataOutput,
+                        didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup],
+                        from track: AVPlayerItemTrack?) {
+        guard captionMetadataOutput != nil, !groups.isEmpty else { return }
+        var ingested = false
+        for group in groups {
+            let start = group.timeRange.start.seconds
+            let position = start.isFinite ? start : currentPosition()
+            for item in group.items {
+                if let payload = captionPayload(from: item) {
+                    captionEngine.ingest(position: position, payload: payload)
+                    ingested = true
+                }
+            }
+        }
+        if ingested {
+            refreshCaptions()
+        }
+    }
+
+    /// 受け取った項目から、字幕の中身を取り出す。
+    /// 値は中身そのものが入っている形が実機で確定しているが、
+    /// 宛先名が付いた形で届く場合に備え、先頭の宛先名は取り除く。
+    /// 中身の形 (先頭 0x80/0x81 + 0xFF 0xF0) に合わないものは、
+    /// 字幕ではないとして捨てる。
+    private func captionPayload(from item: AVMetadataItem) -> Data? {
+        guard let bytes = metadataItemBytes(item) else { return nil }
+        var payload = bytes
+        var ownerPrefix = Data()
+        ownerPrefix.append(contentsOf: "aribb24.js".utf8)
+        ownerPrefix.append(0)
+        if payload.starts(with: ownerPrefix) {
+            payload = Data(payload.dropFirst(ownerPrefix.count))
+        }
+        guard payload.count >= 3 else { return nil }
+        let head = [UInt8](payload.prefix(3))
+        guard (head[0] == 0x80 || head[0] == 0x81), head[1] == 0xFF, head[2] == 0xF0 else {
+            return nil
+        }
+        return payload
+    }
+
+    /// 受け取った項目からバイト列を取り出す。
+    /// データ値があればそれを、無ければ値そのもの (データとして入っている
+    /// 場合) や文字列値を使う。
+    private func metadataItemBytes(_ item: AVMetadataItem) -> Data? {
+        if let dataValue = item.dataValue {
+            return dataValue
+        }
+        if let valueData = item.value as? NSData {
+            return valueData as Data
+        }
+        if let stringValue = item.stringValue {
+            return stringValue.data(using: .utf8)
+        }
+        return nil
+    }
+}
+
+// MARK: - コメント一覧の表の受け口
+
+extension PlayerViewController: UITableViewDataSource, UITableViewDelegate {
+
+    /// シリーズタブの先頭に、シリーズの詳細への入口の行を出すかどうか。
+    /// 話の一覧が出ているとき (取得できて、録画が1件以上あるとき) だけ出す。
+    private var showsSeriesDetailLink: Bool {
+        seriesLoadState == .loaded && !seriesPrograms.isEmpty && seriesTabSeriesID != nil
+    }
+
+    /// シリーズタブの行番号から、話の並びの位置へ直す (入口の行の分を引く)。
+    private func seriesEpisodeIndex(forRow row: Int) -> Int {
+        row - (showsSeriesDetailLink ? 1 : 0)
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        if tableView === seriesTableView {
+            return seriesPrograms.count + (showsSeriesDetailLink ? 1 : 0)
+        }
+        return jikkyoComments.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if tableView === seriesTableView {
+            // 先頭は、シリーズの詳細への入口の行 (シリーズの行の形で、
+            // 題名と進む印だけ)。話の行とは別の面にする。
+            if showsSeriesDetailLink, indexPath.row == 0 {
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SeriesRowCell.reuseID, for: indexPath) as! SeriesRowCell
+                cell.configureAsDetailLink(title: seriesTabSeriesTitle ?? "")
+                cell.configureGroupPosition(.single)
+                return cell
+            }
+            // シリーズタブの行は、録画一覧と同じカードで出す。
+            // メニューとマイリストのボタンはこの一覧では出さない
+            // (行を押すとその録画の再生へ移るだけの作り)。
+            let episodeIndex = seriesEpisodeIndex(forRow: indexPath.row)
+            guard seriesPrograms.indices.contains(episodeIndex) else {
+                return UITableViewCell()
+            }
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: VideoCell.reuseID, for: indexPath) as! VideoCell
+            let target = seriesPrograms[episodeIndex]
+            cell.configure(with: target)
+            cell.configureGroupPosition(
+                VideoCell.groupPosition(row: episodeIndex, count: seriesPrograms.count))
+            cell.configureCardMenu(nil)
+            cell.configureMylistButton(style: nil)
+            loadSeriesThumbnail(for: target, into: cell)
+            return cell
+        }
+        // 行を選ぶ処理側と同じく、範囲の確認をしてから取り出す
+        // (配列の差し替えと表の更新がずれたときに落ちないため)。
+        guard jikkyoComments.indices.contains(indexPath.row) else {
+            return UITableViewCell()
+        }
+        let cell = tableView.dequeueReusableCell(
+            withIdentifier: CommentListCell.reuseIdentifier, for: indexPath) as! CommentListCell
+        let comment = jikkyoComments[indexPath.row]
+        cell.configure(text: comment.text, timeText: TimeFormat.hms(comment.time))
+        return cell
+    }
+
+    /// 行を押したら、そのコメントの時刻へ移動する (Web 版コメント一覧と
+    /// 同じ)。移動後は、その行から追随を続ける。
+    /// シリーズタブの行を押したら、その録画の再生へ切り替える
+    /// (前後の話への移動と同じ運び方)。
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        if tableView === seriesTableView {
+            // 先頭の入口の行は、シリーズの詳細へ進む。
+            if showsSeriesDetailLink, indexPath.row == 0, let seriesID = seriesTabSeriesID {
+                navigationController?.pushViewController(
+                    SeriesDetailViewController(seriesID: seriesID), animated: true)
+                return
+            }
+            let episodeIndex = seriesEpisodeIndex(forRow: indexPath.row)
+            guard seriesPrograms.indices.contains(episodeIndex) else { return }
+            let target = seriesPrograms[episodeIndex]
+            guard target.id != program.id else { return }
+            navigateToEpisode(id: target.id)
+            return
+        }
+        guard jikkyoComments.indices.contains(indexPath.row) else { return }
+        commentFollowIndex = indexPath.row
+        commentListManualScrollAt = nil
+        seek(to: jikkyoComments[indexPath.row].time)
+    }
+
+    /// 利用者が一覧を手でスクロールしたら、しばらく追随を止める
+    /// (Web 版も手動スクロール中は自動で動かさない)。
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        if scrollView === commentTableView {
+            commentListManualScrollAt = Date()
+        }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if scrollView === commentTableView {
+            commentListManualScrollAt = Date()
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if scrollView === commentTableView {
+            commentListManualScrollAt = Date()
+        }
+    }
+}
+
+/// コメント一覧の1行 (Web 版コメント一覧と同じ: 本文 13pt の左寄せ +
+/// 右端に時刻 13pt の薄い色)。本文は折り返して全部出す。
+private final class CommentListCell: UITableViewCell {
+    static let reuseIdentifier = "CommentListCell"
+
+    private let bodyLabel = UILabel()
+    private let timeLabel = UILabel()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = AppPalette.background
+        // 押したときの地は Web 版の hover に相当する一段明るい面にする。
+        let selectedBackground = UIView()
+        selectedBackground.backgroundColor = AppPalette.pressed
+        selectedBackgroundView = selectedBackground
+
+        bodyLabel.font = .scaledSystemFont(ofSize: 13)
+        bodyLabel.textColor = AppPalette.text
+        bodyLabel.numberOfLines = 0
+        timeLabel.font = .scaledMonospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        timeLabel.textColor = AppPalette.metaText
+        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let stack = UIStackView(arrangedSubviews: [bodyLabel, timeLabel])
+        stack.axis = .horizontal
+        stack.spacing = 8
+        stack.alignment = .top
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 7),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -7),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(text: String, timeText: String) {
+        bodyLabel.text = text
+        timeLabel.text = timeText
+    }
+}
+
+extension UIViewController {
+    /// 横向き固定の全画面を閉じたあと、向きを端末の向きへ戻す。
+    /// 入るときの横向きへの要求 (requestGeometryUpdate) はシーン側に残り続け、
+    /// 閉じただけでは誰も戻しを要求しないため、アプリ全体が横向きのままになる。
+    /// そこで、閉じ終わったあとの画面側で、許可する向きの再評価と、
+    /// 現在の端末の向きに合った向きの要求を行う。
+    func restoreOrientationAfterFullscreen() {
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        restoreOrientation(on: view.window?.windowScene)
+    }
+
+    /// 指定した画面 (ウィンドウシーン) へ、端末の向きに合った向きへの
+    /// 戻しを要求する。自分の窓がすでに無い場合 (全画面のまま画面を
+    /// 離れたとき) は、控えておいたシーンを渡して使う。
+    func restoreOrientation(on scene: UIWindowScene?) {
+        // 端末の向きと画面の向きは、横向きでは左右が逆に対応する。
+        // それ以外 (縦・うつ伏せ等) は縦へ戻す。
+        let mask: UIInterfaceOrientationMask
+        switch UIDevice.current.orientation {
+        case .landscapeLeft:
+            mask = .landscapeRight
+        case .landscapeRight:
+            mask = .landscapeLeft
+        default:
+            mask = .portrait
+        }
+        scene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+    }
+}
