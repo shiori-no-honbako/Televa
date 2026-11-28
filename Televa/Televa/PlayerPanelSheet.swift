@@ -155,15 +155,20 @@ extension UISheetPresentationController.Detent {
     /// 最初の段の高さ。再生画面の映像は、画面幅いっぱいの 16:9 で
     /// 上端 (セーフエリアの下) に付いているため、映像の下端は
     /// 「上端の余白 + 幅 × 9/16」で決まる。その位置までシートが
-    /// せり上がる高さを、入れ物の大きさから逆算する。横向きなど
-    /// 計算が合わない場合は、全体の段を超えず・極端に低くも
-    /// ならない範囲に収める。
+    /// せり上がる高さを、窓の大きさから逆算する (段の計算の
+    /// 受け口からは入れ物の大きさが見えないため、表示中の窓を
+    /// 見る)。横向きなど計算が合わない場合は、全体の段を超えず・
+    /// 極端に低くもならない範囲に収める。
     fileprivate static func belowVideo() -> UISheetPresentationController.Detent {
         .custom(identifier: .belowVideo) { context in
-            let container = context.containerView
-            let videoBottom = container.safeAreaInsets.top
-                + container.bounds.width * 9.0 / 16.0
-            let height = container.bounds.height - videoBottom
+            let window = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }
+                .first { $0.isKeyWindow }
+            let bounds = window?.bounds ?? UIScreen.main.bounds
+            let videoBottom = (window?.safeAreaInsets.top ?? 0)
+                + bounds.width * 9.0 / 16.0
+            let height = bounds.height - videoBottom
             return min(max(height, 240), context.maximumDetentValue)
         }
     }
