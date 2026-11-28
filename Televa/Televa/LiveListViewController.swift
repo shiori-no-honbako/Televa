@@ -16,7 +16,7 @@ import UIKit
 /// - 一覧はカテゴリごとに1台ずつ用意する。横ドラッグでは今のページと隣のページを
 ///   横に並べ、指に付いて一緒に滑らせる (透けて重なることはない)。
 ///   離した位置 (半分超え) と勢いで、隣へ進むか元に戻るかが決まる。
-///   カテゴリ帯の下線はドラッグの進み具合に連動して滑る。
+///   カテゴリの選択は標準の切り替え部品が受け持ち、ページの移行が終わった時点で切り替わる。
 final class LiveListViewController: UIViewController, UICollectionViewDataSource,
     UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate {
     private let headerView = SPHeaderView()
@@ -27,22 +27,11 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
     private var headerHeightConstraint: NSLayoutConstraint?
     private let categoryBar = UIView()
     private var categoryBarHeightConstraint: NSLayoutConstraint?
-    private let categoryScrollView = UIScrollView()
-    private let categoryContentView = UIView()
-    private let categoryStack = UIStackView()
-    private let categoryLine = UIView()
-    private let categoryHighlight = UIView()
-    /// カテゴリ切り替えの溝。ボタン群の後ろに敷く。
-    /// iOS 26 以上では下部バーと同じ Liquid Glass のカプセルにし、
-    /// 選択中は色ではなくガラス面の明暗 (categoryPill) で示す。
-    /// それ未満では、薄いグレーの溝＋選ばれている分節のつまみの地。
-    private let categoryTrackView = UIView()
-    /// iOS 26 以上で溝の中に敷くガラスの地。
-    private var categoryTrackGlass: UIVisualEffectView?
-    /// iOS 26 以上で、選択中のボタンの後ろに出すガラスの印。
-    private var categoryPill: UIVisualEffectView?
-    private var categoryButtons: [UIButton] = []
-    private var highlightLeadingConstraint: NSLayoutConstraint?
+    /// カテゴリ切り替えは標準の UISegmentedControl に任せる。
+    /// 以前は自前のガラスカプセルに印を手で合わせていたが、
+    /// 最初に開いたときだけ印の縦位置がずれる問題があり、
+    /// 部品ごと標準に替えた (live-grid-drift の報告書)。
+    private let categorySegmentedControl = UISegmentedControl()
     /// ページ (カテゴリごとの一覧) を並べる受け枠。中身は横に滑るため切り抜く。
     private let pagerContainer = UIView()
     /// 横ドラッグでページを移るためのしぐさ。受け枠に1つだけ付け、
@@ -88,11 +77,6 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         var step: Int
         /// ドラッグ開始時点でロゴ帯が隠れていた量 (0〜ロゴ帯の高さ)。
         var startHeaderHidden: CGFloat
-        /// ドラッグ開始時点の印の枠と、隣の項目での印の枠。
-        /// ドラッグ中はこの間を進み具合で滑らせる (帯は動かない
-        /// ため、開始時点で測ったもので足りる)。
-        var pillFromFrame: CGRect?
-        var pillToFrame: CGRect?
     }
     private var pageDrag: PageDrag?
 
@@ -341,7 +325,6 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        layoutCategoryPill()
         // ページ切り替えの最中は枠をドラッグ／アニメーション側が動かすため触らない。
         guard !isPageTransitioning else { return }
         currentGridView.frame = pagerContainer.bounds
@@ -353,116 +336,27 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         }
     }
 
-    /// 上部のカテゴリ切り替え。見た目は UIKit 標準のセグメント
-    /// 切り替えに寄せる: 薄いグレーの溝 (角丸 10px) の中に項目が
-    /// 並び、選ばれている項目だけが白 (濃い側はグレー) のつまみの
-    /// 地と太字寄りの文字になる。下線と選択中の帯は使わない。
-    /// 項目が収まらないときは今までどおり横スクロールで届く。
+    /// 上部のカテゴリ切り替え。標準の UISegmentedControl を
+    /// 帯の幅いっぱいに置き、縦は帯の中央に合わせる。
+    /// 項目の組み直しは rebuildCategoryControl、選択の反映は
+    /// updateCategoryHighlight で行う。
     /// 帯そのものは画面側の重ね物 (headerContainer) の下段に置かれ、横には動かない。
     private func setupCategoryBar() {
         categoryBar.backgroundColor = AppPalette.background
         categoryBar.translatesAutoresizingMaskIntoConstraints = false
         categoryBarHeightConstraint = categoryBar.heightAnchor.constraint(equalToConstant: 0)
 
-        categoryScrollView.showsHorizontalScrollIndicator = false
-        categoryScrollView.translatesAutoresizingMaskIntoConstraints = false
-        categoryBar.addSubview(categoryScrollView)
-
-        categoryContentView.translatesAutoresizingMaskIntoConstraints = false
-        categoryScrollView.addSubview(categoryContentView)
-
-        // ボタン群は中央寄せ。収まらないときは横スクロールで端まで届くようにする。
-        categoryStack.axis = .horizontal
-        categoryStack.alignment = .center
-        categoryStack.translatesAutoresizingMaskIntoConstraints = false
-        categoryContentView.addSubview(categoryStack)
-
-        // 溝はボタン群の後ろに敷く (ボタン群より 2px 広く、高さ 40px)。
-        // iOS 26 以上では下部バーと同じガラスのカプセル (角丸は
-        // 高さの半分) にし、地のベタ塗りはしない。
-        if #available(iOS 26.0, *) {
-            categoryTrackView.backgroundColor = .clear
-            categoryTrackView.layer.cornerRadius = 20
-            let glassView = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
-            glassView.clipsToBounds = true
-            glassView.layer.cornerRadius = 20
-            glassView.translatesAutoresizingMaskIntoConstraints = false
-            categoryTrackView.addSubview(glassView)
-            NSLayoutConstraint.activate([
-                glassView.topAnchor.constraint(equalTo: categoryTrackView.topAnchor),
-                glassView.bottomAnchor.constraint(equalTo: categoryTrackView.bottomAnchor),
-                glassView.leadingAnchor.constraint(equalTo: categoryTrackView.leadingAnchor),
-                glassView.trailingAnchor.constraint(equalTo: categoryTrackView.trailingAnchor),
-            ])
-            categoryTrackGlass = glassView
-            // 選択中の印。色は付けず、ガラス面の明暗だけで示す
-            // (下部バーの印と同じ)。位置は updateCategoryHighlight
-            // で選択中のボタンに合わせる。
-            let pill = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
-            pill.clipsToBounds = true
-            pill.isHidden = true
-            categoryContentView.insertSubview(pill, belowSubview: categoryStack)
-            categoryPill = pill
-        } else {
-            categoryTrackView.backgroundColor = AppPalette.segmentedTrack
-            categoryTrackView.layer.cornerRadius = 10
-        }
-        categoryTrackView.isUserInteractionEnabled = false
-        categoryTrackView.translatesAutoresizingMaskIntoConstraints = false
-        categoryContentView.insertSubview(categoryTrackView, belowSubview: categoryStack)
+        categorySegmentedControl.translatesAutoresizingMaskIntoConstraints = false
+        categorySegmentedControl.addTarget(
+            self, action: #selector(categorySegmentChanged(_:)), for: .valueChanged)
+        categoryBar.addSubview(categorySegmentedControl)
         NSLayoutConstraint.activate([
-            categoryTrackView.leadingAnchor.constraint(equalTo: categoryStack.leadingAnchor, constant: -2),
-            categoryTrackView.trailingAnchor.constraint(equalTo: categoryStack.trailingAnchor, constant: 2),
-            categoryTrackView.centerYAnchor.constraint(equalTo: categoryStack.centerYAnchor),
-            categoryTrackView.heightAnchor.constraint(equalToConstant: 40),
-        ])
-        // 印は溝より上、ボタン群より下に置く (挿入の順番の都合で
-        // ここで並べ直す)。
-        if let pill = categoryPill {
-            categoryContentView.insertSubview(pill, aboveSubview: categoryTrackView)
-        }
-
-        // 下線と選択中の帯は、セグメント形への寄せに伴い使わない
-        // (隠したまま残し、組み立ての他の部分とは取り合わない)。
-        categoryLine.backgroundColor = AppPalette.panel
-        categoryLine.translatesAutoresizingMaskIntoConstraints = false
-        categoryLine.isHidden = true
-        categoryBar.insertSubview(categoryLine, belowSubview: categoryScrollView)
-        categoryHighlight.backgroundColor = AppPalette.accent
-        categoryHighlight.translatesAutoresizingMaskIntoConstraints = false
-        categoryHighlight.isHidden = true
-        categoryContentView.addSubview(categoryHighlight)
-        highlightLeadingConstraint = categoryHighlight.leadingAnchor.constraint(
-            equalTo: categoryStack.leadingAnchor, constant: 0)
-        NSLayoutConstraint.activate([
-            categoryHighlight.bottomAnchor.constraint(equalTo: categoryContentView.bottomAnchor, constant: -10),
-            categoryHighlight.heightAnchor.constraint(equalToConstant: 3),
-            categoryHighlight.widthAnchor.constraint(equalToConstant: 90),
-            highlightLeadingConstraint!,
-        ])
-
-        let contentWidth = categoryContentView.widthAnchor.constraint(equalTo: categoryStack.widthAnchor)
-        contentWidth.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            categoryScrollView.topAnchor.constraint(equalTo: categoryBar.topAnchor),
-            categoryScrollView.leadingAnchor.constraint(equalTo: categoryBar.leadingAnchor),
-            categoryScrollView.trailingAnchor.constraint(equalTo: categoryBar.trailingAnchor),
-            categoryScrollView.bottomAnchor.constraint(equalTo: categoryBar.bottomAnchor),
-            categoryContentView.leadingAnchor.constraint(equalTo: categoryScrollView.contentLayoutGuide.leadingAnchor),
-            categoryContentView.trailingAnchor.constraint(equalTo: categoryScrollView.contentLayoutGuide.trailingAnchor),
-            categoryContentView.topAnchor.constraint(equalTo: categoryScrollView.contentLayoutGuide.topAnchor),
-            categoryContentView.bottomAnchor.constraint(equalTo: categoryScrollView.contentLayoutGuide.bottomAnchor),
-            categoryContentView.heightAnchor.constraint(equalTo: categoryScrollView.frameLayoutGuide.heightAnchor),
-            categoryContentView.widthAnchor.constraint(
-                greaterThanOrEqualTo: categoryScrollView.frameLayoutGuide.widthAnchor),
-            contentWidth,
-            categoryStack.centerXAnchor.constraint(equalTo: categoryContentView.centerXAnchor),
-            categoryStack.topAnchor.constraint(equalTo: categoryContentView.topAnchor),
-            categoryStack.bottomAnchor.constraint(equalTo: categoryContentView.bottomAnchor, constant: -10),
-            categoryLine.leadingAnchor.constraint(equalTo: categoryBar.leadingAnchor),
-            categoryLine.trailingAnchor.constraint(equalTo: categoryBar.trailingAnchor),
-            categoryLine.bottomAnchor.constraint(equalTo: categoryBar.bottomAnchor, constant: -10),
-            categoryLine.heightAnchor.constraint(equalToConstant: 3),
+            categorySegmentedControl.leadingAnchor.constraint(
+                equalTo: categoryBar.leadingAnchor, constant: 12),
+            categorySegmentedControl.trailingAnchor.constraint(
+                equalTo: categoryBar.trailingAnchor, constant: -12),
+            categorySegmentedControl.centerYAnchor.constraint(
+                equalTo: categoryBar.centerYAnchor),
         ])
         categoryBar.isHidden = true
     }
@@ -483,14 +377,6 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         }
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        // 初回表示の保険。カテゴリの印はレイアウトのたびに
-        // 合わせ直しているが、表示が落ち着いた時点でもう一度
-        // 合わせ、最初に開いたときから選択中の印が付いている
-        // 状態にする。
-        layoutCategoryPill()
-    }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
@@ -502,11 +388,24 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
 
     // MARK: - カテゴリ切り替え (タップと横ドラッグ)
 
-    @objc private func categoryButtonTapped(_ sender: UIButton) {
-        let target = sender.tag
+    /// カテゴリ切り替え部品の選択が変わったとき。今までボタンが
+    /// 受け持っていた、ページが横へ滑る切り替えへつなぐ。
+    @objc private func categorySegmentChanged(_ sender: UISegmentedControl) {
+        let target = sender.selectedSegmentIndex
+        guard groups.indices.contains(target) else { return }
+        if isPageTransitioning || target == selectedGroupIndex {
+            // 切り替えの最中や同じ項目のときは、表示を選択中の項目へ戻す。
+            sender.selectedSegmentIndex = selectedGroupIndex
+            return
+        }
+        switchToGroup(at: target)
+    }
+
+    /// 指定した順番の分類へ、ページが横へ滑る動きで移る。
+    /// 新しいページは先頭から出す。
+    private func switchToGroup(at target: Int) {
         guard !isPageTransitioning, target != selectedGroupIndex,
               groups.indices.contains(target) else { return }
-        // タップでも、ドラッグと同じ滑る動きで移る。新しいページは先頭から出す。
         let step = target > selectedGroupIndex ? 1 : -1
         isPageTransitioning = true
         currentGridView.isScrollEnabled = false
@@ -520,16 +419,9 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         neighborGridView = neighbor
         pageDrag = PageDrag(
             targetIndex: target, step: step, startHeaderHidden: currentHeaderHidden())
-        // 印もページと一緒に滑らせる (パッと飛ばさない)。
-        let pillTarget = categoryPillFrame(forButtonAt: target)
         UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut], animations: {
             self.currentGridView.frame.origin.x = -CGFloat(step) * width
             neighbor.frame.origin.x = 0
-            self.highlightLeadingConstraint?.constant = CGFloat(target) * 90
-            if let pill = self.categoryPill, let pillTarget {
-                pill.frame = pillTarget
-                pill.layer.cornerRadius = pillTarget.height / 2
-            }
             // 新しいページは先頭から出るため、ロゴ帯も先頭の位置に戻す。
             self.headerTopConstraint?.constant = 0
             self.view.layoutIfNeeded()
@@ -593,7 +485,6 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         currentGridView.isScrollEnabled = false
         var drag = PageDrag(
             targetIndex: nil, step: step, startHeaderHidden: currentHeaderHidden())
-        drag.pillFromFrame = categoryPillFrame(forButtonAt: selectedGroupIndex)
         if groups.indices.contains(target) {
             let width = pagerContainer.bounds.width
             let neighbor = makeGridView(groupIndex: target)
@@ -604,13 +495,12 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             pagerContainer.addSubview(neighbor)
             neighborGridView = neighbor
             drag.targetIndex = target
-            drag.pillToFrame = categoryPillFrame(forButtonAt: target)
         }
         pageDrag = drag
     }
 
     /// ドラッグ中の追随。今のページと隣のページを指の移動量そのままで動かし、
-    /// カテゴリ帯の下線とロゴ帯の位置も進み具合に連動させる。
+    /// ロゴ帯の位置も進み具合に連動させる。
     /// 隣が無い端では、移動量を小さく抑えて「これ以上行けない」感触にする。
     private func updatePageDrag(translationX rawX: CGFloat) {
         guard let drag = pageDrag else { return }
@@ -628,19 +518,6 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             let progress = min(max(toward / width, 0), 1)
             currentGridView.frame.origin.x = tx
             neighborGridView?.frame.origin.x = CGFloat(drag.step) * width + tx
-            // 下線は今の項目と隣の項目の間を、進み具合に応じて滑る。
-            highlightLeadingConstraint?.constant =
-                (CGFloat(selectedGroupIndex) + CGFloat(drag.step) * progress) * 90
-            // 印も同じ進み具合で、今の項目と隣の項目の間を滑る。
-            if let pill = categoryPill, !pill.isHidden,
-               let from = drag.pillFromFrame, let to = drag.pillToFrame {
-                pill.frame = CGRect(
-                    x: from.origin.x + (to.origin.x - from.origin.x) * progress,
-                    y: from.origin.y + (to.origin.y - from.origin.y) * progress,
-                    width: from.width + (to.width - from.width) * progress,
-                    height: from.height + (to.height - from.height) * progress)
-                pill.layer.cornerRadius = pill.frame.height / 2
-            }
             // 隣のページは先頭 (ロゴ帯が見える状態) から来るため、
             // ロゴ帯の隠れ具合も進み具合に合わせて戻していく。
             headerTopConstraint?.constant = -(drag.startHeaderHidden * (1 - progress))
@@ -667,7 +544,7 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
     }
 
     /// ドラッグの締めのアニメーション。進む場合は隣のページを所定の位置まで、
-    /// 戻る場合は今のページと下線・ロゴ帯を開始時点の状態まで、それぞれ滑らせる。
+    /// 戻る場合は今のページとロゴ帯を開始時点の状態まで、それぞれ滑らせる。
     private func animatePageSlide(complete: Bool, drag: PageDrag) {
         let width = pagerContainer.bounds.width
         let neighbor = neighborGridView
@@ -675,23 +552,11 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             if complete, let neighbor, let target = drag.targetIndex {
                 self.currentGridView.frame.origin.x = -CGFloat(drag.step) * width
                 neighbor.frame.origin.x = 0
-                self.highlightLeadingConstraint?.constant = CGFloat(target) * 90
-                // 印は隣の項目の位置まで滑らせ切る。
-                if let pill = self.categoryPill, let to = drag.pillToFrame {
-                    pill.frame = to
-                    pill.layer.cornerRadius = to.height / 2
-                }
                 self.headerTopConstraint?.constant = 0
             } else {
                 self.currentGridView.frame.origin.x = 0
                 if let neighbor {
                     neighbor.frame.origin.x = CGFloat(drag.step) * width
-                }
-                self.highlightLeadingConstraint?.constant = CGFloat(self.selectedGroupIndex) * 90
-                // 戻る場合は、印も今の項目の位置へ滑らせて戻す。
-                if let pill = self.categoryPill, let from = drag.pillFromFrame {
-                    pill.frame = from
-                    pill.layer.cornerRadius = from.height / 2
                 }
                 self.headerTopConstraint?.constant = -(drag.startHeaderHidden)
             }
@@ -710,8 +575,7 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
     }
 
     /// ページの入れ替えの後片付け。隣だったページを今のページにし、
-    /// 引っ張り直しの下準備と、帯の中で選ばれている項目が見える位置への
-    /// スクロールを付け直す。
+    /// 引っ張り直しの下準備と、選択中の項目の切り替え部品への反映を付け直す。
     private func finalizeCategorySwitch(toGrid newGrid: UICollectionView, index: Int) {
         let old = currentGridView
         old?.refreshControl = nil
@@ -723,80 +587,17 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         newGrid.isScrollEnabled = true
         newGrid.refreshControl = refreshControl
         newGrid.frame = pagerContainer.bounds
-        updateCategoryHighlight(animated: false)
-        scrollCategoryBarToSelected()
+        updateCategoryHighlight()
         updateHeaderPosition()
         isPageTransitioning = false
     }
 
-    /// カテゴリ帯が横スクロールできる並びのとき、選ばれている項目が
-    /// 帯の中に見えるよう位置を合わせる。
-    private func scrollCategoryBarToSelected() {
-        guard categoryButtons.indices.contains(selectedGroupIndex) else { return }
-        let button = categoryButtons[selectedGroupIndex]
-        let frameInContent = button.convert(button.bounds, to: categoryContentView)
-        let target = frameInContent.insetBy(dx: -10, dy: 0)
-        UIView.animate(withDuration: 0.3) {
-            self.categoryScrollView.scrollRectToVisible(target, animated: false)
-        }
-    }
 
-    /// 選ばれている項目を示す (下線と帯は使わない)。
-    /// iOS 26 以上では、選択中のボタンの後ろにガラスの印を置き、
-    /// ボタン自体の地は付けない。それ未満では、セグメントの
-    /// つまみの地を付ける。どちらも文字は太字寄りにする。
-    /// animated は呼び出し側の都合で受け取るだけで、見た目の
-    /// 切り替えはその場で行う。
-    private func updateCategoryHighlight(animated: Bool) {
-        categoryHighlight.isHidden = true
-        categoryTrackView.isHidden = groups.isEmpty
-        for (index, button) in categoryButtons.enumerated() {
-            let isSelected = index == selectedGroupIndex
-            button.backgroundColor = (isSelected && categoryPill == nil)
-                ? AppPalette.segmentedThumb : .clear
-            button.titleLabel?.font = .scaledSystemFont(
-                ofSize: 14, weight: isSelected ? .semibold : .medium)
-            button.accessibilityTraits = isSelected ? [.button, .selected] : .button
-        }
-        layoutCategoryPill()
-    }
-
-    /// 指定した順番のボタンの枠 (帯の中身の座標系)。印の行き先を
-    /// 測るための共通処理。測る前に画面全体のレイアウトを確定
-    /// させるのが肝心で、理由は次のとおり。
-    /// データ到着時は「ボタンの組み直し → 帯の高さを 0 から
-    /// 64 へ広げる」の順に呼ばれる (applyResponse)。組み直しの
-    /// 時点では帯の高さがまだ 0 のままなので、ボタン群だけを
-    /// レイアウトしても、高さ 0 の枠の中で測ることになる。
-    /// 36px のボタンは中央寄せで上下にはみ出し、縦の中心が
-    /// 帯の上端に来た位置を拾ってしまう。その結果、印の上半分が
-    /// 帯の外へ出た形で付く。横は画面幅が最初から確定している
-    /// ためずれず、縦だけがずれる。印は枠で置く方式で、ボタンへの
-    /// 制約を持たないため、その後に帯の高さが直っても印は動かず、
-    /// 測り直しも走らないまま残っていた (別のタブへ移って戻ると、
-    /// viewDidAppear の合わせ直しが最終形で走るため直って見えた)。
-    /// 画面全体を先に確定させれば、呼ばれる順番によらず最終形で
-    /// 測れる。
-    private func categoryPillFrame(forButtonAt index: Int) -> CGRect? {
-        guard categoryButtons.indices.contains(index) else { return nil }
-        view.layoutIfNeeded()
-        let button = categoryButtons[index]
-        let frame = button.convert(button.bounds, to: categoryContentView)
-        return frame.width > 0 ? frame : nil
-    }
-
-    /// ガラスの印を、選択中のボタンの位置・大きさに合わせる。
-    /// 組み立て直しの直後はボタンの枠がまだ決まっていないことが
-    /// あるため、レイアウトのたびにも合わせ直す。
-    private func layoutCategoryPill() {
-        guard let pill = categoryPill else { return }
-        if !groups.isEmpty, let frame = categoryPillFrame(forButtonAt: selectedGroupIndex) {
-            pill.frame = frame
-            pill.layer.cornerRadius = frame.height / 2
-            pill.isHidden = false
-        } else {
-            pill.isHidden = true
-        }
+    /// 選ばれている項目を、標準の切り替え部品へ反映する。
+    /// プログラムから selectedSegmentIndex を変えても
+    /// valueChanged は飛ばないため、切り替えの動きとは混ざらない。
+    private func updateCategoryHighlight() {
+        categorySegmentedControl.selectedSegmentIndex = selectedGroupIndex
     }
 
     // MARK: - ヘッダー (ロゴ帯 + カテゴリ帯) の位置
@@ -837,41 +638,19 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             }
         }
         updateHeaderPosition()
-        // 帯の高さが変わったら、印も最終形で合わせ直す。
-        // ボタンの組み直し (rebuildCategoryControl) は高さが
-        // 広がる前に走るため、あちらで測った印は高さ 0 の
-        // 枠で置かれている。ここで測り直して初めて
-        // 最初の表示から正しい縦位置になる。
-        layoutCategoryPill()
     }
 
     /// カテゴリ切り替えの並びを、取得できたカテゴリだけで組み直す。
     private func rebuildCategoryControl() {
-        for button in categoryButtons {
-            categoryStack.removeArrangedSubview(button)
-            button.removeFromSuperview()
-        }
-        categoryButtons.removeAll()
+        categorySegmentedControl.removeAllSegments()
         for (index, group) in groups.enumerated() {
-            // ボタンは溝の中の分節として置く。選ばれている印は
-            // updateCategoryHighlight 側で地と文字の太さで付ける。
-            let button = RippleButton()
-            button.tag = index
-            button.setTitle(Self.prettyTypeName(group.type), for: .normal)
-            button.titleLabel?.font = .scaledSystemFont(ofSize: 14, weight: .medium)
-            button.setTitleColor(AppPalette.text, for: .normal)
-            button.layer.cornerRadius = 8
-            button.addTarget(self, action: #selector(categoryButtonTapped(_:)), for: .touchUpInside)
-            button.translatesAutoresizingMaskIntoConstraints = false
-            button.widthAnchor.constraint(equalToConstant: 90).isActive = true
-            button.heightAnchor.constraint(equalToConstant: 36).isActive = true
-            categoryStack.addArrangedSubview(button)
-            categoryButtons.append(button)
+            categorySegmentedControl.insertSegment(
+                withTitle: Self.prettyTypeName(group.type), at: index, animated: false)
         }
         if !groups.indices.contains(selectedGroupIndex) {
             selectedGroupIndex = 0
         }
-        updateCategoryHighlight(animated: false)
+        updateCategoryHighlight()
     }
 
     /// API の種別名を表示用の名前にする (Web 版の表現に合わせる)。
@@ -1012,7 +791,6 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         currentGridView.tag = selectedGroupIndex
         currentGridView.reloadData()
         configureEmptyState(for: currentGridView)
-        scrollCategoryBarToSelected()
         updateHeaderMetrics()
     }
 
@@ -1050,14 +828,11 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         }
     }
 
-    /// 指定した種別の分類へ、カテゴリのボタンを押したときと同じ
+    /// 指定した種別の分類へ、カテゴリ切り替えと同じ
     /// 滑る動きで移る。すでにその分類にいるときは何もしない。
     private func switchToGroup(type: String) {
-        guard let index = groups.firstIndex(where: { $0.type == type }),
-              index != selectedGroupIndex,
-              let button = categoryButtons.first(where: { $0.tag == index })
-        else { return }
-        categoryButtonTapped(button)
+        guard let index = groups.firstIndex(where: { $0.type == type }) else { return }
+        switchToGroup(at: index)
     }
 
     /// ピン留めの分類を実況勢い順に並び替えるときの比べ方
