@@ -560,6 +560,15 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         }
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // 初回表示の保険。カテゴリの印はレイアウトのたびに
+        // 合わせ直しているが、表示が落ち着いた時点でもう一度
+        // 合わせ、最初に開いたときから選択中の印が付いている
+        // 状態にする。
+        layoutCategoryPill()
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         autoRefreshTimer?.invalidate()
@@ -804,8 +813,16 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
     /// ガラスの印を、選択中のボタンの位置・大きさに合わせる。
     /// 組み立て直しの直後はボタンの枠がまだ決まっていないことが
     /// あるため、レイアウトのたびにも合わせ直す。
+    /// 初回表示では、カテゴリの組み直し (非同期の読み込み完了時)
+    /// の直後に呼ばれると、ボタンの枠がまだ決まっておらず、幅 0
+    /// として印が隠れたままになっていた。その後にレイアウトが
+    /// 静かだと合わせ直す機会が無く、最初に開いたときだけ印が
+    /// 付いていないように見えた。ここで帯のレイアウトを先に
+    /// 確定させてから測ることで、呼ばれる時点によらず正しい
+    /// 位置に付くようにする。
     private func layoutCategoryPill() {
         guard let pill = categoryPill else { return }
+        categoryStack.layoutIfNeeded()
         if !groups.isEmpty, categoryButtons.indices.contains(selectedGroupIndex) {
             let button = categoryButtons[selectedGroupIndex]
             let frame = button.convert(button.bounds, to: categoryContentView)
