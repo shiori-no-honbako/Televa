@@ -1,7 +1,8 @@
 import UIKit
 
 /// 生放送のチャンネル一覧。上部のカテゴリ切り替え (ピン留め／地デジ／BS／CS など) で絞り込み、
-/// 各カードに局ロゴと局名、今の番組 (時刻・説明つき) と次の番組を出す。
+/// 各カードに局ロゴと局名、今の番組 (題名と時刻) と次の番組を出す
+/// (番組の説明文はカードには出さない)。
 /// カード右上のピンのボタンでピン留めを付け外しでき、ピン留めした
 /// チャンネルは先頭の「ピン留め」の分類に、ピン留めした順で並ぶ
 /// (Web 版のテレビ一覧と同じ。状態は利用者設定に保存され、同期が
@@ -261,7 +262,7 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         table.dataSource = self
         table.delegate = self
         table.register(LiveChannelCell.self, forCellReuseIdentifier: LiveChannelCell.reuseID)
-        // 行の高さはカードの中身 (説明文の行数など) に合わせて自動で決める。
+        // 行の高さはカードの中身 (次の番組の有無など) に合わせて自動で決める。
         // 推定値は Web 版カードのスマホ縦の intrinsic height (162.25px) + カード間隔 (10px)。
         table.rowHeight = UITableView.automaticDimension
         table.estimatedRowHeight = 172
@@ -1127,9 +1128,10 @@ final class LiveProgressView: UIView {
 
 /// 生放送一覧の1件。Web 版のチャンネルカード (TV/Home.vue、スマホ縦) の寸法に
 /// 合わせた、独立した角丸カード。
-/// 中身の並びは Web 版カードどおり: 局ロゴ (69x40) の右に「Ch: 番号 局名」と
-/// 勢い・視聴数、その下に放送中番組の題名 → 時刻 → 説明文、
+/// 中身の並び: 局ロゴ (69x40) の右に「Ch: 番号 局名」と
+/// 勢い・視聴数、その下に放送中番組の題名 → 時刻、
 /// 続けて「NEXT 次の番組の題名」→ 時刻。カード下端に進み具合のバー。
+/// 番組の説明文はカードには出さない (録画一覧の簡素化とそろえた)。
 final class LiveChannelCell: UITableViewCell {
     static let reuseID = "LiveChannelCell"
 
@@ -1148,7 +1150,6 @@ final class LiveChannelCell: UITableViewCell {
     private let tunerUnavailableLabel = UILabel()
     private let presentTitleLabel = UILabel()
     private let presentTimeLabel = UILabel()
-    private let presentDescriptionLabel = UILabel()
     private let followingNextLabel = UILabel()
     private let followingIconView = UIImageView()
     private let followingTitleLabel = UILabel()
@@ -1282,12 +1283,6 @@ final class LiveChannelCell: UITableViewCell {
         presentTimeLabel.textColor = AppPalette.metaText
         presentTimeLabel.numberOfLines = 1
 
-        // 説明文は Web 版 (スマホ縦) どおり 10px、text-darken-1、最大2行。
-        presentDescriptionLabel.font = .scaledSystemFont(ofSize: 10)
-        presentDescriptionLabel.textColor = AppPalette.metaText
-        presentDescriptionLabel.numberOfLines = 2
-        presentDescriptionLabel.lineBreakMode = .byTruncatingTail
-
         // 次の番組は Web 版 (スマホ縦) どおり 12px。「NEXT」は太字、
         // 続く二重三角のアイコン (16x16px) は、本家が直接埋め込んで
         // いる Fluent の絵そのものを同梱素材から出す。
@@ -1325,12 +1320,13 @@ final class LiveChannelCell: UITableViewCell {
         followingTimeLabel.textColor = AppPalette.metaText
         followingTimeLabel.numberOfLines = 1
 
-        // Web 版の並び: 局の行 → 題名 → 時刻 → 説明文 → 次の番組 → その時刻。
-        // 間隔は、題名の上 8px (title-wrapper の margin-top)、時刻の上 1px、
-        // 説明文の上 4px、次の番組の上 4px (いずれもスマホ縦の値)。
+        // 並び: 局の行 → 題名 → 時刻 → 次の番組 → その時刻。
+        // 番組の説明文はカードには出さない (録画一覧の簡素化と
+        // そろえた。説明は再生画面で見られる)。
+        // 間隔は、題名の上 8px、時刻の上 1px、次の番組の上 4px。
         let mainStack = UIStackView(arrangedSubviews: [
             broadcasterRow, tunerUnavailableWrap, presentTitleLabel, presentTimeLabel,
-            presentDescriptionLabel, followingRow, followingTimeLabel,
+            followingRow, followingTimeLabel,
         ])
         mainStack.axis = .vertical
         mainStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1338,7 +1334,6 @@ final class LiveChannelCell: UITableViewCell {
         mainStack.setCustomSpacing(8, after: tunerUnavailableWrap)
         mainStack.setCustomSpacing(1, after: presentTitleLabel)
         mainStack.setCustomSpacing(4, after: presentTimeLabel)
-        mainStack.setCustomSpacing(4, after: presentDescriptionLabel)
         cardView.addSubview(mainStack)
 
         progressView.translatesAutoresizingMaskIntoConstraints = false
@@ -1407,7 +1402,6 @@ final class LiveChannelCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         logoView.image = nil
-        presentDescriptionLabel.text = nil
         progressView.ratio = 0
         onPinToggle = nil
         tunerUnavailableWrap.isHidden = true
@@ -1478,30 +1472,11 @@ final class LiveChannelCell: UITableViewCell {
             presentTitleLabel.isHidden = false
             presentTimeLabel.text = Self.programTimeText(present)
             presentTimeLabel.isHidden = presentTimeLabel.text?.isEmpty ?? true
-            let description = present.description ?? ""
-            // 行の高さは Web 版の line-height 155% に合わせる。
-            if description.isEmpty {
-                presentDescriptionLabel.text = nil
-            } else {
-                let paragraph = NSMutableParagraphStyle()
-                let lineHeight = presentDescriptionLabel.font.pointSize * 1.55
-                paragraph.minimumLineHeight = lineHeight
-                paragraph.maximumLineHeight = lineHeight
-                paragraph.lineBreakMode = .byTruncatingTail
-                presentDescriptionLabel.attributedText = NSAttributedString(
-                    string: description, attributes: [
-                        .font: presentDescriptionLabel.font,
-                        .foregroundColor: AppPalette.metaText,
-                        .paragraphStyle: paragraph,
-                    ])
-            }
-            presentDescriptionLabel.isHidden = description.isEmpty
             progressView.isHidden = false
             progressView.ratio = Self.programProgress(present)
         } else {
             presentTitleLabel.isHidden = true
             presentTimeLabel.isHidden = true
-            presentDescriptionLabel.isHidden = true
             progressView.isHidden = true
         }
 
