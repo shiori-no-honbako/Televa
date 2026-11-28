@@ -79,6 +79,9 @@ final class MainTabBarController: UIViewController {
     }
 
     private let customBar = UIView()
+    /// 下部バーの実体。再生の入れ物を、消える動きの間だけ
+    /// バーの後ろへ回すために使う。
+    var bottomBarView: UIView { customBar }
     private var barHeightConstraint: NSLayoutConstraint?
     private var barLeadingConstraint: NSLayoutConstraint?
     private var barTrailingConstraint: NSLayoutConstraint?

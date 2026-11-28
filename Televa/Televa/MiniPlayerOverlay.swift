@@ -92,6 +92,10 @@ final class MiniPlayerOverlayController: NSObject {
     /// 追随 (hostDidLayout) で配置を作り直さない (アニメーションの
     /// 途中の値を上書きしてしまうため)。終わった時点で一度合わせ直す。
     private var isTransitioning = false
+    /// 下スワイプで消える動きの最中かどうか。最中は入れ物が
+    /// 下部バーの後ろに回っているため、最前面へ戻す処理
+    /// (bringToFront) を止める。片付け (removeSession) で戻す。
+    private var isSwipeDismissing = false
     /// 引っ張り操作の開始時点の進み具合 (0 = 広げた、1 = 小さい窓)。
     private var dragStartProgress: CGFloat = 0
     /// 引っ張りの最中に下部バーの出し分けを切り替えたかどうか。
@@ -241,10 +245,22 @@ final class MiniPlayerOverlayController: NSObject {
     }
 
     /// 入れ物を最前面へ持ってくる (持ち主のレイアウトのたびに呼ばれる。
-    /// 下部バーより前面に残すため)。
+    /// 下部バーより前面に残すため)。下スワイプで消える動きの間は、
+    /// バーの後ろにいるのが正しいため前面へは戻さない。
     func bringToFront() {
-        guard let host, wrapperView.superview === host.view else { return }
+        guard !isSwipeDismissing,
+              let host, wrapperView.superview === host.view else { return }
         host.view.bringSubviewToFront(wrapperView)
+    }
+
+    /// 入れ物を下部バーの後ろへ回す。下スワイプで消える動きの
+    /// 間だけ使い、落ちていく窓がバーの後ろを通るようにする
+    /// (YouTube の実物の見え方)。通常の表示・移動では呼ばない。
+    private func sendBehindBar() {
+        guard let host, wrapperView.superview === host.view else { return }
+        let bar = host.bottomBarView
+        guard bar.superview === host.view else { return }
+        host.view.insertSubview(wrapperView, belowSubview: bar)
     }
 
     // MARK: - 再生の開始・終了
@@ -328,6 +344,7 @@ final class MiniPlayerOverlayController: NSObject {
 
     /// 入れ物の中身を外す (アニメーションなし)。
     private func removeSession() {
+        isSwipeDismissing = false
         cancelMiniChromeFade()
         miniChromeFaded = false
         guard let navigation = navigationController else { return }
@@ -1002,15 +1019,23 @@ final class MiniPlayerOverlayController: NSObject {
         let speed = hypot(velocity.x, velocity.y)
         let center = CGPoint(x: wrapperView.frame.midX, y: wrapperView.frame.midY)
         // 下へのスワイプで消す判定 (終わり方は×と同じ)。
-        // - 速く下へ弾いた: 下向きの勢いが強く、横の勢いより
-        //   はっきり大きいとき。
-        // - 十分な距離を下へ引いた: 離した時点で、窓の中心が
-        //   下の隅の収まり位置よりさらに下にあるとき。隅へ
-        //   寄せるだけの移動では中心は収まり位置で止まるため、
-        //   通常の移動とは取り違えない。
+        // 初版 (0.67) は弾き 1100pt/秒・下引き +48pt で、実機で
+        // 「なかなか消えない」と重かったため、判定を軽くした。
+        // - 速く下へ弾いた: 下向きの勢いが 650pt/秒以上あり、
+        //   横の勢いよりはっきり大きいとき。斜め下の隅へ
+        //   弾く操作は縦横の勢いが近くなるため、消す側には
+        //   入らない。
+        // - 下へ引いた: 窓の中心が下の隅の収まり位置より
+        //   十分下 (+40pt) まで来たとき。または、少し下
+        //   (+16pt) を過ぎた状態で、下向きに 300pt/秒以上の
+        //   勢いを残して離したとき。隅へ寄せるだけの移動は、
+        //   中心が収まり位置付近で止まり、離す瞬間の勢いも
+        //   落ちるため、通常の移動とは取り違えない。
         let bottomCenterY = miniFrame(for: .bottomLeft).midY
-        let flickedDown = velocity.y >= 1100 && velocity.y > abs(velocity.x) * 1.5
-        let pulledDown = translation.y > 40 && center.y > bottomCenterY + 48
+        let flickedDown = velocity.y >= 650 && velocity.y > abs(velocity.x) * 1.3
+        let pulledDown = translation.y > 30
+            && (center.y > bottomCenterY + 40
+                || (center.y > bottomCenterY + 16 && velocity.y >= 300))
         if flickedDown || pulledDown {
             dismissMiniBySwipe(velocity: velocity)
             return
@@ -1079,11 +1104,16 @@ final class MiniPlayerOverlayController: NSObject {
     /// 下へのスワイプで小さい窓を消す。窓を画面の下端の外へ
     /// 滑らせてから、×と同じ片付け (removeSession) を行う。
     /// 滑る速さは、離したときの下向きの勢いを引き継ぐ。
+    /// 滑っている間は、窓が下部バーの後ろを通るようにする
+    /// (YouTube の実物の見え方)。前面へ戻す処理は片付けまで
+    /// 止める (isSwipeDismissing)。
     private func dismissMiniBySwipe(velocity: CGPoint) {
         guard let host, let closing = navigationController else {
             isTransitioning = false
             return
         }
+        isSwipeDismissing = true
+        sendBehindBar()
         cancelMiniChromeFade()
         let frame = wrapperView.frame
         let distance = host.view.bounds.height - frame.minY + 24
