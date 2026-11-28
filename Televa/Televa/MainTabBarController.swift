@@ -13,10 +13,13 @@ import UIKit
 /// 切り替える作りに置き換えた。標準タブバーは存在自体が無い。
 ///
 /// バーの見た目は UIKit 標準のタブバーに寄せる:
+/// iOS 26 以上では Liquid Glass の浮いたカプセル形のバーで、
+/// 選択中の項目の後ろに色付きガラスの印が出る。それ未満では
 /// 画面幅いっぱいのすりガラス (systemChromeMaterial) で、下端の
 /// ホームインジケータ部分まで面が届く。項目はアイコン+文字
 /// (25pt / 10pt)、通常時 text-darken-1、選択中は primary。
-/// 選択中の見分けは色のみ (アイコンと文字が primary になる)。
+/// 選択中の見分けは色 (アイコンと文字が primary になる) が主で、
+/// ガラスバーでは印も加わる。
 /// 版0.40 で一時、選択中はタブの領域いっぱいに primary の薄い
 /// 地を敷く形にしたが、2026-11-23 に本人の訂正で色のみに戻した。
 /// 切り替えはアニメーションなしの即時切り替えにする
@@ -77,9 +80,24 @@ final class MainTabBarController: UIViewController {
 
     private let customBar = UIView()
     private var barHeightConstraint: NSLayoutConstraint?
+    private var barLeadingConstraint: NSLayoutConstraint?
+    private var barTrailingConstraint: NSLayoutConstraint?
+    private var barBottomConstraint: NSLayoutConstraint?
+    private var barBackgroundView: UIVisualEffectView?
     private var itemsStackHeightConstraint: NSLayoutConstraint?
     private var itemsStack: UIStackView?
     private var itemViews: [TabBarItemView] = []
+    /// iOS 26 以上で出す、選択中の項目の後ろのガラスの印。
+    private var selectionPill: UIVisualEffectView?
+    /// 印が最後に合わせた項目。切り替わったときだけ滑らせる。
+    private var pillTargetIndex: Int?
+
+    /// iOS 26 以上では、下部バーを Liquid Glass の浮いたバーにする。
+    /// それ未満では、第2弾までの画面幅いっぱいのすりガラスバー。
+    private var usesGlassBar: Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
+    }
 
     /// 選択中のタブ番号。代入すると表示する子画面を切り替え、項目の色と
     /// バーの表示状態を追随させる (旧 UITabBarController の selectedIndex
@@ -236,10 +254,26 @@ final class MainTabBarController: UIViewController {
         // 返ってくる。そのまま使うと高さが 56 + (34 + 56) = 146pt に
         // 膨らんでしまう (版0.14 の実機で実際にそうなっていた) ため、
         // 機器本来の下端分は自分の加算分を差し引いて求める。
-        let target = Self.barContentHeight + systemBottomSafeAreaInset
-        if let constraint = barHeightConstraint, abs(constraint.constant - target) > 0.5 {
-            constraint.constant = target
+        if usesGlassBar {
+            // 浮いたガラスバーでは、高さは中身だけにし、画面の下端
+            // からは機器の下端分 + 4pt 浮かせる。角丸は高さの半分
+            // (カプセル形) に追随させる。
+            let height = Self.barContentHeight
+            if let constraint = barHeightConstraint, abs(constraint.constant - height) > 0.5 {
+                constraint.constant = height
+            }
+            let bottom = -(systemBottomSafeAreaInset + 4)
+            if let constraint = barBottomConstraint, abs(constraint.constant - bottom) > 0.5 {
+                constraint.constant = bottom
+            }
+            barBackgroundView?.layer.cornerRadius = height / 2
+        } else {
+            let target = Self.barContentHeight + systemBottomSafeAreaInset
+            if let constraint = barHeightConstraint, abs(constraint.constant - target) > 0.5 {
+                constraint.constant = target
+            }
         }
+        updateSelectionPill(animated: false)
         // 項目の並びの高さも、バーの中身の高さに合わせておく
         // (表示の大きさが変わったときに追随させるため)。
         if let constraint = itemsStackHeightConstraint,
@@ -305,19 +339,54 @@ final class MainTabBarController: UIViewController {
     // MARK: - 自前バーの組み立て
 
     private func setUpCustomBar() {
-        // 地は UIKit 標準のタブバーと同じく、すりガラスの
-        // マテリアル (systemChromeMaterial) にする。ベタ塗りはしない。
+        // 地はすりガラスにする。ベタ塗りはしない。
+        // iOS 26 以上では Liquid Glass (UIGlassEffect) で、画面の
+        // 下端から浮いたカプセル形のバーにする (OS 標準のタブバーの
+        // 出方)。それ未満では第2弾までの、画面幅いっぱいの
+        // すりガラス (systemChromeMaterial)。
         customBar.backgroundColor = .clear
-        let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        let blurView: UIVisualEffectView
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            blurView = UIVisualEffectView(effect: glass)
+            blurView.clipsToBounds = true
+        } else {
+            blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        }
         blurView.translatesAutoresizingMaskIntoConstraints = false
         customBar.addSubview(blurView)
+        barBackgroundView = blurView
         customBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(customBar)
 
+        if usesGlassBar {
+            // 浮いたバーとして読めるよう、バー自体に影を付ける
+            // (影の形は中身のカプセルに付いてくる)。
+            customBar.layer.shadowColor = UIColor.black.cgColor
+            customBar.layer.shadowOpacity = 0.22
+            customBar.layer.shadowRadius = 18
+            customBar.layer.shadowOffset = CGSize(width: 0, height: 8)
+            // 選択中の項目の後ろに出す、色付きガラスの印。
+            // 項目の並びより後ろ、地より前に置く。
+            if #available(iOS 26.0, *) {
+                let pillGlass = UIGlassEffect(style: .regular)
+                pillGlass.isInteractive = true
+                pillGlass.tintColor = AppPalette.accent.withAlphaComponent(0.38)
+                let pill = UIVisualEffectView(effect: pillGlass)
+                pill.clipsToBounds = true
+                pill.isHidden = true
+                customBar.addSubview(pill)
+                selectionPill = pill
+            }
+        }
+
         // Web 版は elevation の影で浮き上がらせる。ここでは第2弾の標準バーと
         // 同じく、background-lighten-2 の細い線で近似する。
+        // ガラスバーでは浮き方自体が区切りになるため、線は出さない。
         let topBorder = UIView()
         topBorder.backgroundColor = AppPalette.fieldBorder
+        topBorder.isHidden = usesGlassBar
         topBorder.translatesAutoresizingMaskIntoConstraints = false
         customBar.addSubview(topBorder)
 
@@ -332,6 +401,15 @@ final class MainTabBarController: UIViewController {
 
         barHeightConstraint = customBar.heightAnchor.constraint(
             equalToConstant: Self.barContentHeight + systemBottomSafeAreaInset)
+        // バーの左右と下端の制約は控えに持ち、ガラスバーでは
+        // 浮かせる分だけ内側へ寄せる (下端はレイアウトのたびに
+        // 機器の下端分に合わせて直す)。
+        barLeadingConstraint = customBar.leadingAnchor.constraint(
+            equalTo: view.leadingAnchor, constant: usesGlassBar ? 18 : 0)
+        barTrailingConstraint = customBar.trailingAnchor.constraint(
+            equalTo: view.trailingAnchor, constant: usesGlassBar ? -18 : 0)
+        barBottomConstraint = customBar.bottomAnchor.constraint(
+            equalTo: view.bottomAnchor)
         itemsStackHeightConstraint = itemsStack.heightAnchor.constraint(
             equalToConstant: Self.barContentHeight)
         NSLayoutConstraint.activate([
@@ -339,9 +417,9 @@ final class MainTabBarController: UIViewController {
             blurView.bottomAnchor.constraint(equalTo: customBar.bottomAnchor),
             blurView.leadingAnchor.constraint(equalTo: customBar.leadingAnchor),
             blurView.trailingAnchor.constraint(equalTo: customBar.trailingAnchor),
-            customBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            customBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            customBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            barLeadingConstraint!,
+            barTrailingConstraint!,
+            barBottomConstraint!,
             barHeightConstraint!,
             topBorder.topAnchor.constraint(equalTo: customBar.topAnchor),
             topBorder.leadingAnchor.constraint(equalTo: customBar.leadingAnchor),
@@ -406,6 +484,7 @@ final class MainTabBarController: UIViewController {
         for (index, itemView) in itemViews.enumerated() {
             itemView.isSelectedTab = (index == selectedIndex)
         }
+        updateSelectionPill(animated: true)
         // 選択中タブの一番上の画面が「バーを隠す」指定 (hidesBottomBarWhenPushed、
         // 再生画面が付けている) なら、旧標準タブバーと同じくバーを隠す。
         let shouldHide: Bool
@@ -420,6 +499,37 @@ final class MainTabBarController: UIViewController {
             shouldHide = false
         }
         applyBarVisibility(shouldHide: shouldHide)
+    }
+
+    /// ガラスバーの選択中の印 (色付きガラスの小さい面) を、選択中の
+    /// 項目の位置へ合わせる。項目が切り替わったときだけ、バネの
+    /// 動きで滑らせる (アニメーションの間も操作は止めない)。
+    /// ガラスバーでないとき・項目がまだ無いときは何もしない。
+    private func updateSelectionPill(animated: Bool) {
+        guard let pill = selectionPill else { return }
+        guard itemViews.indices.contains(selectedIndex) else {
+            pill.isHidden = true
+            pillTargetIndex = nil
+            return
+        }
+        let item = itemViews[selectedIndex]
+        guard item.bounds.width > 0 else { return }
+        pill.isHidden = false
+        let target = item.convert(item.bounds, to: customBar).insetBy(dx: 2, dy: 5)
+        let changed = pillTargetIndex != selectedIndex
+        pillTargetIndex = selectedIndex
+        pill.layer.cornerRadius = target.height / 2
+        if animated, changed, !pill.frame.isEmpty {
+            UIView.animate(
+                withDuration: 0.35, delay: 0,
+                usingSpringWithDamping: 0.8, initialSpringVelocity: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                pill.frame = target
+            }
+        } else {
+            pill.frame = target
+        }
     }
 
     /// バーの表示・非表示と、子画面の下部セーフエリアへの加算を切り替える。

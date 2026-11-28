@@ -69,7 +69,12 @@ final class MiniPlayerOverlayController: NSObject {
         clipView.backgroundColor = .black
         // 小さい窓の間だけ、明るい地の上でも輪郭が分かるよう細い
         // 枠線を出す (濃さは進み具合に合わせて切り替え側で決める)。
-        clipView.layer.borderColor = UIColor.separator.cgColor
+        // iOS 26 以上では、Liquid Glass の縁の光として明るい色にする。
+        if #available(iOS 26.0, *) {
+            clipView.layer.borderColor = UIColor.white.withAlphaComponent(0.45).cgColor
+        } else {
+            clipView.layer.borderColor = UIColor.separator.cgColor
+        }
         // 枠の大きさはアニメーションで直接動かすため、切り取り役も
         // 自動レイアウトではなくフレームで合わせる (setWrapperFrame)。
         wrapperView.addSubview(clipView)
@@ -95,8 +100,21 @@ final class MiniPlayerOverlayController: NSObject {
             // 当たり判定は指で押しやすい 44pt 四方に広げ、見た目の
             // 円盤はその中央の 32pt に収める (置き場所は
             // setWrapperFrame で決める)。
-            let disc = UIView()
-            disc.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+            // 円盤は、iOS 26 以上では Liquid Glass のガラス円にし、
+            // それ未満では第2弾までの黒の半透明の面にする。
+            let disc: UIView
+            if #available(iOS 26.0, *) {
+                let glass = UIGlassEffect(style: .regular)
+                glass.isInteractive = true
+                glass.tintColor = UIColor.black.withAlphaComponent(0.25)
+                let effectView = UIVisualEffectView(effect: glass)
+                effectView.clipsToBounds = true
+                disc = effectView
+            } else {
+                let plain = UIView()
+                plain.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+                disc = plain
+            }
             disc.layer.cornerRadius = 16
             disc.frame = CGRect(x: 6, y: 6, width: 32, height: 32)
             disc.isUserInteractionEnabled = false

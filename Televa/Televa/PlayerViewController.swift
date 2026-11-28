@@ -1642,21 +1642,49 @@ final class PlayerViewController: UIViewController {
         autoplayCountdownLabel.font = .scaledSystemFont(ofSize: 13)
         autoplayCountdownLabel.textColor = AppPalette.text
         let autoplayPlayButton = UIButton(type: .system)
-        autoplayPlayButton.setTitle("今すぐ再生", for: .normal)
-        autoplayPlayButton.setTitleColor(.white, for: .normal)
-        autoplayPlayButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .bold)
-        autoplayPlayButton.backgroundColor = AppPalette.accent
-        autoplayPlayButton.layer.cornerRadius = 14
-        autoplayPlayButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
-        autoplayPlayButton.addTarget(self, action: #selector(autoplayNowTapped), for: .touchUpInside)
         let autoplayCancelButton = UIButton(type: .system)
-        autoplayCancelButton.setTitle("キャンセル", for: .normal)
-        autoplayCancelButton.setTitleColor(AppPalette.text, for: .normal)
-        autoplayCancelButton.titleLabel?.font = .scaledSystemFont(ofSize: 13)
-        autoplayCancelButton.layer.cornerRadius = 14
-        autoplayCancelButton.layer.borderWidth = 1
-        autoplayCancelButton.layer.borderColor = AppPalette.metaText.cgColor
-        autoplayCancelButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
+        if #available(iOS 26.0, *) {
+            // iOS 26 以上では、OS 標準のガラス系ボタンにする
+            // (「今すぐ再生」は色付きガラス、「キャンセル」は無色ガラス)。
+            var playConfig = UIButton.Configuration.prominentGlass()
+            playConfig.title = "今すぐ再生"
+            playConfig.cornerStyle = .capsule
+            playConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
+            playConfig.baseForegroundColor = .white
+            playConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var attributes = attributes
+                attributes.font = .scaledSystemFont(ofSize: 13, weight: .bold)
+                return attributes
+            }
+            autoplayPlayButton.configuration = playConfig
+            autoplayPlayButton.tintColor = AppPalette.accent
+            var cancelConfig = UIButton.Configuration.glass()
+            cancelConfig.title = "キャンセル"
+            cancelConfig.cornerStyle = .capsule
+            cancelConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
+            cancelConfig.baseForegroundColor = AppPalette.text
+            cancelConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var attributes = attributes
+                attributes.font = .scaledSystemFont(ofSize: 13)
+                return attributes
+            }
+            autoplayCancelButton.configuration = cancelConfig
+        } else {
+            autoplayPlayButton.setTitle("今すぐ再生", for: .normal)
+            autoplayPlayButton.setTitleColor(.white, for: .normal)
+            autoplayPlayButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .bold)
+            autoplayPlayButton.backgroundColor = AppPalette.accent
+            autoplayPlayButton.layer.cornerRadius = 14
+            autoplayPlayButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
+            autoplayCancelButton.setTitle("キャンセル", for: .normal)
+            autoplayCancelButton.setTitleColor(AppPalette.text, for: .normal)
+            autoplayCancelButton.titleLabel?.font = .scaledSystemFont(ofSize: 13)
+            autoplayCancelButton.layer.cornerRadius = 14
+            autoplayCancelButton.layer.borderWidth = 1
+            autoplayCancelButton.layer.borderColor = AppPalette.metaText.cgColor
+            autoplayCancelButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 14, bottom: 6, right: 14)
+        }
+        autoplayPlayButton.addTarget(self, action: #selector(autoplayNowTapped), for: .touchUpInside)
         autoplayCancelButton.addTarget(self, action: #selector(autoplayCancelTapped), for: .touchUpInside)
         let autoplayButtonRow = UIStackView(arrangedSubviews: [
             autoplayCountdownLabel, UIView(), autoplayPlayButton, autoplayCancelButton,
