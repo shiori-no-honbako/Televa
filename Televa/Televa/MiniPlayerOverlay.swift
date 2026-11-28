@@ -17,7 +17,8 @@ import UIKit
 /// 小さい窓のタップ・上への引っ張り (小さい窓) で行う。
 /// 小さい窓は、引っ張って好きな場所へ動かすこともでき、離すと
 /// 一番近い隅へ吸着する。広げるのは、ほぼ動いていない押し
-/// (タップ) だけ。
+/// (タップ) だけ。小さい窓の大きさは、指2本のつまみで
+/// 変えられ、選んだ大きさは端末に覚える。
 /// 途中で指を離したら、進み具合と勢いで近い方へ収まる。
 /// アニメーションの間も操作は止めない (allowUserInteraction)。
 final class MiniPlayerOverlayController: NSObject {
@@ -82,6 +83,15 @@ final class MiniPlayerOverlayController: NSObject {
 
     private let panGesture = UIPanGestureRecognizer()
     private let tapGesture = UITapGestureRecognizer()
+    private let pinchGesture = UIPinchGestureRecognizer()
+
+    /// 小さい窓の幅 (画面の幅に対する割合)。つまんで拡縮でき、
+    /// 選んだ大きさは端末に覚えて次回もその大きさにする。
+    /// 範囲は 0.4〜0.9 (YouTube の小窓と同じくらいの範囲)。
+    private var miniWidthFraction: CGFloat = 0.55
+    private static let miniWidthFractionKey = "Televa.MiniPlayer.WidthFraction"
+    /// つまみ始めた時点の幅の割合 (拡縮の基準)。
+    private var pinchStartFraction: CGFloat = 0.55
 
     /// 引っ張りで端から端まで動かす距離の目安 (pt)。
     private let dragDistance: CGFloat = 280
@@ -117,15 +127,26 @@ final class MiniPlayerOverlayController: NSObject {
         setUpMiniChrome()
         host.view.addSubview(wrapperView)
 
+        // 覚えている小窓の大きさがあれば読み込む。
+        if let saved = UserDefaults.standard.object(forKey: Self.miniWidthFractionKey) as? Double {
+            miniWidthFraction = min(max(CGFloat(saved), 0.4), 0.9)
+        }
         panGesture.addTarget(self, action: #selector(handlePan(_:)))
         panGesture.delegate = self
+        // 引っ張りは指1本だけに限る (指2本は拡縮のつまみに回す)。
+        panGesture.maximumNumberOfTouches = 1
         // 引っ張りが始まったら、触っていた部品 (小さい窓のボタン等)
         // への触りは取り消す。ボタンの上で掴んで動かした場合に、
         // ボタンが押されたことにならず、窓の移動が優先される。
         panGesture.cancelsTouchesInView = true
         wrapperView.addGestureRecognizer(panGesture)
+        pinchGesture.addTarget(self, action: #selector(handlePinch(_:)))
+        pinchGesture.delegate = self
+        wrapperView.addGestureRecognizer(pinchGesture)
         tapGesture.addTarget(self, action: #selector(handleTap(_:)))
         tapGesture.delegate = self
+        // つまんだ操作を、広げるタップと取り違えない。
+        tapGesture.require(toFail: pinchGesture)
         wrapperView.addGestureRecognizer(tapGesture)
     }
 
@@ -455,14 +476,15 @@ final class MiniPlayerOverlayController: NSObject {
     /// 指定した隅へ吸着させたときの小さい窓の枠。画面の端には
     /// 張り付けず、左右に 16pt、上下に 12pt の間を空ける (下は
     /// 下部バー (中身 56 + 機器の下端分) の上、上は機器の上端
-    /// セーフエリアの下)。幅は画面の 55% を目安にする。
+    /// セーフエリアの下)。幅は、つまんで選んだ大きさ
+    /// (miniWidthFraction、初期値は画面の 55%)。
     /// 高さは 16:9 決め打ちにせず、測った映像の枠の縦横比に合わせる。
     /// 枠と中身の縦横比が食い違うと、その分だけ映像が上下に見切れる
     /// ため (実機で確認済みの不具合)。
     private func miniFrame(for anchor: MiniAnchor) -> CGRect {
         guard let host else { return .zero }
         let bounds = host.view.bounds
-        let width = min(bounds.width * 0.55, 360)
+        let width = bounds.width * miniWidthFraction
         let aspect: CGFloat = videoRectInNavView.width > 1
             ? videoRectInNavView.height / videoRectInNavView.width
             : 9.0 / 16.0
@@ -607,6 +629,36 @@ final class MiniPlayerOverlayController: NSObject {
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, isMini else { return }
         expand()
+    }
+
+    /// 小さい窓の拡縮 (指2本のつまみ)。縦横比は映像のまま
+    /// (高さは測った映像の範囲から決まる)。拡縮の間も、窓は
+    /// 吸着中の隅に収まったまま大きさだけが変わり、画面の外へ
+    /// 出ない。離したら、その大きさを端末に覚える。
+    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        guard isActive, isMini, let host else { return }
+        switch gesture.state {
+        case .began:
+            isTransitioning = true
+            wrapperView.layer.removeAllAnimations()
+            pinchStartFraction = wrapperView.frame.width
+                / max(host.view.bounds.width, 1)
+        case .changed:
+            miniWidthFraction = min(max(pinchStartFraction * gesture.scale, 0.4), 0.9)
+            // 隅に収めた枠へ当て直し、中の映像の写し方も合わせる
+            // (収まったときの refreshMiniLayout と同じ手順で、
+            // 位置は隅の決まった場所に保つ)。
+            applyProgress(1)
+            measureVideoRect()
+            applyProgress(1)
+        case .ended, .cancelled:
+            UserDefaults.standard.set(
+                Double(miniWidthFraction), forKey: Self.miniWidthFractionKey)
+            isTransitioning = false
+            refreshMiniLayout()
+        default:
+            break
+        }
     }
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
@@ -856,6 +908,11 @@ extension MiniPlayerOverlayController: UIGestureRecognizerDelegate {
         if gestureRecognizer === tapGesture {
             // 小さい窓のときだけ、タップで広げる。
             return isMini
+        }
+        if gestureRecognizer === pinchGesture {
+            // 拡縮は、収まった小さい窓のときだけ受ける (切り替えの
+            // 途中や引っ張りの最中とは取り合わない)。
+            return isMini && !isTransitioning
         }
         guard gestureRecognizer === panGesture else { return false }
         if isMini {
