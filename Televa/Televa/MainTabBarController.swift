@@ -367,12 +367,13 @@ final class MainTabBarController: UIViewController {
             customBar.layer.shadowOpacity = 0.22
             customBar.layer.shadowRadius = 18
             customBar.layer.shadowOffset = CGSize(width: 0, height: 8)
-            // 選択中の項目の後ろに出す、色付きガラスの印。
+            // 選択中の項目の後ろに出す、ガラスの印。色は付けず、
+            // ガラス面の明暗だけで示す (YouTube の下部バーと同じく、
+            // 選択は色ではなくアイコン・文字の白さで示す)。
             // 項目の並びより後ろ、地より前に置く。
             if #available(iOS 26.0, *) {
                 let pillGlass = UIGlassEffect(style: .regular)
                 pillGlass.isInteractive = true
-                pillGlass.tintColor = AppPalette.accent.withAlphaComponent(0.38)
                 let pill = UIVisualEffectView(effect: pillGlass)
                 pill.clipsToBounds = true
                 pill.isHidden = true
@@ -638,11 +639,12 @@ private final class TabBarItemView: UIControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// 選択中かどうか。アイコンと文字の色だけが変わる。色の切り替えは
+    /// 選択中かどうか。アイコンと文字の色だけが変わる (選択中は
+    /// 本文色＝白系、未選択は灰色。差し色は使わない)。色の切り替えは
     /// アニメーションなしで即時に行う。
     var isSelectedTab: Bool = false {
         didSet {
-            let color = isSelectedTab ? AppPalette.accent : AppPalette.metaText
+            let color = isSelectedTab ? AppPalette.text : AppPalette.metaText
             iconView.tintColor = color
             titleLabel.textColor = color
             accessibilityTraits = isSelectedTab ? [.button, .selected] : [.button]
