@@ -180,7 +180,8 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
     /// チューナーの使用区間 (改造サーバーが番組表の応答に付けるもの)。
     /// 時刻軸の使用帯の描画に使う (拡張版だけ)。
     private var tunerBusyIntervals: [TimeTableTunerBusyInterval] = []
-    /// 使用帯を「満杯」の濃さにする台数 (Web 版の固定値と同じ 2)。
+    /// 使用帯の色付けの境目になる台数 (Web 版の固定値と同じ 2)。
+    /// この台数以上使われている区間だけに色を付ける。
     private static let maxTunerCount = 2
     private var isLoading = false
 
@@ -882,13 +883,14 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             block.backgroundColor = Self.timeScaleColors[hour]
             // チューナーの使用帯 (改造版 Web の時刻軸の帯)。出すかどうかは
             // 番組表の表示設定の専用スイッチで決める。
-            // 帯は台数によらず軸の全幅で出し、台数の違いは濃さだけで
-            // 表す (一部使用は不透明度 0.8、満杯は 1.0)。過去の区間も
-            // 同じ濃さ。帯は時刻・日付の文字より後ろに置くため、
+            // 色を付けるのは、全台が使用中で新しい録画が入らない区間
+            // だけに絞る (空きが1台でもある区間は無色)。帯は軸の全幅で
+            // 出す。帯は時刻・日付の文字より後ろに置くため、
             // この時点 (文字を足す前) に入れる。
             if SettingsStore.shared.timeTableReservationHighlightEnabled {
                 let hourEnd = hourDate.addingTimeInterval(3600)
                 for interval in tunerBusyIntervals {
+                    guard interval.tuner_count >= Self.maxTunerCount else { continue }
                     guard let start = interval.startDate, let end = interval.endDate else { continue }
                     let segmentStart = max(start, hourDate)
                     let segmentEnd = min(end, hourEnd)
@@ -898,8 +900,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
                         y: CGFloat(segmentStart.timeIntervalSince(hourDate) / 3600) * hourHeight,
                         width: timeScaleWidth,
                         height: CGFloat(segmentEnd.timeIntervalSince(segmentStart) / 3600) * hourHeight))
-                    band.backgroundColor = AppPalette.secondary.withAlphaComponent(
-                        interval.tuner_count >= Self.maxTunerCount ? 1.0 : 0.8)
+                    band.backgroundColor = AppPalette.secondary
                     block.addSubview(band)
                 }
             }
