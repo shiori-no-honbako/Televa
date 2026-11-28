@@ -353,7 +353,10 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
 
     /// 番組表への浮きボタン。Web 版のテレビ画面 (TV/Home.vue) の
     /// floating-button と同じ置き方: 画面右下、下部バーの上に 16px 浮かせ、
-    /// 右端から 20px。地は background-lighten-2、角丸 12px、影つき。
+    /// 右端から 20px。角丸 12px、影つき。
+    /// 地は不透明の panel (データ放送のリモコンの浮きボタンと同じ
+    /// 調子)。以前は半透明の pressed で、下のタイルの文字が透けて
+    /// 読みづらかったため、地と影をリモコンの浮きボタンに揃えた。
     /// 中身はカレンダーの絵 (26px) +「番組表」(16px)、色は text。
     /// 押すと番組表が画面の上に重なって開く (番組表・予約の第2段で
     /// タブから外れたため)。戻る導線は番組表側の「閉じる」ボタンと
@@ -364,12 +367,12 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         timetableButton.titleLabel?.font = .scaledSystemFont(ofSize: 16, weight: .medium)
         timetableButton.tintColor = AppPalette.text
         timetableButton.setImage(Self.timetableButtonIcon(), for: .normal)
-        timetableButton.backgroundColor = AppPalette.pressed
+        timetableButton.backgroundColor = AppPalette.panel
         timetableButton.layer.cornerRadius = 12
         timetableButton.layer.shadowColor = UIColor.black.cgColor
-        timetableButton.layer.shadowOpacity = 0.61
-        timetableButton.layer.shadowRadius = 7.5
-        timetableButton.layer.shadowOffset = CGSize(width: 0, height: 4)
+        timetableButton.layer.shadowOpacity = 0.3
+        timetableButton.layer.shadowRadius = 6
+        timetableButton.layer.shadowOffset = CGSize(width: 0, height: 3)
         // Web 版の余白は上下 12px・左右 16px、絵と文字の間は 8px
         // (文字の右にも 2px の余りがあるため、右側は 18px にする)。
         timetableButton.contentEdgeInsets = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 18)
