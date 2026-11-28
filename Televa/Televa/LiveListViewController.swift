@@ -25,6 +25,12 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
     private let headerContainer = UIView()
     private var headerTopConstraint: NSLayoutConstraint?
     private var headerHeightConstraint: NSLayoutConstraint?
+    /// ステータスバーの帯 (セーフエリアの上端より上) を覆う地の板。
+    /// 重ね物はセーフエリアの上端を起点に上へ流れるため、ロゴ帯の
+    /// 高さぶん流れてもロゴはステータスバーの帯の中に残って見えて
+    /// しまう。その帯を地の色で覆い、流れ込んだロゴが見えない
+    /// ようにする (実機の動画で確認した不具合の直し、2026-11-28)。
+    private let topCoverView = UIView()
     private let categoryBar = UIView()
     private var categoryBarHeightConstraint: NSLayoutConstraint?
     /// カテゴリ切り替えは標準の UISegmentedControl に任せる。
@@ -242,6 +248,19 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             categoryBar.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
             categoryBar.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
             categoryBarHeightConstraint!,
+        ])
+
+        // ステータスバーの帯を覆う板を、重ね物より上に置く。
+        // ロゴ帯が上へ流れ切ったとき、カテゴリ帯はセーフエリアの
+        // 上端に残り、ロゴはこの板の裏に隠れて完全に見えなくなる。
+        topCoverView.backgroundColor = AppPalette.background
+        topCoverView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(topCoverView)
+        NSLayoutConstraint.activate([
+            topCoverView.topAnchor.constraint(equalTo: view.topAnchor),
+            topCoverView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topCoverView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topCoverView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
         ])
     }
 

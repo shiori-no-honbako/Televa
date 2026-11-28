@@ -186,8 +186,9 @@ final class VideoHomeViewController: UIViewController, UITableViewDataSource, UI
             headContainerView.frame = CGRect(origin: .zero, size: size)
             headerView.frame = CGRect(origin: .zero, size: size)
             // 検索の入り口はロゴ帯の右端。縦位置はロゴの中央
-            // (上端から 31px) に合わせる (録画一覧と同じ)。
-            searchButton.frame = CGRect(x: size.width - 16 - 44, y: 31 - 22, width: 44, height: 44)
+            // (SPHeaderView.logoCenterY) に合わせる (録画一覧と同じ)。
+            searchButton.frame = CGRect(
+                x: size.width - 16 - 44, y: SPHeaderView.logoCenterY - 22, width: 44, height: 44)
             tableView.tableHeaderView = headContainerView
         }
     }

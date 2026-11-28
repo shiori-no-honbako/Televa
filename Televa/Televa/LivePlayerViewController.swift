@@ -1274,6 +1274,22 @@ final class LivePlayerViewController: UIViewController {
         }
     }
 
+    /// 横スワイプで行き来できるパネルの並び (カードの並び順で、
+    /// 出し分けで出ているものだけ)。
+    private func swipePanelOrder() -> [PanelTab] {
+        [.channel, .comment, .twitter].filter { isPanelTabVisible($0) }
+    }
+
+    /// パネルの頭の隣に出す名前 (パネルの題名と同じ固定の名前)。
+    private func panelBaseTitle(for tab: PanelTab) -> String {
+        switch tab {
+        case .channel: return "チャンネル"
+        case .comment: return "コメント"
+        case .twitter: return "Twitter"
+        case .program: return ""
+        }
+    }
+
     /// パネルを、映像の下の領域を切り替えて開く。全画面の間と、
     /// 別の表示が重なっているときは開かない。
     private func presentPanel(for tab: PanelTab) {
@@ -1285,6 +1301,20 @@ final class LivePlayerViewController: UIViewController {
             self.applyPanelTab(.program)
         }
         panelContainer.showContent(title: content.title, contentView: content.view)
+        // 横スワイプの行き来: 並びと現在位置を入れ物へ渡し、
+        // 切り替えの知らせはカードを選ぶのと同じ入口で受ける。
+        let order = swipePanelOrder()
+        panelContainer.setPanelNavigation(
+            titles: order.map { panelBaseTitle(for: $0) },
+            currentIndex: order.firstIndex(of: tab) ?? 0)
+        panelContainer.onSwipeToNeighbor = { [weak self] direction in
+            guard let self, let current = self.openPanel else { return }
+            let currentOrder = self.swipePanelOrder()
+            guard let index = currentOrder.firstIndex(of: current) else { return }
+            let next = index + direction
+            guard currentOrder.indices.contains(next) else { return }
+            self.applyPanelTab(currentOrder[next])
+        }
         panelContainer.isHidden = false
         scrollView.isHidden = true
         if tab == .twitter {
@@ -1305,6 +1335,7 @@ final class LivePlayerViewController: UIViewController {
             twitterPanel.setActive(false)
         }
         openPanel = nil
+        panelContainer.setPanelNavigation(titles: [], currentIndex: 0)
         panelContainer.clearContent()
         panelContainer.isHidden = true
         scrollView.isHidden = false

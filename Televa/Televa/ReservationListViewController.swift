@@ -28,6 +28,12 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     /// 切り替えの段だけが上端に残る形にする (生放送一覧と同じ)。
     private let headerStack = UIStackView()
     private var headerTopConstraint: NSLayoutConstraint?
+    /// ステータスバーの帯 (セーフエリアの上端より上) を覆う地の板。
+    /// 重ね物はセーフエリアの上端を起点に上へ流れるため、ロゴ帯の
+    /// 高さぶん流れてもロゴはステータスバーの帯の中に残って見えて
+    /// しまう。その帯を地の色で覆い、流れ込んだロゴが見えない
+    /// ようにする (生放送一覧と同じ直し、2026-11-28)。
+    private let topCoverView = UIView()
     /// 重ね物の高さ (ロゴ帯 + 切り替えの段)。一覧の上端の空きに使う。
     private var headerTotalHeight: CGFloat = 0
 
@@ -196,6 +202,19 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         // 重ね物は一覧と状態表示より上に置く。
         view.bringSubviewToFront(headerStack)
 
+        // ステータスバーの帯を覆う板を、重ね物より上に置く。
+        // ロゴ帯が上へ流れ切ったとき、切り替えの段はセーフエリアの
+        // 上端に残り、ロゴはこの板の裏に隠れて完全に見えなくなる。
+        topCoverView.backgroundColor = AppPalette.background
+        topCoverView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(topCoverView)
+        NSLayoutConstraint.activate([
+            topCoverView.topAnchor.constraint(equalTo: view.topAnchor),
+            topCoverView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topCoverView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topCoverView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+        ])
+
         NSLayoutConstraint.activate([
             tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -270,7 +289,9 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         results.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(results.view)
         // 重ね物 (ロゴ帯 + 切り替え) は結果の一覧より上に残す。
+        // 覆う板も一緒に最前面へ戻す (ロゴの隠れ方の直しを保つため)。
         view.bringSubviewToFront(headerStack)
+        view.bringSubviewToFront(topCoverView)
         NSLayoutConstraint.activate([
             results.view.topAnchor.constraint(equalTo: tableView.topAnchor),
             results.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),

@@ -136,6 +136,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
     /// ロゴ帯の下の余白 (Web 版の入れ物の padding-top、スマホ縦は 8px)。
     private static let headTopPadding: CGFloat = 8
+    /// 下のページ送りの土台の上の余白。カード同士の間 (セルの
+    /// 上の間隔 12pt) と同じにして、最後のカードとページ送りの
+    /// 間を、上のページ送りと最初のカードの間とそろえる。
+    private static let paginationFooterTopMargin: CGFloat = 12
     /// 選択中の下部に固定で出す操作帯とその中身 (ゴミ箱と同じ作り)。
     private let bulkBar = UIView()
     private let bulkCountLabel = UILabel()
@@ -443,8 +447,13 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         let footer = UIView()
         footer.addSubview(bottomPaginationView)
         bottomPaginationView.translatesAutoresizingMaskIntoConstraints = false
+        // 最後のカードと下のページ送りの間も、カード同士の間
+        // (12pt) と同じだけ空ける (上のページ送りと最初の
+        // カードの間とそろえる)。ページ送り自体は土台の下端に
+        // 寄せ、空きは土台の上の余白で作る。
         NSLayoutConstraint.activate([
-            bottomPaginationView.topAnchor.constraint(equalTo: footer.topAnchor),
+            bottomPaginationView.topAnchor.constraint(
+                equalTo: footer.topAnchor, constant: Self.paginationFooterTopMargin),
             bottomPaginationView.bottomAnchor.constraint(equalTo: footer.bottomAnchor),
             bottomPaginationView.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
             bottomPaginationView.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
@@ -463,6 +472,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         tableView.estimatedRowHeight = 300
         tableView.backgroundColor = AppPalette.background
         tableView.separatorStyle = .none
+        // セクション見出しの上の余白 (iOS 15 以降の既定は 22pt) は
+        // 使わない。見出しの高さが 0 のときでもこの余白だけは効く
+        // ため、上のページ送りと最初のカードの間が、カード同士の
+        // 間 (12pt) より 22pt 広く空いて見えていた (実機で確認)。
+        tableView.sectionHeaderTopPadding = 0
         // 一覧の下端にもカード間隔と同じ余白を置く。
         tableView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 10, right: 0)
         tableView.translatesAutoresizingMaskIntoConstraints = false
@@ -697,17 +711,18 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             x: 0, y: listHeaderY + Self.listHeaderHeight,
             width: width, height: PaginationView.preferredHeight)
         // 検索の入り口はロゴ帯の右端 (Web 版のヘッダーと同じ位置)。
-        // 縦位置はロゴの中央 (上端から 31px) に合わせる。
-        searchButton.frame = CGRect(x: width - 16 - 44, y: 31 - 22, width: 44, height: 44)
+        // 縦位置はロゴの中央 (SPHeaderView.logoCenterY) に合わせる。
+        let logoCenterY = SPHeaderView.logoCenterY
+        searchButton.frame = CGRect(x: width - 16 - 44, y: logoCenterY - 22, width: 44, height: 44)
         searchButton.isHidden = isSearchBarOpen
         // 検索欄はロゴ帯の行全体を覆う。左の虫眼鏡の印 (20px)、
         // 右端の閉じる印、その間が入力欄。
         searchBarView.frame = CGRect(x: 0, y: 0, width: width, height: SPHeaderView.height)
         searchBarView.isHidden = !isSearchBarOpen
-        searchIconView.frame = CGRect(x: 18, y: 31 - 10, width: 20, height: 20)
-        searchCloseButton.frame = CGRect(x: width - 16 - 44, y: 31 - 22, width: 44, height: 44)
+        searchIconView.frame = CGRect(x: 18, y: logoCenterY - 10, width: 20, height: 20)
+        searchCloseButton.frame = CGRect(x: width - 16 - 44, y: logoCenterY - 22, width: 44, height: 44)
         searchField.frame = CGRect(
-            x: 46, y: 31 - 18, width: max(0, width - 16 - 44 - 46 - 4), height: 36)
+            x: 46, y: logoCenterY - 18, width: max(0, width - 16 - 44 - 46 - 4), height: 36)
         // 端からのなぞりで閉じる受け口は、検索欄が開いている間だけ。
         searchEdgePanGesture.isEnabled = isSearchBarOpen
         headContainerView.frame = CGRect(x: 0, y: 0, width: width, height: headContainerHeight)
@@ -801,7 +816,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // テーブルの末尾に付けたページ送りは、幅と高さをテーブル幅に合わせ直す
         // (tableFooterView は枠の大きさで高さが決まるため)。
         guard let footer = bottomPaginationFooter else { return }
-        let size = CGSize(width: tableView.bounds.width, height: PaginationView.preferredHeight)
+        let size = CGSize(
+            width: tableView.bounds.width,
+            height: PaginationView.preferredHeight + Self.paginationFooterTopMargin)
         if footer.frame.size != size {
             footer.frame = CGRect(origin: .zero, size: size)
             tableView.tableFooterView = footer

@@ -2,11 +2,13 @@ import UIKit
 
 /// Web 版クライアントのスマホ縦画面で各ページの上部に出るヘッダー
 /// (client/src/components/SPHeaderBar.vue) を写したもの。
-/// 実測値 (スマホ縦): 高さ 48px (上に 14px の余白を含む)、左右の余白 16px、
+/// Web 版の実測値は高さ 48px (上に 14px の余白を含む)、左右の余白 16px、
 /// 地の色はテーマの background (AppPalette.background)。
+/// 高さは、実機で「ロゴの段と下の段との間が狭い」との指摘を受けて、
+/// Televa では 56px に広げてある (2026-11-28)。ロゴは帯の中央に置く。
 /// 中身は左端の小さいロゴ (アイコンの絵 + Televa のワードマーク) だけ。
 /// ページ名の文字は出ない。検索の入り口は、検索がある画面だけが
-/// この帯の右端に重ねて足す (録画一覧・録画ホーム)。
+/// この帯の右端に重ねて足す (録画一覧・録画ホーム・番組表)。
 ///
 /// 「本家みたいに隠す」の意味は、ロゴを消し去ることではなく、
 /// 一覧を下へスクロールしたときにこの帯が上へ流れて隠れ、
@@ -15,9 +17,14 @@ import UIKit
 /// 決まる (生放送一覧は重ね物の位置をずらす、録画まわりは一覧と
 /// 一緒に流れる、など)。この部品自体は帯とロゴの見た目だけを持つ。
 final class SPHeaderView: UIView {
-    /// Web 版の .header の高さ (48px)。表示の大きさに合わせて拡縮する
-    /// (ロゴ自体の大きさは Web 版の指定どおり px のまま)。
-    static var height: CGFloat { UIScale.value(48) }
+    /// 帯の高さ。表示の大きさに合わせて拡縮する
+    /// (ロゴ自体の大きさは px のまま)。
+    static var height: CGFloat { UIScale.value(56) }
+
+    /// ロゴの中央の縦位置 (帯の上端から)。帯の中央そのもので、
+    /// 検索の入り口などロゴに縦位置を合わせる部品は、この値を
+    /// 全画面で共通に使う。
+    static var logoCenterY: CGFloat { height / 2 }
 
     /// ロゴがタップされたときの動作。呼び出し側 (各一覧画面) が
     /// 生放送タブへの切り替えなどを入れる。Web 版のロゴは
@@ -80,12 +87,10 @@ final class SPHeaderView: UIView {
 
         // 左端の位置は、ヘッダーの余白 16px − リンクのはみ出し 6px
         // + リンクの余白 8px = 18px (ロゴの並びの左端)。
-        // 縦位置は、上 14px の余白を除いた残り 34px の中央
-        // (上端から 31px) にロゴの中央が来る (Web 版は
-        // align-items: center)。
+        // 縦位置は帯の中央 (logoCenterY) にロゴの中央が来る。
         NSLayoutConstraint.activate([
             logoTapArea.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            logoTapArea.centerYAnchor.constraint(equalTo: topAnchor, constant: 31),
+            logoTapArea.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.logoCenterY),
             logoTapArea.widthAnchor.constraint(equalToConstant: 27 + 8 + 83 + 16),
             logoTapArea.heightAnchor.constraint(equalToConstant: 45),
             logoRow.leadingAnchor.constraint(

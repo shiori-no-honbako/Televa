@@ -134,6 +134,10 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
     }
 
     private let headerView = SPHeaderView()
+    /// 検索の入り口 (虫眼鏡のボタン)。他の画面と同じく、ロゴ帯の
+    /// 右端に重ねて置く。行き先は番組表の検索画面 (読み込んだ
+    /// 範囲の中から番組名で探す)。
+    private let searchButton = RippleButton()
     private let controlsBar = UIView()
     private let channelTypeButton = UIButton(type: .system)
     private let dateButton = UIButton(type: .system)
@@ -255,6 +259,18 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         headerView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(headerView)
 
+        // 検索の入り口はロゴ帯の右端 (録画一覧・録画ホームと同じ
+        // 位置・同じ印)。縦位置はロゴの中央に合わせる。
+        searchButton.setImage(
+            UIImage(systemName: "magnifyingglass",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 24))?
+                .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal),
+            for: .normal)
+        searchButton.accessibilityLabel = "検索"
+        searchButton.addTarget(self, action: #selector(searchButtonTapped), for: .touchUpInside)
+        searchButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(searchButton)
+
         setupControlsBar()
 
         // 格子の固定部分。左上の隅、チャンネルの見出し行 (横だけ追随)、
@@ -305,6 +321,10 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             headerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             headerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             headerView.heightAnchor.constraint(equalToConstant: SPHeaderView.height),
+            searchButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            searchButton.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+            searchButton.widthAnchor.constraint(equalToConstant: 44),
+            searchButton.heightAnchor.constraint(equalToConstant: 44),
             controlsBar.topAnchor.constraint(equalTo: headerView.bottomAnchor),
             controlsBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             controlsBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -1037,10 +1057,16 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         gridContentView.addSubview(cell)
     }
 
-    /// 番組の枠が押されたら詳細を開く。詳細で予約が変わったら、
-    /// 戻ってきたときに番組表を取り直して色分けへ反映する。
+    /// 番組の枠が押されたら詳細を開く。
     @objc private func programCellTapped(_ gesture: ProgramCellTapGestureRecognizer) {
         guard let program = gesture.program, let channel = gesture.channel else { return }
+        openProgramDetail(program: program, channel: channel)
+    }
+
+    /// 番組の詳細を開く (格子の枠と検索の結果で共通)。詳細で予約が
+    /// 変わったら、戻ってきたときに番組表を取り直して色分けへ
+    /// 反映する。
+    private func openProgramDetail(program: TimeTableProgram, channel: ChannelInfo) {
         let detail = ReservationDetailViewController(
             program: program, channel: channel, reservationSummary: program.reservation)
         detail.onChanged = { [weak self] in
@@ -1050,6 +1076,29 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             self?.handleWatchRequested(channel)
         }
         navigationController?.pushViewController(detail, animated: true)
+    }
+
+    /// 検索の入り口が押されたら、読み込んだ範囲 (表示中の種別・
+    /// 日付の全チャンネル、サブチャンネルを含む) を材料に検索画面を
+    /// 開く。材料は開いた時点の控えを渡す (探す範囲は読み込んだ
+    /// 範囲でよい、という決め方)。
+    @objc private func searchButtonTapped() {
+        var entries: [TimeTableSearchViewController.Entry] = []
+        for entry in channels {
+            for program in entry.programs {
+                entries.append(.init(channel: entry.channel, program: program))
+            }
+            for subchannel in entry.subchannels ?? [] {
+                for program in subchannel.programs {
+                    entries.append(.init(channel: subchannel.channel, program: program))
+                }
+            }
+        }
+        let search = TimeTableSearchViewController(entries: entries)
+        search.onProgramSelected = { [weak self] program, channel in
+            self?.openProgramDetail(program: program, channel: channel)
+        }
+        navigationController?.pushViewController(search, animated: true)
     }
 
     /// 詳細で「視聴」が押されたとき。重ねて開かれている場合は、

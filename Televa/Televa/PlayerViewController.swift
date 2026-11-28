@@ -106,10 +106,41 @@ func stylePlayerChip(_ button: UIButton) {
 /// 高さは余白と文字から決まる (34pt 前後)。
 func stylePlayerCapsule(_ button: UIButton) {
     button.setTitleColor(AppPalette.text, for: .normal)
+    button.tintColor = AppPalette.text
     button.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .medium)
     button.backgroundColor = AppPalette.panel
     button.layer.cornerRadius = 17
     button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
+    // アイコンと文字の間は Web 版と同じ 6px (改造版 Web の
+    // program-info__button で、文字の span に付く margin-left: 6px
+    // が実測値)。間は左右対称に割り、アイコンと文字の組の中央が
+    // ずれないようにする。この形のボタンは全てアイコン付きで、
+    // 間隔は全ボタン共通。
+    button.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
+    button.titleEdgeInsets = UIEdgeInsets(top: 0, left: 3, bottom: 0, right: -3)
+}
+
+/// 操作ボタンのアイコン (素材) を、Web 版の大きさ (18px) に
+/// そろえて出す。色はボタンの状態に付いてくるよう型 (template)
+/// で出す (おやすみタイマーの絵と同じ作り)。
+func playerActionIcon(named name: String) -> UIImage? {
+    guard let base = UIImage(named: name) else { return nil }
+    let target = CGSize(width: 18, height: 18)
+    let scaled = UIGraphicsImageRenderer(size: target).image { _ in
+        let scale = min(target.width / base.size.width, target.height / base.size.height)
+        let size = CGSize(width: base.size.width * scale, height: base.size.height * scale)
+        let origin = CGPoint(
+            x: (target.width - size.width) / 2, y: (target.height - size.height) / 2)
+        base.draw(in: CGRect(origin: origin, size: size))
+    }
+    return scaled.withRenderingMode(.alwaysTemplate)
+}
+
+/// 操作ボタンのアイコン (標準の絵)。素材が無い意味のものに使う。
+/// 大きさの見え方は素材側 (18px) に寄せる。
+func playerActionSymbol(_ name: String) -> UIImage? {
+    UIImage(systemName: name,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))
 }
 
 /// 小さな印やボタンを左から並べ、幅に収まらなければ次の行へ折り返す入れ物。
@@ -2099,21 +2130,28 @@ final class PlayerViewController: UIViewController {
         // 同じく設定パネル (歯車) の中だけに置き、ここには出さない
         // (パネル側の行は buildSettingsPanelRows に同じ受け口がある)。
         protectButton.setTitle(currentProtected ? "保護を外す" : "保護する", for: .normal)
+        protectButton.setImage(
+            playerActionIcon(named: currentProtected
+                ? "ic_fluent_lock_open_24_regular" : "ic_fluent_lock_closed_24_regular"),
+            for: .normal)
         protectButton.addTarget(self, action: #selector(toggleProtection), for: .touchUpInside)
         mylistButton.addTarget(self, action: #selector(toggleMylist), for: .touchUpInside)
         updateMylistButtonTitle()
         watchedButton.setTitle("視聴済みにする", for: .normal)
+        watchedButton.setImage(
+            playerActionIcon(named: "ic_fluent_checkmark_circle_24_regular"), for: .normal)
         watchedButton.addTarget(self, action: #selector(markWatched), for: .touchUpInside)
         watchedButton.isHidden = recordingInProgress || (program.watched_ratio ?? 0) >= 1
         // おやすみタイマー (Web 版パネルのボタンと同じ)。絵は本家と
         // 同じ Fluent の timer-16-filled (18px) で、文と色は状態に
         // 合わせて updateSleepTimerButton で合わせる。
         sleepTimerButton.setImage(Self.sleepTimerChipIcon(), for: .normal)
-        sleepTimerButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 6)
         sleepTimerButton.addTarget(self, action: #selector(cycleSleepTimer), for: .touchUpInside)
         // ダウンロード (オフライン再生用)。出し分けと文言は
         // refreshDownloadButton で合わせる。
         downloadButton.setTitle("ダウンロード", for: .normal)
+        downloadButton.setImage(
+            playerActionIcon(named: "ic_fluent_arrow_download_24_regular"), for: .normal)
         downloadButton.addTarget(self, action: #selector(downloadButtonTapped), for: .touchUpInside)
         downloadButton.isHidden = true
         // 拡張版の再生画面まわりのボタン (Web 版パネルの並びに合わせ、
@@ -2122,24 +2160,35 @@ final class PlayerViewController: UIViewController {
         // 場面の画像の材料が無い録画では出さず、ダイジェスト再生は
         // 見どころ区間が取れるまで出さない。
         prevEpisodeButton.setTitle("前の話", for: .normal)
+        prevEpisodeButton.setImage(playerActionSymbol("backward.end.fill"), for: .normal)
         prevEpisodeButton.addTarget(self, action: #selector(goToPreviousEpisode), for: .touchUpInside)
         prevEpisodeButton.isHidden = true
         nextEpisodeButton.setTitle("次の話", for: .normal)
+        nextEpisodeButton.setImage(
+            playerActionIcon(named: "ic_fluent_next_20_filled"), for: .normal)
         nextEpisodeButton.addTarget(self, action: #selector(goToNextEpisode), for: .touchUpInside)
         nextEpisodeButton.isHidden = true
         sceneListButton.setTitle("場面一覧", for: .normal)
+        sceneListButton.setImage(
+            playerActionIcon(named: "ic_fluent_image_multiple_24_regular"), for: .normal)
         sceneListButton.addTarget(self, action: #selector(showSceneList), for: .touchUpInside)
         sceneListButton.isHidden = seekTileInfo == nil
         addBookmarkButton.setTitle("しおりを追加", for: .normal)
+        addBookmarkButton.setImage(playerActionSymbol("bookmark.fill"), for: .normal)
         addBookmarkButton.addTarget(self, action: #selector(addBookmark), for: .touchUpInside)
         digestButton.setTitle("ダイジェスト再生", for: .normal)
+        digestButton.setImage(playerActionSymbol("forward.fill"), for: .normal)
         digestButton.addTarget(self, action: #selector(toggleDigestPlayback), for: .touchUpInside)
         digestButton.isHidden = true
         commentSearchButton.setTitle("コメント検索", for: .normal)
+        commentSearchButton.setImage(
+            playerActionIcon(named: "ic_fluent_search_16_filled"), for: .normal)
         commentSearchButton.addTarget(self, action: #selector(showCommentSearch), for: .touchUpInside)
         nextReserveButton.setTitle("次回を予約", for: .normal)
+        nextReserveButton.setImage(playerActionSymbol("calendar.badge.clock"), for: .normal)
         nextReserveButton.addTarget(self, action: #selector(reserveNextBroadcast), for: .touchUpInside)
         seriesReserveButton.setTitle("シリーズ予約", for: .normal)
+        seriesReserveButton.setImage(playerActionSymbol("calendar"), for: .normal)
         seriesReserveButton.addTarget(self, action: #selector(createSeriesReservation), for: .touchUpInside)
         for button in [protectButton, mylistButton, watchedButton, sleepTimerButton,
                        prevEpisodeButton, nextEpisodeButton, sceneListButton, addBookmarkButton, digestButton, commentSearchButton,
@@ -2994,6 +3043,23 @@ final class PlayerViewController: UIViewController {
         }
     }
 
+    /// 横スワイプで行き来できるパネルの並び (カードの並び順で、
+    /// 出し分けで出ているものだけ)。
+    private func swipePanelOrder() -> [InfoTab] {
+        [.comment, .series, .twitter].filter { isInfoTabVisible($0) }
+    }
+
+    /// パネルの頭の隣に出す名前 (固定の名前。中央の題名は
+    /// コメント数やシリーズ名で変わるため、隣は固定で出す)。
+    private func panelBaseTitle(for tab: InfoTab) -> String {
+        switch tab {
+        case .comment: return "コメント"
+        case .series: return "シリーズ"
+        case .twitter: return "Twitter"
+        case .info: return ""
+        }
+    }
+
     /// パネルを、映像の下の領域を切り替えて開く。全画面・小さい窓の
     /// 間と、別の表示が重なっているときは開かない (開いたまま
     /// 小窓化するような破綻を避けるため)。
@@ -3008,6 +3074,20 @@ final class PlayerViewController: UIViewController {
             self.applyInfoTab(.info)
         }
         panelContainer.showContent(title: content.title, contentView: content.view)
+        // 横スワイプの行き来: 並びと現在位置を入れ物へ渡し、
+        // 切り替えの知らせはカードを選ぶのと同じ入口で受ける。
+        let order = swipePanelOrder()
+        panelContainer.setPanelNavigation(
+            titles: order.map { panelBaseTitle(for: $0) },
+            currentIndex: order.firstIndex(of: tab) ?? 0)
+        panelContainer.onSwipeToNeighbor = { [weak self] direction in
+            guard let self, let current = self.openPanel else { return }
+            let currentOrder = self.swipePanelOrder()
+            guard let index = currentOrder.firstIndex(of: current) else { return }
+            let next = index + direction
+            guard currentOrder.indices.contains(next) else { return }
+            self.applyInfoTab(currentOrder[next])
+        }
         panelContainer.isHidden = false
         scrollView.isHidden = true
         if tab == .twitter {
@@ -3030,6 +3110,7 @@ final class PlayerViewController: UIViewController {
         }
         openPanel = nil
         descriptionPanelOpen = false
+        panelContainer.setPanelNavigation(titles: [], currentIndex: 0)
         panelContainer.clearContent()
         panelContainer.isHidden = true
         scrollView.isHidden = false
@@ -3044,6 +3125,8 @@ final class PlayerViewController: UIViewController {
         guard openPanel == nil, !descriptionPanelOpen else { return }
         descriptionPanelOpen = true
         panelContainer.onClose = { [weak self] in self?.closePanelIfNeeded() }
+        // 説明は横スワイプの行き来の対象ではない (並びを空にする)。
+        panelContainer.setPanelNavigation(titles: [], currentIndex: 0)
         panelContainer.showContent(
             title: "説明", contentView: makeDescriptionSheetContent())
         panelContainer.isHidden = false
@@ -3599,6 +3682,10 @@ final class PlayerViewController: UIViewController {
                 let next = try await APIClient.shared.toggleProtection(videoID: program.id)
                 self.currentProtected = next
                 self.protectButton.setTitle(next ? "保護を外す" : "保護する", for: .normal)
+                self.protectButton.setImage(
+                    playerActionIcon(named: next
+                        ? "ic_fluent_lock_open_24_regular" : "ic_fluent_lock_closed_24_regular"),
+                    for: .normal)
                 self.actionButtonStack.setNeedsLayout()
                 self.messageLabel.text = next ? "保護しました。" : "保護を外しました。"
             } catch let error as APIError {
@@ -5598,11 +5685,13 @@ final class PlayerViewController: UIViewController {
     private func updateMylistButtonTitle() {
         let inMylist = SyncedSettingsStore.shared.isInMylist(videoID: program.id)
         mylistButton.setTitle(inMylist ? "マイリストに追加済み" : "マイリストに追加", for: .normal)
+        // 絵は Web 版と同じ意味の素材 (追加 = plus、追加済み = check)。
+        // アイコンと文字の間は stylePlayerCapsule 側の共通値で持つ。
         mylistButton.setImage(
-            UIImage(systemName: inMylist ? "checkmark" : "plus",
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)),
+            playerActionIcon(named: inMylist ? "ic_mylist_check" : "ic_mylist_plus")
+                ?? UIImage(systemName: inMylist ? "checkmark" : "plus",
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)),
             for: .normal)
-        mylistButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 6)
     }
 
     /// マイリストへの追加・削除を切り替える。マイリストは視聴履歴と揃えて、

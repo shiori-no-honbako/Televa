@@ -22,8 +22,16 @@ import UIKit
 /// 「見出しの部分の下スワイプ」と「中身の一覧が先頭にあるときの
 /// 下スワイプ」だけ。一覧の途中からの下スワイプは、通常の
 /// スクロールとして扱い、閉じない。
+/// パネル同士は横スワイプでも行き来できる (YouTube のパネルと同じ)。
+/// 頭には今のパネルの題名の両隣に、隣のパネルの名前を薄く出す
+/// (タップでも切り替わる)。横スワイプは横向きの動きがはっきり
+/// 大きいときだけ受け、下スワイプで閉じる動きや中身の縦スクロール
+/// とは取り合わない。
 final class PlayerPanelContainerView: UIView {
     private let titleLabel = UILabel()
+    /// 頭の題名の両隣に出る、隣のパネルの名前 (薄い文字)。
+    private let previousTitleLabel = UILabel()
+    private let nextTitleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
     /// 下へ引くと閉じられる合図の横棒 (上部中央)。見た目だけの部品。
     private let grabBar = UIView()
@@ -32,6 +40,21 @@ final class PlayerPanelContainerView: UIView {
     /// ×が押されたときの知らせ。閉じる処理 (番組情報へ戻す・入れ物を
     /// 隠す) はホスト側が行う。下スワイプで閉じるときも同じ知らせ。
     var onClose: (() -> Void)?
+
+    /// 横スワイプ (と頭の隣の名前のタップ) で、隣のパネルへの
+    /// 切り替えを知らせる (方向: -1 = 前、+1 = 次)。実際の
+    /// 切り替え (中身の差し替え) はホスト側が showContent で行う。
+    var onSwipeToNeighbor: ((Int) -> Void)?
+    /// パネルの並び (題名) と現在の位置。ホストがパネルを開く
+    /// ときに setPanelNavigation で渡す。頭の隣の名前の表示と、
+    /// 横スワイプの行き先判定に使う。
+    private var panelTitles: [String] = []
+    private var currentPanelIndex = 0
+    /// 横スワイプで切り替える最中かどうか。
+    private var isSwitchAnimating = false
+    /// 切り替えの入場で、中身をどちらから滑り込ませるか。
+    /// showContent が消費する (0 は切り替えでない通常の開き方)。
+    private var pendingSwitchDirection = 0
 
     /// 見出しの部分の高さ (閉じるボタンの下端 + 中身との間)。
     /// ここから始まる下スワイプは、常時「閉じる」に使う。
@@ -42,6 +65,10 @@ final class PlayerPanelContainerView: UIView {
     private weak var dragLockedScrollView: UIScrollView?
     /// 閉じる動きの最中かどうか (二重に閉じないため)。
     private var isCloseAnimating = false
+    /// 横スワイプで隣のパネルへ切り替える操作。
+    private let switchPanGesture = UIPanGestureRecognizer()
+    /// 横スワイプの引っ張りの最中に止めている、中身のスクロール。
+    private weak var switchLockedScrollView: UIScrollView?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -51,8 +78,26 @@ final class PlayerPanelContainerView: UIView {
         titleLabel.textColor = AppPalette.text
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.textAlignment = .center
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titleLabel)
+
+        // 題名の両隣に出る、隣のパネルの名前。タップでも切り替わる。
+        // 名前が無い側は出さない (setPanelNavigation で切り替える)。
+        for (label, action) in [
+            (previousTitleLabel, #selector(previousTitleTapped)),
+            (nextTitleLabel, #selector(nextTitleTapped)),
+        ] {
+            label.font = .scaledSystemFont(ofSize: 14, weight: .regular)
+            label.textColor = AppPalette.secondaryText
+            label.numberOfLines = 1
+            label.lineBreakMode = .byTruncatingTail
+            label.isUserInteractionEnabled = true
+            label.addGestureRecognizer(UITapGestureRecognizer(target: self, action: action))
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(label)
+        }
 
         // 閉じるボタンは、薄い地の円に× (従来のシートの頭と同じ形)。
         closeButton.setImage(
@@ -85,14 +130,24 @@ final class PlayerPanelContainerView: UIView {
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             closeButton.widthAnchor.constraint(equalToConstant: 32),
             closeButton.heightAnchor.constraint(equalToConstant: 32),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-            titleLabel.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -12),
+            // 題名は頭の中央に置き、両隣に隣のパネルの名前を出す。
+            titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
             titleLabel.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+            titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+            previousTitleLabel.trailingAnchor.constraint(equalTo: titleLabel.leadingAnchor, constant: -12),
+            previousTitleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+            previousTitleLabel.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            nextTitleLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 12),
+            nextTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -12),
+            nextTitleLabel.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
         ])
 
         closePanGesture.addTarget(self, action: #selector(handleClosePan(_:)))
         closePanGesture.delegate = self
         addGestureRecognizer(closePanGesture)
+        switchPanGesture.addTarget(self, action: #selector(handleSwitchPan(_:)))
+        switchPanGesture.delegate = self
+        addGestureRecognizer(switchPanGesture)
     }
 
     @available(*, unavailable)
@@ -106,6 +161,9 @@ final class PlayerPanelContainerView: UIView {
         titleLabel.text = title
         clearContent()
         self.contentView = contentView
+        // 前の切り替えで付けた中身のずらしや透けが残っていたら戻す。
+        contentView.transform = .identity
+        contentView.alpha = 1
         contentView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(contentView)
         NSLayoutConstraint.activate([
@@ -114,6 +172,85 @@ final class PlayerPanelContainerView: UIView {
             contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
             contentView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor),
         ])
+        // 横スワイプの切り替えで開かれた場合は、切り替え方向の先から
+        // 滑り込ませる (今の中身が滑り出た続きの動きに見えるように)。
+        if pendingSwitchDirection != 0 {
+            let direction = pendingSwitchDirection
+            pendingSwitchDirection = 0
+            layoutIfNeeded()
+            contentView.transform = CGAffineTransform(
+                translationX: CGFloat(direction) * 90, y: 0)
+            contentView.alpha = 0
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.curveEaseOut, .allowUserInteraction]) {
+                contentView.transform = .identity
+                contentView.alpha = 1
+            }
+        }
+    }
+
+    /// パネルの並びと現在の位置を渡す。頭の題名の両隣に、隣の
+    /// パネルの名前を出す (端では片側だけ、並びが無い・1つだけの
+    /// ときは両側とも出さない)。
+    func setPanelNavigation(titles: [String], currentIndex: Int) {
+        panelTitles = titles
+        currentPanelIndex = currentIndex
+        if titles.indices.contains(currentIndex - 1) {
+            previousTitleLabel.text = titles[currentIndex - 1]
+            previousTitleLabel.isHidden = false
+        } else {
+            previousTitleLabel.text = nil
+            previousTitleLabel.isHidden = true
+        }
+        if titles.indices.contains(currentIndex + 1) {
+            nextTitleLabel.text = titles[currentIndex + 1]
+            nextTitleLabel.isHidden = false
+        } else {
+            nextTitleLabel.text = nil
+            nextTitleLabel.isHidden = true
+        }
+    }
+
+    @objc private func previousTitleTapped() {
+        switchToNeighbor(direction: -1)
+    }
+
+    @objc private func nextTitleTapped() {
+        switchToNeighbor(direction: 1)
+    }
+
+    private func hasNeighbor(direction: Int) -> Bool {
+        panelTitles.indices.contains(currentPanelIndex + direction)
+    }
+
+    /// 隣のパネルへ切り替える (横スワイプの確定と、頭の隣の名前の
+    /// タップで共通)。今の中身を横へ滑らせて消し、ホストへ知らせる。
+    /// 新しい中身は showContent の側で、切り替え方向から滑り込む。
+    private func switchToNeighbor(direction: Int) {
+        guard hasNeighbor(direction: direction), !isSwitchAnimating,
+              !isCloseAnimating, let outgoing = contentView else { return }
+        isSwitchAnimating = true
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.curveEaseIn, .allowUserInteraction]) {
+            outgoing.transform = CGAffineTransform(
+                translationX: CGFloat(-direction) * 90, y: 0)
+            outgoing.alpha = 0
+        } completion: { [weak self] _ in
+            guard let self else { return }
+            self.pendingSwitchDirection = direction
+            self.isSwitchAnimating = false
+            self.onSwipeToNeighbor?(direction)
+            // ホストが切り替えなかった場合 (中身が差し替わらなかった
+            // 場合) は、滑らせた中身を元の表示へ戻す。
+            if self.pendingSwitchDirection != 0, self.contentView === outgoing {
+                self.pendingSwitchDirection = 0
+                UIView.animate(withDuration: 0.2, delay: 0,
+                               options: [.allowUserInteraction]) {
+                    outgoing.transform = .identity
+                    outgoing.alpha = 1
+                }
+            }
+        }
     }
 
     /// 題名を後から差し替える (コメント数の確定など)。
@@ -166,6 +303,71 @@ final class PlayerPanelContainerView: UIView {
         default:
             break
         }
+    }
+
+    // MARK: - 横スワイプで隣のパネルへ
+
+    @objc private func handleSwitchPan(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            // 中身のスクロールと同時に始まっているため、こちらが
+            // 引き受けた時点でスクロールを止める (一覧が一緒に
+            // 動かないように)。
+            if let scrollView = scrollViewUnderTouch(of: gesture) {
+                scrollView.isScrollEnabled = false
+                switchLockedScrollView = scrollView
+            }
+        case .changed:
+            guard let contentView else { return }
+            let translationX = gesture.translation(in: self).x
+            contentView.transform = CGAffineTransform(
+                translationX: rubberizedSwitchOffset(translationX), y: 0)
+        case .ended, .cancelled:
+            releaseSwitchLockedScrollView()
+            guard let contentView else { return }
+            let translationX = gesture.translation(in: self).x
+            let velocityX = gesture.velocity(in: self).x
+            // 離した方向: 移動量がはっきりしていればそちら、
+            // 小さいときは勢いの向きで決める。
+            let direction: Int
+            if abs(translationX) >= 24 {
+                direction = translationX < 0 ? 1 : -1
+            } else if abs(velocityX) >= 200 {
+                direction = velocityX < 0 ? 1 : -1
+            } else {
+                direction = 0
+            }
+            // 十分に引いた (70pt 超) か、速く弾いた (500pt/秒 超)
+            // ときだけ切り替える。それ以外は元の位置へ戻す。
+            if direction != 0, hasNeighbor(direction: direction),
+               abs(translationX) > 70 || abs(velocityX) > 500 {
+                switchToNeighbor(direction: direction)
+            } else {
+                UIView.animate(
+                    withDuration: 0.3, delay: 0,
+                    usingSpringWithDamping: 1.0, initialSpringVelocity: 0,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    contentView.transform = .identity
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    /// 横の引っ張りの追従量。90pt までは指のとおり、それより先は
+    /// 重くする (端の手応え)。
+    private func rubberizedSwitchOffset(_ translationX: CGFloat) -> CGFloat {
+        let limit: CGFloat = 90
+        guard abs(translationX) > limit else { return translationX }
+        return (translationX > 0 ? 1 : -1)
+            * (limit + (abs(translationX) - limit) * 0.3)
+    }
+
+    private func releaseSwitchLockedScrollView() {
+        switchLockedScrollView?.isScrollEnabled = true
+        switchLockedScrollView = nil
     }
 
     /// 下スワイプで閉じる。下へ滑らせてから、×と同じ知らせを出す。
@@ -224,6 +426,18 @@ extension PlayerPanelContainerView: UIGestureRecognizerDelegate {
     ///   からの下スワイプはスクロールに譲る)。スクロールする物が
     ///   無い場所 (投稿欄など) は、常時よい。
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === switchPanGesture {
+            // 横スワイプは、横向きの動きが縦よりはっきり大きい
+            // ときだけ受ける (下スワイプで閉じる動きと、中身の
+            // 縦スクロールには譲る)。その方向に隣のパネルが
+            // 無ければ受けない。
+            guard !isCloseAnimating, !isSwitchAnimating,
+                  contentView != nil else { return false }
+            let velocity = switchPanGesture.velocity(in: self)
+            guard abs(velocity.x) > 80,
+                  abs(velocity.x) > abs(velocity.y) * 1.6 else { return false }
+            return hasNeighbor(direction: velocity.x < 0 ? 1 : -1)
+        }
         guard gestureRecognizer === closePanGesture, !isCloseAnimating,
               contentView != nil else { return false }
         let velocity = closePanGesture.velocity(in: self)
@@ -235,14 +449,14 @@ extension PlayerPanelContainerView: UIGestureRecognizerDelegate {
         return scrollView.contentOffset.y <= topOffset + 1
     }
 
-    /// 中身のスクロールとは同時に受ける (先頭での下スワイプを
-    /// こちらが拾えるようにするため)。引き受けたら、スクロール側は
-    /// handleClosePan の側で止める。
+    /// 中身のスクロールとは同時に受ける (先頭での下スワイプと、
+    /// 横スワイプをこちらが拾えるようにするため)。引き受けたら、
+    /// スクロール側は handleClosePan / handleSwitchPan の側で止める。
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        gestureRecognizer === closePanGesture
+        (gestureRecognizer === closePanGesture || gestureRecognizer === switchPanGesture)
             && otherGestureRecognizer.view is UIScrollView
     }
 }

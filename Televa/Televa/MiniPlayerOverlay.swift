@@ -1001,6 +1001,20 @@ final class MiniPlayerOverlayController: NSObject {
         let velocity = gesture.velocity(in: host.view)
         let speed = hypot(velocity.x, velocity.y)
         let center = CGPoint(x: wrapperView.frame.midX, y: wrapperView.frame.midY)
+        // 下へのスワイプで消す判定 (終わり方は×と同じ)。
+        // - 速く下へ弾いた: 下向きの勢いが強く、横の勢いより
+        //   はっきり大きいとき。
+        // - 十分な距離を下へ引いた: 離した時点で、窓の中心が
+        //   下の隅の収まり位置よりさらに下にあるとき。隅へ
+        //   寄せるだけの移動では中心は収まり位置で止まるため、
+        //   通常の移動とは取り違えない。
+        let bottomCenterY = miniFrame(for: .bottomLeft).midY
+        let flickedDown = velocity.y >= 1100 && velocity.y > abs(velocity.x) * 1.5
+        let pulledDown = translation.y > 40 && center.y > bottomCenterY + 48
+        if flickedDown || pulledDown {
+            dismissMiniBySwipe(velocity: velocity)
+            return
+        }
         // 行き先を測る基準点。はじいたときは勢いの少し先、
         // それ以外は今の中心。
         let aim = speed > 700
@@ -1058,6 +1072,31 @@ final class MiniPlayerOverlayController: NSObject {
                 // 移動が収まったので、ボタンを出し直して
                 // 薄れる予約を張り直す。
                 self.revealMiniChrome()
+            }
+        }
+    }
+
+    /// 下へのスワイプで小さい窓を消す。窓を画面の下端の外へ
+    /// 滑らせてから、×と同じ片付け (removeSession) を行う。
+    /// 滑る速さは、離したときの下向きの勢いを引き継ぐ。
+    private func dismissMiniBySwipe(velocity: CGPoint) {
+        guard let host, let closing = navigationController else {
+            isTransitioning = false
+            return
+        }
+        cancelMiniChromeFade()
+        let frame = wrapperView.frame
+        let distance = host.view.bounds.height - frame.minY + 24
+        let speed = max(abs(velocity.y), 500)
+        let duration = min(max(Double(distance / speed), 0.16), 0.32)
+        UIView.animate(withDuration: duration, delay: 0,
+                       options: [.curveEaseIn, .allowUserInteraction]) {
+            self.setWrapperFrame(frame.offsetBy(dx: 0, dy: distance))
+        } completion: { _ in
+            // 閉じ終わる前に別の再生が始まっていたら、そちらは
+            // 片付けない (×の閉じ方と同じ取り違え防止)。
+            if self.navigationController === closing {
+                self.removeSession()
             }
         }
     }

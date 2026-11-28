@@ -30,6 +30,7 @@
 		200000000000000000000063 /* StreamRelayServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000059 /* StreamRelayServer.swift */; };
 		200000000000000000000065 /* SettingsCategoryViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000064 /* SettingsCategoryViewController.swift */; };
 		200000000000000000000067 /* TimeTableViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000066 /* TimeTableViewController.swift */; };
+		200000000000000000000211 /* TimeTableSearchViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000210 /* TimeTableSearchViewController.swift */; };
 		200000000000000000000069 /* TimeTableSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000068 /* TimeTableSettings.swift */; };
 		20000000000000000000006B /* TimeTableSettingsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000006A /* TimeTableSettingsViewController.swift */; };
 		20000000000000000000006D /* WebControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000006C /* WebControls.swift */; };
@@ -122,6 +123,7 @@
 		200000000000000000000059 /* StreamRelayServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamRelayServer.swift; sourceTree = "<group>"; };
 		200000000000000000000064 /* SettingsCategoryViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsCategoryViewController.swift; sourceTree = "<group>"; };
 		200000000000000000000066 /* TimeTableViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeTableViewController.swift; sourceTree = "<group>"; };
+		200000000000000000000210 /* TimeTableSearchViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeTableSearchViewController.swift; sourceTree = "<group>"; };
 		200000000000000000000068 /* TimeTableSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeTableSettings.swift; sourceTree = "<group>"; };
 		20000000000000000000006A /* TimeTableSettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeTableSettingsViewController.swift; sourceTree = "<group>"; };
 		20000000000000000000006C /* WebControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebControls.swift; sourceTree = "<group>"; };
@@ -284,6 +286,7 @@
 				200000000000000000000059 /* StreamRelayServer.swift */,
 				200000000000000000000064 /* SettingsCategoryViewController.swift */,
 				200000000000000000000066 /* TimeTableViewController.swift */,
+				200000000000000000000210 /* TimeTableSearchViewController.swift */,
 				200000000000000000000068 /* TimeTableSettings.swift */,
 				20000000000000000000006A /* TimeTableSettingsViewController.swift */,
 				20000000000000000000006C /* WebControls.swift */,
@@ -472,6 +475,7 @@
 				200000000000000000000063 /* StreamRelayServer.swift in Sources */,
 				200000000000000000000065 /* SettingsCategoryViewController.swift in Sources */,
 				200000000000000000000067 /* TimeTableViewController.swift in Sources */,
+				200000000000000000000211 /* TimeTableSearchViewController.swift in Sources */,
 				200000000000000000000069 /* TimeTableSettings.swift in Sources */,
 				20000000000000000000006B /* TimeTableSettingsViewController.swift in Sources */,
 				20000000000000000000006D /* WebControls.swift in Sources */,
