@@ -657,6 +657,7 @@ final class MiniPlayerOverlayController: NSObject {
         case .changed:
             if miniMoveDrag {
                 moveMiniWindow(by: gesture.translation(in: host.view))
+                remapMiniContentKeepingPosition()
                 return
             }
             let translation = gesture.translation(in: host.view)
@@ -724,6 +725,28 @@ final class MiniPlayerOverlayController: NSObject {
         setWrapperFrame(CGRect(origin: origin, size: size))
     }
 
+    /// 小さい窓の移動の最中に、枠の位置はそのままに、中身の
+    /// 写し方だけをいまの位置で測り直して当て直す。
+    /// 窓を画面の中で動かすと、再生画面側の組み立て (映像の
+    /// 高さや位置を決める計算) が、入れ物の画面内での位置に
+    /// 付いてくるセーフエリア加算で少しずつ動き、映像の範囲が
+    /// 中身の中でずれる。上へ動かしたときは映像が下へ寄り、
+    /// 窓の上に黒い線が出た (実機の指摘)。写し方を固定した
+    /// ままだと、そのずれがそのまま窓の中の寄りになるため、
+    /// 動かすたびに「いまの位置で測った範囲を窓へ写す」ことを
+    /// 繰り返し、方向によらず映像が窓いっぱいのまま付いて
+    /// くるようにする (収まったときの refreshMiniLayout と
+    /// 同じ考え方で、位置だけは指の先を保つ)。
+    private func remapMiniContentKeepingPosition() {
+        guard let navigation = navigationController else { return }
+        let origin = wrapperView.frame.origin
+        measureVideoRect()
+        let value = values(forProgress: 1)
+        setWrapperFrame(CGRect(origin: origin, size: value.frame.size))
+        navigation.view.transform = CGAffineTransform(scaleX: value.scale, y: value.scale)
+        navigation.view.center = value.center
+    }
+
     /// 小さい窓の移動を離したときの収まり先。ほぼ動いていない
     /// 押しはタップと同じく広げる。それ以外は、どの方向へ
     /// 引っ張って離しても、窓の中心に一番近い隅へ、標準の
@@ -770,10 +793,12 @@ final class MiniPlayerOverlayController: NSObject {
             // 切り替え中フラグを持ち続ける。
             if finished {
                 self.isTransitioning = false
-                // 縮小の途中で掴んで動かした場合に備え、収まった
-                // 小さい窓の操作を受け付け直しておく。
-                self.miniPlayPauseButton.isEnabled = true
-                self.miniCloseButton.isEnabled = true
+                // 吸着の動きの間にも、再生画面側の組み立ては
+                // 窓の位置に付いて動きうる。収まった位置で
+                // 測り直して当て直し、映像が窓いっぱいに
+                // 戻った状態で終える (ボタン受け付け直しも
+                // refreshMiniLayout の中で行う)。
+                self.refreshMiniLayout()
             }
         }
     }
