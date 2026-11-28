@@ -6719,6 +6719,31 @@ extension PlayerViewController {
     /// 切り取るための測り先として使う。
     var miniPlayerVideoView: UIView { videoContainer }
 
+    /// 実際に映像が描かれている範囲 (自分の view の座標系)。
+    /// 入れ物側が小さい窓の切り取りを合わせる測り先。
+    /// 映像の入れ物 (videoContainer) は操作帯などの重ね物を含む
+    /// 広い枠のため、切り取りには映像そのものの範囲を使う。
+    /// どの経路でも取る手段が無いときは、入れ物の枠で代用する。
+    var miniPlayerPictureRect: CGRect {
+        // AVPlayer 経路: 映像の層が実際に絵を描く範囲を使う
+        // (層の枠の中で上下左右に黒帯が付く場合は、その内側)。
+        // 層の枠は surfaceView の bounds に合わせてあるため、
+        // 層の座標系は surfaceView の座標系と同じとして変換する。
+        if let layer = playerLayer, layer.superlayer === surfaceView.layer, !layer.isHidden {
+            let rect = layer.videoRect
+            if rect.width > 1, rect.height > 1 {
+                return surfaceView.convert(rect, to: view)
+            }
+        }
+        // VLC 経路: 描き先 (surfaceView) に足された子ビューのうち、
+        // 字幕の重ね物でない方 (VLC の描画ビュー) の枠を使う。
+        for subview in surfaceView.subviews where subview !== captionOverlayView {
+            let rect = surfaceView.convert(subview.frame, to: view)
+            if rect.width > 1, rect.height > 1 { return rect }
+        }
+        return videoContainer.frame
+    }
+
     /// 全画面の最中かどうか。入れ物側は、全画面の間は
     /// 小さい窓への引っ張りを受け付けないために使う。
     var miniPlayerIsFullscreen: Bool { isFullscreen }
@@ -6737,6 +6762,14 @@ extension PlayerViewController {
     /// (知らせ・横断再生の印・次の話の数え下げカード) を隠して、
     /// 切り取りを映像だけに合わせる。広げた状態へ戻したら、
     /// 隠す前の出し分けへ戻す。
+    /// あわせて、映像の下の情報欄 (スクロールする情報・コメント・
+    /// シリーズの一覧と、その切り替え帯) も小さい窓の間は隠す。
+    /// 情報欄の先頭にある「前回視聴した続きから再生します」の文
+    /// (messageLabel) は映像の上の知らせとは別の物で、第2弾の
+    /// 受け口の対象に入っておらず、切り取りが映像の下へ少しでも
+    /// はみ出すと、その文と番組名が小さい窓に入り込んでいた
+    /// (0.3 の実機で確認)。情報欄ごと隠せば、切り取りの誤差が
+    /// 残っても映像より下の物は窓に入らない。
     func miniPlayerSetMiniAppearance(_ mini: Bool) {
         guard mini != miniPlayerIsMiniAppearance else { return }
         miniPlayerIsMiniAppearance = mini
@@ -6744,11 +6777,14 @@ extension PlayerViewController {
             playerNoticeDismissWork?.cancel()
             playerNoticeDismissWork = nil
             playerNoticeView.alpha = 0
-            miniPlayerOverlayHiddenStates = [reelBadgeView, autoplayCard].map {
-                (view: $0, wasHidden: $0.isHidden)
+            miniPlayerOverlayHiddenStates = [
+                reelBadgeView, autoplayCard,
+                scrollView, commentTableView, seriesTableView, seriesStatusLabel,
+                twitterPanel, infoTabBar,
+            ].map { (view: $0, wasHidden: $0.isHidden) }
+            for entry in miniPlayerOverlayHiddenStates {
+                entry.view.isHidden = true
             }
-            reelBadgeView.isHidden = true
-            autoplayCard.isHidden = true
         } else {
             for entry in miniPlayerOverlayHiddenStates {
                 entry.view.isHidden = entry.wasHidden

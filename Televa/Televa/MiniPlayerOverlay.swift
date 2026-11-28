@@ -39,9 +39,13 @@ final class MiniPlayerOverlayController: NSObject {
     /// 測り先。前の話・次の話で再生画面が積まれたら付け替える。
     private weak var currentPlayer: PlayerViewController?
 
-    /// 映像の部分の位置と大きさ (再生画面のナビゲーションの
-    /// 座標系)。広げた状態で実測して控え、小さい窓の間は
-    /// 組み立てが変わらないため、この控えを使い続ける。
+    /// 映像そのものが描かれている範囲の位置と大きさ (再生画面の
+    /// ナビゲーションの座標系)。広げた状態で実測して控え、
+    /// 小さい窓の間は組み立てが変わらないため、この控えを使い続ける。
+    /// 測り先は映像の入れ物ではなく、映像が実際に描かれている
+    /// 範囲 (再生画面側の miniPlayerPictureRect) にする。入れ物の
+    /// 枠で切り取ると、枠と映像の範囲のずれの分だけ、映像の下の
+    /// 情報欄が小さい窓に入り込んだ (0.3 の実機で確認)。
     private var videoRectInNavView: CGRect = .zero
     /// 切り替えの最中かどうか。最中は、持ち主の画面のレイアウト
     /// 追随 (hostDidLayout) で配置を作り直さない (アニメーションの
@@ -322,6 +326,11 @@ final class MiniPlayerOverlayController: NSObject {
         // 広げる場合は、収まった時点で受け付けを戻す。
         if target == 1 {
             navigation.view.isUserInteractionEnabled = false
+        } else {
+            // 広げる場合は、情報欄などの出し分けを動きの始めから
+            // 戻しておく (収まった時点で戻すと、映像の下だけ
+            // 遅れて現れて見えるため)。
+            currentPlayer?.miniPlayerSetMiniAppearance(false)
         }
         UIView.animate(
             withDuration: 0.38, delay: 0,
@@ -384,12 +393,15 @@ final class MiniPlayerOverlayController: NSObject {
             width: width, height: height)
     }
 
-    /// 広げた状態 (中身の変換なし) で、映像の部分の位置を測って控える。
+    /// 広げた状態 (中身の変換なし) で、映像そのものの範囲の位置を
+    /// 測って控える。測り先は、映像の入れ物ではなく、映像が実際に
+    /// 描かれている範囲 (AVPlayer は層が絵を描く範囲、VLC は描画
+    /// ビューの枠) にする。
     private func measureVideoRect() {
         guard let navigation = navigationController,
               let player = currentPlayer, let playerView = player.view else { return }
         navigation.view.layoutIfNeeded()
-        let rect = player.miniPlayerVideoView.frame
+        let rect = player.miniPlayerPictureRect
         videoRectInNavView = playerView.convert(rect, to: navigation.view)
     }
 
