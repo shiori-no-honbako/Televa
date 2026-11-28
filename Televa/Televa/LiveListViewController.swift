@@ -728,26 +728,36 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         layoutCategoryPill()
     }
 
+    /// 指定した順番のボタンの枠 (帯の中身の座標系)。印の行き先を
+    /// 測るための共通処理。測る前に画面全体のレイアウトを確定
+    /// させるのが肝心で、理由は次のとおり。
+    /// データ到着時は「ボタンの組み直し → 帯の高さを 0 から
+    /// 64 へ広げる」の順に呼ばれる (applyResponse)。組み直しの
+    /// 時点では帯の高さがまだ 0 のままなので、ボタン群だけを
+    /// レイアウトしても、高さ 0 の枠の中で測ることになる。
+    /// 36px のボタンは中央寄せで上下にはみ出し、縦の中心が
+    /// 帯の上端に来た位置を拾ってしまう。その結果、印の上半分が
+    /// 帯の外へ出た形で付く。横は画面幅が最初から確定している
+    /// ためずれず、縦だけがずれる。印は枠で置く方式で、ボタンへの
+    /// 制約を持たないため、その後に帯の高さが直っても印は動かず、
+    /// 測り直しも走らないまま残っていた (別のタブへ移って戻ると、
+    /// viewDidAppear の合わせ直しが最終形で走るため直って見えた)。
+    /// 画面全体を先に確定させれば、呼ばれる順番によらず最終形で
+    /// 測れる。
+    private func categoryPillFrame(forButtonAt index: Int) -> CGRect? {
+        guard categoryButtons.indices.contains(index) else { return nil }
+        view.layoutIfNeeded()
+        let button = categoryButtons[index]
+        let frame = button.convert(button.bounds, to: categoryContentView)
+        return frame.width > 0 ? frame : nil
+    }
+
     /// ガラスの印を、選択中のボタンの位置・大きさに合わせる。
     /// 組み立て直しの直後はボタンの枠がまだ決まっていないことが
     /// あるため、レイアウトのたびにも合わせ直す。
-    /// 初回表示では、カテゴリの組み直し (非同期の読み込み完了時)
-    /// の直後に呼ばれると、ボタンの枠がまだ決まっておらず、幅 0
-    /// として印が隠れたままになっていた。その後にレイアウトが
-    /// 静かだと合わせ直す機会が無く、最初に開いたときだけ印が
-    /// 付いていないように見えた。ここで帯のレイアウトを先に
-    /// 確定させてから測ることで、呼ばれる時点によらず正しい
-    /// 位置に付くようにする。
     private func layoutCategoryPill() {
         guard let pill = categoryPill else { return }
-        categoryStack.layoutIfNeeded()
-        if !groups.isEmpty, categoryButtons.indices.contains(selectedGroupIndex) {
-            let button = categoryButtons[selectedGroupIndex]
-            let frame = button.convert(button.bounds, to: categoryContentView)
-            guard frame.width > 0 else {
-                pill.isHidden = true
-                return
-            }
+        if !groups.isEmpty, let frame = categoryPillFrame(forButtonAt: selectedGroupIndex) {
             pill.frame = frame
             pill.layer.cornerRadius = frame.height / 2
             pill.isHidden = false
@@ -794,6 +804,12 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             }
         }
         updateHeaderPosition()
+        // 帯の高さが変わったら、印も最終形で合わせ直す。
+        // ボタンの組み直し (rebuildCategoryControl) は高さが
+        // 広がる前に走るため、あちらで測った印は高さ 0 の
+        // 枠で置かれている。ここで測り直して初めて
+        // 最初の表示から正しい縦位置になる。
+        layoutCategoryPill()
     }
 
     /// カテゴリ切り替えの並びを、取得できたカテゴリだけで組み直す。
