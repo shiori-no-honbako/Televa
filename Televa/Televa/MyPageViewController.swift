@@ -514,15 +514,13 @@ final class MyPageViewController: UIViewController {
     @objc private func appVersionRowLongPressed(_ recognizer: UILongPressGestureRecognizer) {
         guard recognizer.state == .began else { return }
         guard !SettingsStore.shared.extraPanelTabsUnlocked else { return }
-        let alert = UIAlertController(title: nil, message: nil, preferredStyle: .alert)
+        // 見た目は標準の UIAlertController のままにする (以前は
+        // 入力欄の地や文字の色をアプリ側で寄せていたが、大きな
+        // カプセル形の入力欄に見えて釣り合いが悪かったため、
+        // 標準の釣り合いへ戻した)。
+        let alert = UIAlertController(title: "合言葉", message: nil, preferredStyle: .alert)
         alert.addTextField { textField in
             textField.isSecureTextEntry = true
-            // 標準のままでは、暗い画面で入力欄が濃い色の帯にしか
-            // 見えず、どこへ入れるのか分からない。地と文字と
-            // カーソルの色を、アプリの面と文字の色に合わせる。
-            textField.backgroundColor = AppPalette.panel
-            textField.textColor = AppPalette.text
-            textField.tintColor = AppPalette.text
             // 合言葉は大文字・小文字・記号まじりなので、先頭の
             // 大文字化と自動修正を切り、英字キーボードにする。
             textField.autocapitalizationType = .none
