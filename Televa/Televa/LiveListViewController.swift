@@ -1390,10 +1390,9 @@ final class LiveChannelCell: UITableViewCell {
 }
 
 /// 生放送一覧のタイル (2列グリッドの1件)。上の面に局ロゴを大きく置き、
-/// その下にチャンネル名、いまの番組名 (太字・最大2行)、時刻、勢いと
-/// 視聴数を小さい文字で並べる。下端に進み具合のバー、右上の隅に
-/// ピン留めの小さいボタンを置く。次の番組はタイルには出さない
-/// (再生画面で見られる)。
+/// その下にチャンネル名、いまの番組名 (太字・最大2行)、時刻、
+/// NEXT の行を並べる。下端に進み具合のバー、右上の隅に
+/// ピン留めの小さいボタンを置く。
 final class LiveChannelTileCell: UICollectionViewCell {
     static let reuseID = "LiveChannelTileCell"
 
@@ -1405,10 +1404,9 @@ final class LiveChannelTileCell: UICollectionViewCell {
     private static let nameFont = UIFont.scaledSystemFont(ofSize: 12.5)
     private static let titleFont = UIFont.scaledSystemFont(ofSize: 13, weight: .bold)
     private static let timeFont = UIFont.scaledSystemFont(ofSize: 11)
-    private static let nextFont = UIFont.scaledSystemFont(ofSize: 12.5)
-    private static let nextPrefixFont = UIFont.scaledSystemFont(ofSize: 12.5, weight: .bold)
-    /// NEXT の段の高さ (1行分)。
-    private static var nextRowHeight: CGFloat { ceil(nextFont.lineHeight) }
+    /// NEXT の段の高さ (1行分)。共通部品 (NextProgramRowView) の
+    /// 既定の大きさと同一。
+    private static var nextRowHeight: CGFloat { NextProgramRowView.defaultRowHeight }
     private static let noticeFont = UIFont.scaledSystemFont(ofSize: 11, weight: .bold)
 
     /// タイルの高さ。幅から中身の幅を決め、番組名の行数 (最大2行) と
@@ -1465,16 +1463,9 @@ final class LiveChannelTileCell: UICollectionViewCell {
     private let tunerUnavailableLabel = UILabel()
     private let presentTitleLabel = UILabel()
     private let presentTimeLabel = UILabel()
-    private let nextPrefixLabel = UILabel()
-    private let nextClipView = UIView()
-    private let nextNameLabel = UILabel()
-    private let nextRow = UIStackView()
-    /// NEXT の番組名のはみ出しを右端でぼかすためのマスク。
-    private let nextFadeMask = CAGradientLayer()
-    /// 流れる表示の世代。セルの使い回しや組み直しのたびに進め、
-    /// 古いアニメーションの続きが新しい中身に効かないようにする。
-    private var marqueeGeneration = 0
-    private var marqueeActive = false
+    /// NEXT の段 (共通部品)。今の番組名・時刻の下に置く。
+    /// 流れる条件は部品側が持つ (再生画面のチャンネルの塊と同一)。
+    private let nextProgramRow = NextProgramRowView()
     private let progressView = LiveProgressView()
     private let pinButton = RippleButton()
     var onPinToggle: (() -> Void)?
@@ -1532,30 +1523,12 @@ final class LiveChannelTileCell: UICollectionViewCell {
         presentTimeLabel.textColor = AppPalette.metaText
         presentTimeLabel.numberOfLines = 1
 
-        // NEXT の段。チャンネルの段のすぐ下に置き、タイルでは
-        // 勢い・視聴数の代わりになる。「NEXT ⏩」の印は固定で、
-        // 番組名だけが、はみ出す場合に限り自動で流れる
-        // (updateNextRowLayout で受け持つ)。
-        nextPrefixLabel.text = "NEXT \u{23E9}\u{FE0E}"
-        nextPrefixLabel.font = Self.nextPrefixFont
-        nextPrefixLabel.textColor = AppPalette.text
-        nextPrefixLabel.numberOfLines = 1
-        nextPrefixLabel.setContentHuggingPriority(.required, for: .horizontal)
-        nextPrefixLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        nextNameLabel.font = Self.nextFont
-        nextNameLabel.textColor = AppPalette.text
-        nextNameLabel.numberOfLines = 1
-        nextClipView.clipsToBounds = true
-        nextClipView.addSubview(nextNameLabel)
-        nextRow.axis = .horizontal
-        nextRow.alignment = .center
-        nextRow.spacing = 6
-        nextRow.addArrangedSubview(nextPrefixLabel)
-        nextRow.addArrangedSubview(nextClipView)
-
+        // 並び: チャンネルの段 → 今の番組名 → 時刻 → NEXT の段
+        // → (チューナー使用中の案内)。進み具合の帯は一番下に
+        // 別で付ける。
         let mainStack = UIStackView(arrangedSubviews: [
-            logoFace, nameLabel, nextRow, tunerUnavailableWrap,
-            presentTitleLabel, presentTimeLabel,
+            logoFace, nameLabel, presentTitleLabel, presentTimeLabel,
+            nextProgramRow, tunerUnavailableWrap,
         ])
         mainStack.axis = .vertical
         mainStack.spacing = 5
@@ -1595,8 +1568,6 @@ final class LiveChannelTileCell: UICollectionViewCell {
             logoView.bottomAnchor.constraint(equalTo: logoFace.bottomAnchor, constant: -4),
             logoView.leadingAnchor.constraint(equalTo: logoFace.leadingAnchor, constant: 4),
             logoView.trailingAnchor.constraint(equalTo: logoFace.trailingAnchor, constant: -4),
-            nextRow.heightAnchor.constraint(equalToConstant: Self.nextRowHeight),
-            nextClipView.heightAnchor.constraint(equalToConstant: Self.nextRowHeight),
             progressView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
             progressView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
             progressView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
@@ -1614,85 +1585,6 @@ final class LiveChannelTileCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         ripple.update(bounds: cardView.bounds, cornerRadius: cardView.layer.cornerRadius)
-        updateNextRowLayout()
-    }
-
-    /// NEXT の番組名の置き方を決める。名前の幅が表示幅を超えるとき
-    /// だけ、右端をぼかすマスクを付け、流れる表示を始める。
-    /// 超えないときは、マスクも流れも無い。
-    private func updateNextRowLayout() {
-        guard !nextRow.isHidden,
-              let text = nextNameLabel.text, !text.isEmpty else { return }
-        let clipWidth = nextClipView.bounds.width
-        let clipHeight = nextClipView.bounds.height
-        guard clipWidth > 0, clipHeight > 0 else { return }
-        let textWidth = ceil(
-            (text as NSString).size(withAttributes: [.font: Self.nextFont]).width)
-        let overflow = textWidth - clipWidth
-        if overflow > 0 {
-            // 右端の約 16px をぼかす。
-            nextFadeMask.frame = nextClipView.bounds
-            nextFadeMask.colors = [
-                UIColor.white.cgColor, UIColor.white.cgColor, UIColor.clear.cgColor]
-            nextFadeMask.locations = [
-                0, NSNumber(value: Float(max(0, (clipWidth - 16) / clipWidth))), 1]
-            nextFadeMask.startPoint = CGPoint(x: 0, y: 0.5)
-            nextFadeMask.endPoint = CGPoint(x: 1, y: 0.5)
-            nextClipView.layer.mask = nextFadeMask
-            // 流れている最中は、名前の置き直しがアニメーションと
-            // ぶつかるため触らない。
-            if !marqueeActive {
-                nextNameLabel.frame = CGRect(
-                    x: 0, y: 0, width: textWidth, height: clipHeight)
-                // 「視覚効果を減らす」が有効なときは流さない。
-                if !UIAccessibility.isReduceMotionEnabled {
-                    startMarquee(overflow: overflow)
-                }
-            }
-        } else {
-            nextClipView.layer.mask = nil
-            if marqueeActive {
-                stopMarquee()
-            }
-            nextNameLabel.frame = CGRect(
-                x: 0, y: 0, width: textWidth, height: clipHeight)
-        }
-    }
-
-    /// 番組名をゆっくり流す。少し待ってから流れ始め、末尾まで
-    /// 行ったら少し止まり、戻ってから繰り返す。
-    private func startMarquee(overflow: CGFloat) {
-        marqueeActive = true
-        let generation = marqueeGeneration
-        // 速さは 1 秒あたり 28px (ゆっくり)。
-        let duration = TimeInterval(overflow / 28)
-        UIView.animate(withDuration: duration, delay: 2.0,
-                       options: [.curveLinear, .beginFromCurrentState],
-                       animations: {
-            self.nextNameLabel.transform = CGAffineTransform(translationX: -overflow, y: 0)
-        }, completion: { [weak self] finished in
-            guard let self, finished, self.marqueeGeneration == generation else { return }
-            UIView.animate(withDuration: 0.6, delay: 1.2,
-                           options: [.curveEaseInOut, .beginFromCurrentState],
-                           animations: {
-                self.nextNameLabel.transform = .identity
-            }, completion: { [weak self] finished in
-                guard let self, finished, self.marqueeGeneration == generation else { return }
-                self.marqueeActive = false
-                // 先頭に戻ったところから、また流れ始めるよう
-                // 組み直させる (開始までの待ちはアニメーションの
-                // 遅延の側で取る)。
-                self.setNeedsLayout()
-            })
-        })
-    }
-
-    /// 流れる表示を止めて、名前を先頭の位置に戻す。
-    private func stopMarquee() {
-        marqueeGeneration += 1
-        marqueeActive = false
-        nextNameLabel.layer.removeAllAnimations()
-        nextNameLabel.transform = .identity
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -1718,9 +1610,7 @@ final class LiveChannelTileCell: UICollectionViewCell {
         onPinToggle = nil
         tunerUnavailableWrap.isHidden = true
         cardView.alpha = 1
-        stopMarquee()
-        nextNameLabel.text = nil
-        nextClipView.layer.mask = nil
+        nextProgramRow.setTitle(nil)
     }
 
     @objc private func pinButtonTapped() {
@@ -1742,16 +1632,9 @@ final class LiveChannelTileCell: UICollectionViewCell {
         } else {
             nameLabel.text = channel.name
         }
-        // NEXT の段。次の番組が返っていないときは段ごと出さない。
-        stopMarquee()
-        if let following = channel.program_following, !following.title.isEmpty {
-            nextRow.isHidden = false
-            nextNameLabel.text = following.title
-        } else {
-            nextRow.isHidden = true
-            nextNameLabel.text = nil
-        }
-        nextClipView.layer.mask = nil
+        // NEXT の段。次の番組が返っていないときは段ごと出さない
+        // (共通部品が、空なら隠し、流れも止める)。
+        nextProgramRow.setTitle(channel.program_following?.title)
         setNeedsLayout()
 
         if let present = channel.program_present {

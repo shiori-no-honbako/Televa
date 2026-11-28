@@ -574,3 +574,184 @@ final class PlayerSettingsPanelView: UIView {
         return container
     }
 }
+
+// MARK: - NEXT の行 (次の番組名)
+
+/// 「NEXT ⏩ 次の番組名」の行。生放送一覧のタイルと、再生画面の
+/// チャンネルの塊で共用する (条件がずれないよう、部品はここ1つ)。
+/// 流れる条件はタイルで決めた決まりと同一:
+/// - 流れるのは番組名だけ。「NEXT ⏩」の印は固定。
+/// - 番組名が表示幅をはみ出すときだけ流れる。収まるときは
+///   流れず、ぼかしも付けない。
+/// - 2秒待つ → 1秒あたり28pxで末尾まで → 1.2秒止まる →
+///   0.6秒で先頭へ戻る、の繰り返し。
+/// - はみ出すときは右端の約16pxをぼかす。
+/// - 「視覚効果を減らす」が有効なときは流さない (ぼかしは付く)。
+/// 次の番組が無いときは、行ごと隠れる。
+final class NextProgramRowView: UIView {
+    private let prefixLabel = UILabel()
+    private let clipView = UIView()
+    private let nameLabel = UILabel()
+    /// 番組名のはみ出しを右端でぼかすためのマスク。
+    private let fadeMask = CAGradientLayer()
+    /// 流れる表示の世代。組み直しのたびに進め、古いアニメーションの
+    /// 続きが新しい中身に効かないようにする。
+    private var marqueeGeneration = 0
+    private var marqueeActive = false
+    private var heightConstraint: NSLayoutConstraint?
+    private var clipHeightConstraint: NSLayoutConstraint?
+
+    /// 既定の文字の大きさ (タイルの決まり)。高さの計算にも使う。
+    static let defaultNameFont = UIFont.scaledSystemFont(ofSize: 12.5)
+    static var defaultRowHeight: CGFloat { ceil(defaultNameFont.lineHeight) }
+
+    /// 番組名の文字。変えると行の高さも追随する。
+    var nameFont: UIFont = NextProgramRowView.defaultNameFont {
+        didSet {
+            nameLabel.font = nameFont
+            heightConstraint?.constant = ceil(nameFont.lineHeight)
+            clipHeightConstraint?.constant = ceil(nameFont.lineHeight)
+            setNeedsLayout()
+        }
+    }
+    /// 「NEXT ⏩」の印の文字。
+    var prefixFont: UIFont = .scaledSystemFont(ofSize: 12.5, weight: .bold) {
+        didSet { prefixLabel.font = prefixFont }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        prefixLabel.text = "NEXT \u{23E9}\u{FE0E}"
+        prefixLabel.font = prefixFont
+        prefixLabel.textColor = AppPalette.text
+        prefixLabel.numberOfLines = 1
+        prefixLabel.setContentHuggingPriority(.required, for: .horizontal)
+        prefixLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        nameLabel.font = nameFont
+        nameLabel.textColor = AppPalette.text
+        nameLabel.numberOfLines = 1
+        clipView.clipsToBounds = true
+        clipView.addSubview(nameLabel)
+        let row = UIStackView(arrangedSubviews: [prefixLabel, clipView])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        let height = heightAnchor.constraint(equalToConstant: Self.defaultRowHeight)
+        heightConstraint = height
+        let clipHeight = clipView.heightAnchor.constraint(
+            equalToConstant: Self.defaultRowHeight)
+        clipHeightConstraint = clipHeight
+        NSLayoutConstraint.activate([
+            height,
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            clipHeight,
+        ])
+        isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 次の番組名を入れる。nil や空のときは行ごと隠れる。
+    /// 組み直しのたびに、流れる表示は止めて先頭から決め直す。
+    func setTitle(_ title: String?) {
+        stopMarquee()
+        if let title, !title.isEmpty {
+            isHidden = false
+            nameLabel.text = title
+        } else {
+            isHidden = true
+            nameLabel.text = nil
+        }
+        clipView.layer.mask = nil
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateLayout()
+    }
+
+    /// 番組名の置き方を決める。名前の幅が表示幅を超えるときだけ、
+    /// 右端をぼかすマスクを付け、流れる表示を始める。
+    /// 超えないときは、マスクも流れも無い。
+    private func updateLayout() {
+        guard !isHidden,
+              let text = nameLabel.text, !text.isEmpty else { return }
+        let clipWidth = clipView.bounds.width
+        let clipHeight = clipView.bounds.height
+        guard clipWidth > 0, clipHeight > 0 else { return }
+        let textWidth = ceil(
+            (text as NSString).size(withAttributes: [.font: nameFont]).width)
+        let overflow = textWidth - clipWidth
+        if overflow > 0 {
+            // 右端の約 16px をぼかす。
+            fadeMask.frame = clipView.bounds
+            fadeMask.colors = [
+                UIColor.white.cgColor, UIColor.white.cgColor, UIColor.clear.cgColor]
+            fadeMask.locations = [
+                0, NSNumber(value: Float(max(0, (clipWidth - 16) / clipWidth))), 1]
+            fadeMask.startPoint = CGPoint(x: 0, y: 0.5)
+            fadeMask.endPoint = CGPoint(x: 1, y: 0.5)
+            clipView.layer.mask = fadeMask
+            // 流れている最中は、名前の置き直しがアニメーションと
+            // ぶつかるため触らない。
+            if !marqueeActive {
+                nameLabel.frame = CGRect(
+                    x: 0, y: 0, width: textWidth, height: clipHeight)
+                // 「視覚効果を減らす」が有効なときは流さない。
+                if !UIAccessibility.isReduceMotionEnabled {
+                    startMarquee(overflow: overflow)
+                }
+            }
+        } else {
+            clipView.layer.mask = nil
+            if marqueeActive {
+                stopMarquee()
+            }
+            nameLabel.frame = CGRect(
+                x: 0, y: 0, width: textWidth, height: clipHeight)
+        }
+    }
+
+    /// 番組名をゆっくり流す。少し待ってから流れ始め、末尾まで
+    /// 行ったら少し止まり、戻ってから繰り返す。
+    private func startMarquee(overflow: CGFloat) {
+        marqueeActive = true
+        let generation = marqueeGeneration
+        // 速さは 1 秒あたり 28px (ゆっくり)。
+        let duration = TimeInterval(overflow / 28)
+        UIView.animate(withDuration: duration, delay: 2.0,
+                       options: [.curveLinear, .beginFromCurrentState],
+                       animations: {
+            self.nameLabel.transform = CGAffineTransform(translationX: -overflow, y: 0)
+        }, completion: { [weak self] finished in
+            guard let self, finished, self.marqueeGeneration == generation else { return }
+            UIView.animate(withDuration: 0.6, delay: 1.2,
+                           options: [.curveEaseInOut, .beginFromCurrentState],
+                           animations: {
+                self.nameLabel.transform = .identity
+            }, completion: { [weak self] finished in
+                guard let self, finished, self.marqueeGeneration == generation else { return }
+                self.marqueeActive = false
+                // 先頭に戻ったところから、また流れ始めるよう
+                // 組み直させる (開始までの待ちはアニメーションの
+                // 遅延の側で取る)。
+                self.setNeedsLayout()
+            })
+        })
+    }
+
+    /// 流れる表示を止めて、名前を先頭の位置に戻す。
+    private func stopMarquee() {
+        marqueeGeneration += 1
+        marqueeActive = false
+        nameLabel.layer.removeAllAnimations()
+        nameLabel.transform = .identity
+    }
+}
