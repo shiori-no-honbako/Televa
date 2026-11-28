@@ -19,6 +19,10 @@ import UIKit
 /// 一番近い隅へ吸着する。広げるのは、ほぼ動いていない押し
 /// (タップ) だけ。小さい窓の大きさは、指2本のつまみで
 /// 変えられ、選んだ大きさは端末に覚える。
+/// 小さい窓のボタン (再生/一時停止と閉じる) は、収まった直後に
+/// 出て、再生中はしばらく触らないと薄れて消える (一時停止中は
+/// 出したままにする)。消えている間のタップは、ボタンの位置を
+/// 含めて「広げる」に統一する (YouTube の小窓と同じ扱い)。
 /// 途中で指を離したら、進み具合と勢いで近い方へ収まる。
 /// アニメーションの間も操作は止めない (allowUserInteraction)。
 final class MiniPlayerOverlayController: NSObject {
@@ -66,6 +70,21 @@ final class MiniPlayerOverlayController: NSObject {
     private var dragStartProgress: CGFloat = 0
     /// 引っ張りの最中に下部バーの出し分けを切り替えたかどうか。
     private var dragBarStateApplied = false
+
+    /// 小さい窓のボタンが薄れて消えているかどうか。YouTube の
+    /// 小窓と同じく、再生中はボタンを出しっぱなしにせず、
+    /// 収まった直後や触った直後にだけ出し、しばらく触らなければ
+    /// 滑らかに薄れて消える。一時停止中は、再生ボタンが要るため
+    /// 出したままにする。実際の濃さは、進み具合で決まる濃さ
+    /// (values の chromeAlpha) に、この印での薄れ具合
+    /// (miniChromeFadeFactor) を掛けて決める。
+    private var miniChromeFaded = false
+    /// ボタンを薄れさせる予約。収まるたび・触るたびに張り直す。
+    private var miniChromeFadeWorkItem: DispatchWorkItem?
+    /// ボタンを出してから薄れ始めるまでの待ち時間。
+    private let miniChromeFadeDelay: TimeInterval = 2.5
+    /// 薄れ具合の倍率 (消えている間は 0、出ている間は 1)。
+    private var miniChromeFadeFactor: CGFloat { miniChromeFaded ? 0 : 1 }
 
     /// 小さい窓を吸着させる隅。初期値は右下。窓を引っ張って
     /// 離した位置に一番近い隅へ移る。
@@ -261,6 +280,7 @@ final class MiniPlayerOverlayController: NSObject {
     /// 再生画面を取り外すと、画面が離れたときの後片付け
     /// (再生の停止と位置の報告) が再生画面側でそのまま走る。
     func close() {
+        cancelMiniChromeFade()
         guard let closing = navigationController else { return }
         UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction]) {
             self.wrapperView.alpha = 0
@@ -276,6 +296,8 @@ final class MiniPlayerOverlayController: NSObject {
 
     /// 入れ物の中身を外す (アニメーションなし)。
     private func removeSession() {
+        cancelMiniChromeFade()
+        miniChromeFaded = false
         guard let navigation = navigationController else { return }
         currentPlayer?.miniPlayerPlayStateDidChange = nil
         currentPlayer?.miniPlayerSetMiniAppearance(false)
@@ -367,8 +389,8 @@ final class MiniPlayerOverlayController: NSObject {
         wrapperView.layer.shadowOpacity = Float(0.35 * progress)
         navigation.view.transform = CGAffineTransform(scaleX: value.scale, y: value.scale)
         navigation.view.center = value.center
-        miniPlayPauseButton.alpha = value.chromeAlpha
-        miniCloseButton.alpha = value.chromeAlpha
+        miniPlayPauseButton.alpha = value.chromeAlpha * miniChromeFadeFactor
+        miniCloseButton.alpha = value.chromeAlpha * miniChromeFadeFactor
     }
 
     /// 収まり先までアニメーションで移る。バネの動きにし、
@@ -389,6 +411,12 @@ final class MiniPlayerOverlayController: NSObject {
         let value = values(forProgress: target)
         let buttonsEnabled = target == 1
         isTransitioning = true
+        // 広げる側へ向かうときは、薄れの状態を持ち越さない
+        // (次に小さい窓へ収まるときは、ボタンが出た状態から始める)。
+        if target == 0 {
+            cancelMiniChromeFade()
+            miniChromeFaded = false
+        }
         // 小さい窓へ向かう間と小さい窓の間は、中身への操作を受けない
         // (窓のタップが再生画面側のボタンにも届いてしまうため)。
         // 広げる場合は、収まった時点で受け付けを戻す。
@@ -411,8 +439,8 @@ final class MiniPlayerOverlayController: NSObject {
             self.wrapperView.layer.shadowOpacity = Float(0.35 * target)
             navigation.view.transform = CGAffineTransform(scaleX: value.scale, y: value.scale)
             navigation.view.center = value.center
-            self.miniPlayPauseButton.alpha = value.chromeAlpha
-            self.miniCloseButton.alpha = value.chromeAlpha
+            self.miniPlayPauseButton.alpha = value.chromeAlpha * self.miniChromeFadeFactor
+            self.miniCloseButton.alpha = value.chromeAlpha * self.miniChromeFadeFactor
         } completion: { finished in
             self.isTransitioning = false
             if finished {
@@ -441,6 +469,9 @@ final class MiniPlayerOverlayController: NSObject {
                         // 切り替え中フラグを持ち続ける。
                         if corrected {
                             self.isTransitioning = false
+                            // 小さい窓に収まったので、ボタンを
+                            // 出し直し、薄れる予約を張る。
+                            self.revealMiniChrome()
                         }
                     }
                 } else {
@@ -513,6 +544,8 @@ final class MiniPlayerOverlayController: NSObject {
     /// 広げた状態の配置にそろえる (変換なし・枠いっぱい)。
     private func layoutExpanded() {
         guard let navigation = navigationController, let host else { return }
+        cancelMiniChromeFade()
+        miniChromeFaded = false
         let bounds = host.view.bounds
         setWrapperFrame(bounds)
         clipView.layer.cornerRadius = 0
@@ -590,10 +623,16 @@ final class MiniPlayerOverlayController: NSObject {
         currentPlayer = player
         player?.miniPlayerPlayStateDidChange = { [weak self] in
             self?.refreshMiniPlayPauseIcon()
+            self?.updateMiniChromeForPlayState()
         }
         // 前面の再生画面が替わったら、小さい窓かどうかも引き継ぐ。
         player?.miniPlayerSetMiniAppearance(isMini)
         refreshMiniPlayPauseIcon()
+        // 前の話・次の話で前面が替わったときも、ボタンは出し直す
+        // (新しい再生が始まったことが分かるように)。
+        if isMini {
+            revealMiniChrome()
+        }
     }
 
     /// 小さい窓の再生/一時停止の絵を、再生中かどうかで切り替える。
@@ -608,6 +647,87 @@ final class MiniPlayerOverlayController: NSObject {
     @objc private func miniPlayPauseTapped() {
         currentPlayer?.miniPlayerTogglePlayPause()
         refreshMiniPlayPauseIcon()
+        updateMiniChromeForPlayState()
+    }
+
+    // MARK: - 小さい窓のボタンの薄れ
+
+    /// 小さい窓のボタンを出し直し、再生中なら薄れる予約を
+    /// 張り直す。収まった直後 (出し入れ・移動・拡縮の完了時) と、
+    /// 再生状態が切り替わったときに呼ぶ。一時停止中は予約が
+    /// 張られないため、ボタンは出たままになる。
+    private func revealMiniChrome() {
+        cancelMiniChromeFade()
+        if miniChromeFaded {
+            miniChromeFaded = false
+            if isMini {
+                // 薄れの途中・消えた後なら、見た目を滑らかに戻す。
+                // 広げた状態では濃さは進み具合側が決めるため、
+                // ここでは印を戻すだけにする。
+                UIView.animate(withDuration: 0.25, delay: 0,
+                               options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    self.miniPlayPauseButton.alpha = 1
+                    self.miniCloseButton.alpha = 1
+                }
+            }
+        }
+        if isMini {
+            miniPlayPauseButton.isEnabled = true
+            miniCloseButton.isEnabled = true
+            miniPlayPauseButton.isUserInteractionEnabled = true
+            miniCloseButton.isUserInteractionEnabled = true
+        }
+        scheduleMiniChromeFade()
+    }
+
+    /// 薄れる予約を張り直す。意味があるのは「小さい窓で
+    /// 収まっていて、再生中」のときだけ (一時停止中はボタンを
+    /// 出したままにするため、予約は張らない)。
+    private func scheduleMiniChromeFade() {
+        cancelMiniChromeFade()
+        guard isMini, currentPlayer?.miniPlayerIsPlaying == true else { return }
+        let item = DispatchWorkItem { [weak self] in
+            self?.fadeOutMiniChrome()
+        }
+        miniChromeFadeWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + miniChromeFadeDelay, execute: item)
+    }
+
+    private func cancelMiniChromeFade() {
+        miniChromeFadeWorkItem?.cancel()
+        miniChromeFadeWorkItem = nil
+    }
+
+    /// ボタンを滑らかに薄れさせる。消えた後はボタンへの触りを
+    /// 通すようにし、見えないボタンが小窓のタップ (広げる) を
+    /// 邪魔しないようにする。
+    private func fadeOutMiniChrome() {
+        guard isMini, !isTransitioning, !miniChromeFaded,
+              currentPlayer?.miniPlayerIsPlaying == true else { return }
+        miniChromeFaded = true
+        UIView.animate(withDuration: 0.35, delay: 0,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.miniPlayPauseButton.alpha = 0
+            self.miniCloseButton.alpha = 0
+        } completion: { _ in
+            // 消えたままなら、ボタンへの触りを通す (出し直されて
+            // いたら触りは戻っているため触らない)。
+            if self.miniChromeFaded {
+                self.miniPlayPauseButton.isEnabled = false
+                self.miniCloseButton.isEnabled = false
+                self.miniPlayPauseButton.isUserInteractionEnabled = false
+                self.miniCloseButton.isUserInteractionEnabled = false
+            }
+        }
+    }
+
+    /// 再生/一時停止の切り替わりに合わせて、ボタンの出し方を
+    /// 追随させる。一時停止したらボタンを出したままにし、
+    /// 再生が始まったら出し直してから薄れる予約を張る
+    /// (どちらも revealMiniChrome の予約の張り分けで決まる)。
+    private func updateMiniChromeForPlayState() {
+        guard isMini, !isTransitioning else { return }
+        revealMiniChrome()
     }
 
     @objc private func miniCloseTapped() {
@@ -631,6 +751,13 @@ final class MiniPlayerOverlayController: NSObject {
         case .began:
             isTransitioning = true
             wrapperView.layer.removeAllAnimations()
+            // 触っている間はボタンを出したままにする (薄れる
+            // 予約は取り消し、消えていたら印を戻す。見た目は
+            // この後の applyProgress で戻る)。
+            cancelMiniChromeFade()
+            miniChromeFaded = false
+            miniPlayPauseButton.layer.removeAllAnimations()
+            miniCloseButton.layer.removeAllAnimations()
             pinchStartFraction = wrapperView.frame.width
                 / max(host.view.bounds.width, 1)
         case .changed:
@@ -646,6 +773,9 @@ final class MiniPlayerOverlayController: NSObject {
                 Double(miniWidthFraction), forKey: Self.miniWidthFractionKey)
             isTransitioning = false
             refreshMiniLayout()
+            // 拡縮が収まったので、ボタンを出し直して薄れる
+            // 予約を張り直す。
+            revealMiniChrome()
         default:
             break
         }
@@ -658,6 +788,13 @@ final class MiniPlayerOverlayController: NSObject {
             // 切り替えの途中だったら、見えている位置から引き継ぐ
             // (枠の表示上の大きさから進み具合を逆算する)。
             isTransitioning = true
+            // 引っ張りの間はボタンを出したままにする (薄れる
+            // 予約は取り消し、消えていたら印を戻す。見た目は
+            // この後の applyProgress で戻る)。
+            cancelMiniChromeFade()
+            miniChromeFaded = false
+            miniPlayPauseButton.layer.removeAllAnimations()
+            miniCloseButton.layer.removeAllAnimations()
             wrapperView.layer.removeAllAnimations()
             navigationController?.view.layer.removeAllAnimations()
             let presentationWidth = wrapperView.layer.presentation()?.frame.width ?? wrapperView.frame.width
@@ -884,6 +1021,9 @@ final class MiniPlayerOverlayController: NSObject {
                 // 戻った状態で終える (ボタン受け付け直しも
                 // refreshMiniLayout の中で行う)。
                 self.refreshMiniLayout()
+                // 移動が収まったので、ボタンを出し直して
+                // 薄れる予約を張り直す。
+                self.revealMiniChrome()
             }
         }
     }
