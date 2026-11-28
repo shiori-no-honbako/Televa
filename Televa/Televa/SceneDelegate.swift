@@ -14,10 +14,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         _ = NetworkMonitor.shared
         let window = UIWindow(windowScene: windowScene)
         self.window = window
-        // 差し色はアプリ全体でそろえる。色を指定していない部品は
-        // この色を継承するため、ナビゲーションバーのボタンや
-        // 標準のボタンなども同じ赤になる。
-        window.tintColor = AppPalette.accent
+        // 差し色は、意図して付けた場所 (下部バーの選択表示、進み具合の
+        // 帯、シークバーなど) だけに効かせる。ウィンドウ全体へは設定
+        // しない (継承で WebView のツールバーやナビゲーションバーの
+        // ボタンまで赤くなってしまうため)。
         // 接続先 URL が未設定なら、まず入力画面を出す。
         if SettingsStore.shared.isConfigured {
             window.rootViewController = makeTabBarController()
