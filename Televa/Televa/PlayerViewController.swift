@@ -543,6 +543,15 @@ final class PlayerViewController: UIViewController {
     /// 外したため、映像の左上に重ねて出す。操作帯と一緒に
     /// 透明度で出し入れする (applyControlsVisibility)。
     private let minimizeOverlayButton = UIButton(type: .system)
+    /// 映像の右上の時計 (本家 Web の再生画面でヘッダーの右端に出る
+    /// もの)。操作帯と一緒に透明度で出し入れする。同期設定の
+    /// 「元の放送時刻を再生位置に合わせて表示」がオンのときだけ、
+    /// 現在時刻ではなく放送時の時刻 (録画開始時刻+再生位置) を出す。
+    /// 切り替えは設定側が担い、時計自体はタップを受けない。
+    private let clockLabel = UILabel()
+    private var clockTimer: Timer?
+    /// 全画面の上部帯の右端の決まり。時計の幅に合わせて引く。
+    private var fsTopBarTrailingConstraint: NSLayoutConstraint?
     /// 映像の右下に重ねる全画面ボタン (Web 版と同じ置き場所のアイコン)。
     /// 全画面の間は、元へ戻すアイコンに変える。
     private let fullscreenEnterButton = RippleButton()
@@ -1804,6 +1813,9 @@ final class PlayerViewController: UIViewController {
         fsTopBar.translatesAutoresizingMaskIntoConstraints = false
         fsTopBar.isHidden = true
         videoContainer.addSubview(fsTopBar)
+        let fsTopBarTrailing = fsTopBar.trailingAnchor.constraint(
+            equalTo: videoContainer.safeAreaLayoutGuide.trailingAnchor, constant: -12)
+        fsTopBarTrailingConstraint = fsTopBarTrailing
         NSLayoutConstraint.activate([
             fsTopGradient.topAnchor.constraint(equalTo: videoContainer.topAnchor),
             fsTopGradient.leadingAnchor.constraint(equalTo: videoContainer.leadingAnchor),
@@ -1811,7 +1823,7 @@ final class PlayerViewController: UIViewController {
             fsTopGradient.heightAnchor.constraint(equalToConstant: 66),
             fsTopBar.topAnchor.constraint(equalTo: videoContainer.safeAreaLayoutGuide.topAnchor, constant: 8),
             fsTopBar.leadingAnchor.constraint(equalTo: videoContainer.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            fsTopBar.trailingAnchor.constraint(equalTo: videoContainer.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            fsTopBarTrailing,
         ])
 
         // 小さい窓へ移る「⌄」ボタン。以前は上の帯 (ナビゲーション
@@ -1847,6 +1859,30 @@ final class PlayerViewController: UIViewController {
             minimizeOverlayButton.heightAnchor.constraint(equalToConstant: 44),
         ])
         refreshMinimizeOverlayButton()
+
+        // 映像の右上の時計。置き場所は全画面の上部帯の右端にそろえ、
+        // 縦向きでは「⌄」と対になる位置に出す。書式は本家 Web に
+        // 合わせ、縦向きは年月日+時刻、横向きは時:分:秒。
+        clockLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        clockLabel.textColor = .white
+        clockLabel.layer.shadowColor = UIColor.black.cgColor
+        clockLabel.layer.shadowOpacity = 0.55
+        clockLabel.layer.shadowRadius = 2.5
+        clockLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+        clockLabel.textAlignment = .right
+        clockLabel.translatesAutoresizingMaskIntoConstraints = false
+        videoContainer.addSubview(clockLabel)
+        NSLayoutConstraint.activate([
+            clockLabel.topAnchor.constraint(
+                equalTo: videoContainer.safeAreaLayoutGuide.topAnchor, constant: 8),
+            clockLabel.trailingAnchor.constraint(
+                equalTo: videoContainer.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            clockLabel.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        updateClockLabel()
+        clockTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.updateClockLabel()
+        }
 
         // MARK: 映像の下の情報欄 (Web 版パネル)
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -4485,6 +4521,38 @@ final class PlayerViewController: UIViewController {
         return false
     }
 
+    deinit {
+        clockTimer?.invalidate()
+    }
+
+    /// 時計の表示を今の状態に合わせる (1秒ごとにタイマーから呼ぶ)。
+    /// 同期設定の「元の放送時刻を再生位置に合わせて表示」がオンの
+    /// ときだけ放送時の時刻 (録画開始時刻+再生位置) にし、それ以外は
+    /// 現在時刻。書式は本家 Web と同じく、横向きは時:分:秒、
+    /// 縦向きは年月日+時刻。全画面では上部帯の題名が時計の下に
+    /// 入らないよう、帯の右端を時計の幅の分だけ手前に止める。
+    private func updateClockLabel() {
+        var date = Date()
+        if SyncedSettingsStore.shared.current.showOriginalBroadcastTimeDuringPlayback,
+           let start = program.recorded_video.recordingStartDate ?? program.startDate {
+            let position = currentPosition()
+            if position.isFinite {
+                date = start.addingTimeInterval(position)
+            }
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = view.bounds.width > view.bounds.height
+            ? "HH:mm:ss" : "yyyy/MM/dd HH:mm"
+        clockLabel.text = TimeFormat.apply28HourClock(formatter.string(from: date))
+        if isFullscreen {
+            fsTopBarTrailingConstraint?.constant =
+                -(12 + clockLabel.intrinsicContentSize.width + 12)
+        } else {
+            fsTopBarTrailingConstraint?.constant = -12
+        }
+    }
+
     /// 現在の再生位置 (秒)。
     private func currentPosition() -> Double {
 #if canImport(MobileVLCKit)
@@ -4781,6 +4849,8 @@ final class PlayerViewController: UIViewController {
             // 入れする (隠すかどうか自体は
             // refreshMinimizeOverlayButton が決める)。
             self.minimizeOverlayButton.alpha = shown ? 1 : 0
+            // 右上の時計も、操作帯と一緒に透明度で出し入れする。
+            self.clockLabel.alpha = shown ? 1 : 0
         }
         if animated {
             UIView.animate(withDuration: 0.25, animations: updates)
