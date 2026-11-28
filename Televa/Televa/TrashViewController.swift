@@ -150,6 +150,9 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// (録画一覧のフィルタと同じ流儀)。
     private var isGridMode = UserDefaults.standard.bool(
         forKey: "Televa.Trash.DisplayGrid")
+    /// グリッドの組み直しに使ったコレクションの幅。幅が変わったら
+    /// (回転など) 列幅を決め直すために持つ。
+    private var lastGridLayoutWidth: CGFloat = 0
     /// 一覧／グリッドの切り替えボタン (選択の行の左端)。
     private let displayToggleButton = RippleButton()
     /// 説明文の入れ物の高さ (一覧の幅に合わせた値)。グリッドでは
@@ -344,6 +347,12 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // グリッドの列幅はコレクションの幅から決まるため、幅が
+        // 変わったら (回転など) 組み直す。
+        if collectionView.bounds.width != lastGridLayoutWidth {
+            lastGridLayoutWidth = collectionView.bounds.width
+            gridLayout.invalidateLayout()
+        }
         // 一覧の幅が変わったら、説明文の入れ物の高さを合わせ直す。
         if tableView.bounds.width != noteHeaderWidth {
             layoutNoteHeader()
@@ -474,13 +483,16 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         selectButton.setTitleColor(AppPalette.text, for: .normal)
         selectButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
         selectButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 14, bottom: 5, right: 14)
-        selectButton.layer.cornerRadius = 15
+        selectButton.layer.cornerRadius = 14
         selectButton.layer.borderWidth = 1
         selectButton.layer.borderColor = AppPalette.fieldBorder.cgColor
         selectButton.addTarget(self, action: #selector(toggleSelectionMode), for: .touchUpInside)
         selectButton.translatesAutoresizingMaskIntoConstraints = false
         selectRowView.addSubview(selectButton)
         selectRowHeightConstraint = selectRowView.heightAnchor.constraint(equalToConstant: 0)
+        // 左右のボタンは高さ (28) と角の丸み (14) をそろえる。
+        // 中身 (絵と文字) の大きさで高さが決まると、同じ行でも
+        // 上下の空きが左右で違って見えるため。
         NSLayoutConstraint.activate([
             selectRowView.topAnchor.constraint(equalTo: headingBar.bottomAnchor),
             selectRowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -488,8 +500,10 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             selectRowHeightConstraint!,
             displayToggleButton.leadingAnchor.constraint(equalTo: selectRowView.leadingAnchor, constant: 16),
             displayToggleButton.centerYAnchor.constraint(equalTo: selectRowView.centerYAnchor),
+            displayToggleButton.heightAnchor.constraint(equalToConstant: 28),
             selectButton.trailingAnchor.constraint(equalTo: selectRowView.trailingAnchor, constant: -16),
             selectButton.centerYAnchor.constraint(equalTo: selectRowView.centerYAnchor),
+            selectButton.heightAnchor.constraint(equalToConstant: 28),
         ])
         selectRowView.isHidden = true
     }
@@ -1249,9 +1263,12 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     // MARK: - 表示の切り替え (一覧／グリッド)
 
     /// 切り替えボタンの見た目を、いまの表示に合わせる。
-    /// 絵は「切り替え先」の形にする (録画一覧と同じ)。
+    /// 絵はいまの表示の形にする (グリッド表示中はグリッドの絵、
+    /// 一覧表示中は一覧の絵)。切り替え先の絵を出すと、画面に
+    /// 出ている表示と逆に見えてしまうため (録画一覧と同じ)。
+    /// 説明文は操作の案内として、切り替え先を指す文のままにする。
     private func updateDisplayToggleButton() {
-        let name = isGridMode ? "list.bullet" : "square.grid.2x2"
+        let name = isGridMode ? "square.grid.2x2" : "list.bullet"
         displayToggleButton.setImage(
             UIImage(systemName: name,
                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))?
@@ -1498,8 +1515,15 @@ extension TrashViewController: UICollectionViewDataSource, UICollectionViewDeleg
         layout collectionViewLayout: UICollectionViewLayout,
         sizeForItemAt indexPath: IndexPath
     ) -> CGSize {
-        let contentWidth = max(0, collectionView.bounds.width - 32)
-        let itemWidth = max(0, floor((contentWidth - 12) / 2))
+        // 幅は、コレクションの実際の幅から、レイアウトの左右の
+        // 余白と列の間隔を引いて決める。余白と間隔はレイアウト
+        // 側の値をそのまま使う (録画一覧と同じ決め方)。
+        let contentWidth = max(
+            0,
+            collectionView.bounds.width
+                - gridLayout.sectionInset.left - gridLayout.sectionInset.right)
+        let itemWidth = max(
+            0, floor((contentWidth - gridLayout.minimumInteritemSpacing) / 2))
         return CGSize(
             width: itemWidth,
             height: VideoGridCell.height(

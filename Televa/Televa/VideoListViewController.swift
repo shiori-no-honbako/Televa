@@ -217,6 +217,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// いまグリッド表示かどうか。表示状態 (ページ・並び順・
     /// フィルタ) と一緒に端末へ保存する (saveViewState)。
     private var isGridMode = false
+    /// グリッドの組み直しに使ったコレクションの幅。幅が変わったら
+    /// (回転など) 列幅を決め直すために持つ。
+    private var lastGridLayoutWidth: CGFloat = 0
     /// 表示切り替えのボタン (見出し行の右側、選択のピルの左隣)。
     private let displayToggleButton = RippleButton()
     /// オフライン表示のときにグリッド表示の先頭へ出す知らせ
@@ -452,7 +455,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         selectButton.setTitleColor(AppPalette.text, for: .normal)
         selectButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
         selectButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 14, bottom: 5, right: 14)
-        selectButton.layer.cornerRadius = 15
+        selectButton.layer.cornerRadius = 14
         selectButton.layer.borderWidth = 1
         selectButton.layer.borderColor = AppPalette.fieldBorder.cgColor
         selectButton.addTarget(self, action: #selector(toggleSelectionMode), for: .touchUpInside)
@@ -461,7 +464,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         listHeaderView.addSubview(selectButton)
         // 表示切り替えのボタン (一覧⇔グリッド)。フィルタと同じ
         // 形のピルで、見出し行の右側 (選択のピルの左隣) に置く。
-        // 絵は、いまの表示ではなく切り替え先を出す。
+        // 絵はいまの表示の形を出す (updateDisplayToggleButton)。
+        // 高さはフィルタ・選択と同じ 28 にそろえ、同じ行で
+        // 上下の空きが違って見えないようにする。
         displayToggleButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
         displayToggleButton.layer.cornerRadius = 14
         displayToggleButton.layer.borderWidth = 1
@@ -572,6 +577,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         filterInHeaderConstraints = [
             filterButton.trailingAnchor.constraint(equalTo: listHeaderView.trailingAnchor, constant: -16),
             filterButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
+            filterButton.heightAnchor.constraint(equalToConstant: 28),
             filterButton.leadingAnchor.constraint(greaterThanOrEqualTo: countLabel.trailingAnchor, constant: 8),
         ]
         filterBadgeConstraints = [
@@ -605,9 +611,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             countLabel.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
             selectButton.trailingAnchor.constraint(equalTo: displayToggleButton.leadingAnchor, constant: -8),
             selectButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
+            selectButton.heightAnchor.constraint(equalToConstant: 28),
             selectButton.leadingAnchor.constraint(greaterThanOrEqualTo: countLabel.trailingAnchor, constant: 8),
             displayToggleButton.trailingAnchor.constraint(equalTo: filterButton.leadingAnchor, constant: -8),
             displayToggleButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
+            displayToggleButton.heightAnchor.constraint(equalToConstant: 28),
             tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -764,9 +772,12 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     // MARK: - 表示の切り替え (一覧⇔グリッド)
 
     /// 表示切り替えのボタンの絵と説明を、いまの表示に合わせる。
-    /// 絵は切り替え先を出す (一覧のときはグリッドの絵)。
+    /// 絵はいまの表示の形を出す (グリッド表示中はグリッドの絵、
+    /// 一覧表示中は一覧の絵)。切り替え先の絵を出すと、画面に
+    /// 出ている表示と逆に見えてしまうため。説明文は操作の
+    /// 案内として、切り替え先を指す文のままにする。
     private func updateDisplayToggleButton() {
-        let symbol = isGridMode ? "list.bullet" : "square.grid.2x2"
+        let symbol = isGridMode ? "square.grid.2x2" : "list.bullet"
         displayToggleButton.setImage(
             UIImage(systemName: symbol,
                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))?
@@ -956,6 +967,12 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // グリッドの列幅はコレクションの幅から決まるため、幅が
+        // 変わったら (回転など) 組み直す。
+        if collectionView.bounds.width != lastGridLayoutWidth {
+            lastGridLayoutWidth = collectionView.bounds.width
+            gridLayout.invalidateLayout()
+        }
         // 先頭まわり一式は、幅と高さを表示中の一覧の幅に合わせ直す
         // (テーブルの先頭・グリッドの見出しのどちらに載せても、
         // 枠の大きさで幅と高さが決まるため)。
@@ -4595,14 +4612,22 @@ extension VideoListViewController: UICollectionViewDataSource, UICollectionViewD
         layout collectionViewLayout: UICollectionViewLayout,
         sizeForItemAt indexPath: IndexPath
     ) -> CGSize {
-        let contentWidth = max(0, collectionView.bounds.width - 32)
+        // 幅は、コレクションの実際の幅から、レイアウトの左右の
+        // 余白と列の間隔を引いて決める。余白と間隔はレイアウト
+        // 側の値をそのまま使う (数字を写し持つと、レイアウトを
+        // 変えたときに計算だけ古くなって列が崩れるため)。
+        let contentWidth = max(
+            0,
+            collectionView.bounds.width
+                - gridLayout.sectionInset.left - gridLayout.sectionInset.right)
         if showsSearchSeriesSection, indexPath.section == 0 {
             if indexPath.item == 0 {
                 return CGSize(width: contentWidth, height: SeriesSectionHeader.height)
             }
             return CGSize(width: contentWidth, height: SeriesGridCell.height)
         }
-        let itemWidth = max(0, floor((contentWidth - 12) / 2))
+        let itemWidth = max(
+            0, floor((contentWidth - gridLayout.minimumInteritemSpacing) / 2))
         return CGSize(
             width: itemWidth,
             height: VideoGridCell.height(
