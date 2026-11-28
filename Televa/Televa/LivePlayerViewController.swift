@@ -174,27 +174,19 @@ final class LivePlayerViewController: UIViewController {
     private var selectedPanelTab: PanelTab = .program
     /// この画面に実物があるタブ (本家の並び順どおり)。
     private var availablePanelTabs: [PanelTab] { [.program, .channel, .comment, .twitter] }
-    private let panelTabBar = UIView()
-    /// タブボタンの並び。出し分けのたびに組み直す。
-    private let panelTabStack = UIStackView()
-    private let programTabButton = RippleButton()
-    private let programTabIconView = UIImageView()
-    private let programTabTitleLabel = UILabel()
-    private let channelTabButton = RippleButton()
-    private let channelTabIconView = UIImageView()
-    private let channelTabTitleLabel = UILabel()
-    private let commentTabButton = RippleButton()
-    private let commentTabIconView = UIImageView()
-    private let commentTabTitleLabel = UILabel()
-    private let twitterTabButton = RippleButton()
-    private let twitterTabIconView = UIImageView()
-    private let twitterTabTitleLabel = UILabel()
-    /// 選択中のタブの後ろに敷く地。選択中だけ出す。
-    private let programTabSelectionBackground = UIView()
-    private let channelTabSelectionBackground = UIView()
-    private let commentTabSelectionBackground = UIView()
-    private let twitterTabSelectionBackground = UIView()
-    /// Twitter タブの中身 (録画側と共用の部品)。
+    /// 番組情報 (土台) の下に並べるカード。チャンネル/コメント/
+    /// Twitter は、録画側と同じくカードからシートで開く (下の帯の
+    /// タブ切り替えは廃止)。
+    private let channelCard = UIView()
+    private let commentCard = UIView()
+    private let twitterCard = UIView()
+    /// シートで開いているパネル (nil は番組情報だけの状態)。
+    private var openPanel: PanelTab?
+    private var openPanelSheet: PlayerPanelSheetViewController?
+    /// 引き継いだパネルのシートを初回だけ自動で開くための印
+    /// (録画側と同じ扱い)。
+    private var didOpenInitialPanel = false
+    /// Twitter パネルの中身 (録画側と共用の部品)。
     private let twitterPanel = TwitterPanelView()
 
     // チャンネルパネル
@@ -348,9 +340,10 @@ final class LivePlayerViewController: UIViewController {
             rawValue: SyncedSettingsStore.shared.current.tvPanelActiveTab) ?? .program
         buildLayout()
         applyCaptionDisplayState()
-        // 出し分けで隠れているタブが引き継がれていたら、番組情報に倒す。
-        refreshPanelTabVisibility()
-        applyPanelTab(selectedPanelTab, save: false)
+        // 出し分けで隠れているパネルが引き継がれていたら、番組情報に
+        // 倒す。引き継いだパネルのシートは、画面が出た直後に初回だけ
+        // 開く (viewDidAppear)。
+        refreshPanelCards()
         // 実況コメントの流れる表示の用意 (録画と同じ描き手・同じ設定)。
         commentOverlay.positionProvider = { [weak self] in self?.liveCommentNow() ?? 0 }
         let synced = SyncedSettingsStore.shared.current
@@ -391,6 +384,15 @@ final class LivePlayerViewController: UIViewController {
             startCommentSession()
             return
         }
+        // 引き継いだパネル (番組情報以外) は、初回だけシートで開く
+        // (従来はタブが選択済みの状態で開いていた分の置き換え。
+        // 録画側と同じ扱い)。全画面のときは開かない。
+        if !didOpenInitialPanel {
+            didOpenInitialPanel = true
+            if selectedPanelTab != .program, openPanel == nil, !isFullscreen {
+                applyPanelTab(selectedPanelTab, save: false)
+            }
+        }
         guard !commentSessionStarted else { return }
         commentSessionStarted = true
         startCommentSession()
@@ -409,10 +411,10 @@ final class LivePlayerViewController: UIViewController {
         // 設定でデータ放送機能のオン/オフが変わっていたら、入り口の
         // 出し分けと実行中の重ね合わせに反映する。
         refreshDataBroadcastAvailability()
-        // パネルのタブの出し分けを、設定の変更に追いつかせる。
-        // 選択中のタブが隠れたら、表示も番組情報に倒す。
+        // パネルのカードの出し分けを、設定の変更に追いつかせる。
+        // 選択中のパネルが隠れたら、表示も番組情報に倒す。
         let selectedBeforeRefresh = selectedPanelTab
-        refreshPanelTabVisibility()
+        refreshPanelCards()
         if selectedPanelTab != selectedBeforeRefresh {
             applyPanelTab(selectedPanelTab, save: false)
         }
@@ -850,24 +852,35 @@ final class LivePlayerViewController: UIViewController {
             videoView.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
         ])
 
-        // MARK: パネルのタブと、チャンネル/コメントのパネル
-        // パネル本体は、置き場所の決まり (この後の activate) より先に
-        // 画面へ足しておく。足す前に決まりだけを有効にすると、共通の
-        // 親を持たない部品同士の決まりとして例外になり、画面を開いた
-        // 直後に落ちる (0.17〜0.20 で発生した不具合の原因)。
-        buildPanelTabBar()
+        // MARK: パネルのカードと、チャンネル/コメントのパネル
+        // チャンネル/コメント/Twitter のパネルは、番組情報の下の
+        // カードからシートで開く形にしたため、通常はどの画面にも
+        // 足さず、シートを開くときに中身として移す (録画側と同じ)。
         buildChannelPanel()
         buildCommentPanel()
-        // Twitter タブの中身 (録画側と共用の部品)。お知らせはこの
+        // Twitter パネルの中身 (録画側と共用の部品)。お知らせはこの
         // 画面のメッセージ表示へつなぐ。局タグの初期値のため、
         // 文脈には今のチャンネル名を渡す。
-        twitterPanel.isHidden = true
         twitterPanel.translatesAutoresizingMaskIntoConstraints = false
         twitterPanel.context = TwitterPanelView.Context(channelName: channel.name)
         twitterPanel.onNotice = { [weak self] text in
             self?.messageLabel.text = text
         }
-        view.addSubview(twitterPanel)
+        // 番組情報 (土台) の末尾に、3つのカードを並べる。
+        buildPanelCard(channelCard, title: "チャンネル",
+                       subText: "局の一覧から切り替え",
+                       action: #selector(openChannelPanel))
+        buildPanelCard(commentCard, title: "コメント",
+                       subText: "実況コメントの表示と投稿",
+                       action: #selector(openCommentPanel))
+        buildPanelCard(twitterCard, title: "Twitter",
+                       subText: "投稿とタイムライン",
+                       action: #selector(openTwitterPanel))
+        infoStack.addArrangedSubview(channelCard)
+        infoStack.addArrangedSubview(commentCard)
+        infoStack.addArrangedSubview(twitterCard)
+        infoStack.setCustomSpacing(16, after: channelCard)
+        infoStack.setCustomSpacing(16, after: commentCard)
 
         // 縦向きで設定を開いたときに後ろを薄暗くする覆い。設定
         // パネルより先に足し、パネルの下に重なるようにする。
@@ -928,19 +941,14 @@ final class LivePlayerViewController: UIViewController {
             settingsPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             bottomHeight,
         ]
-        // パネル類の上端は、固定の出し方では設定パネルの下端に
-        // 付け、下寄せと全画面では映像の下端に付ける。
+        // 番組情報の上端は、固定の出し方では設定パネルの下端に
+        // 付け、下寄せと全画面では映像の下端に付ける (チャンネル等の
+        // パネルはシートの中に出るため、ここには含めない)。
         panelTopPanelConstraints = [
             scrollView.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
-            channelPanel.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
-            commentPanel.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
-            twitterPanel.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
         ]
         panelTopVideoConstraints = [
             scrollView.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
-            channelPanel.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
-            commentPanel.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
-            twitterPanel.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
         ]
 
         // L字画面のクロップの調整パネル。設定パネルと全く同じ枠に
@@ -993,26 +1001,12 @@ final class LivePlayerViewController: UIViewController {
             playPauseButton.centerYAnchor.constraint(equalTo: videoArea.centerYAnchor),
             playPauseButton.widthAnchor.constraint(equalToConstant: 64),
             playPauseButton.heightAnchor.constraint(equalToConstant: 64),
-            // パネルのタブは画面の最下部に固定する。
-            panelTabBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            panelTabBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            panelTabBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            panelTabBar.heightAnchor.constraint(equalToConstant: 50),
-            // パネル類は、映像 (固定の出し方では開いた設定パネル) の
-            // 下からタブの上までの間を使う。上端の決まりは置き方に
+            // 番組情報は、映像 (固定の出し方では開いた設定パネル) の
+            // 下から画面の下端までの間を使う。上端の決まりは置き方に
             // 合わせて入れ替えるため、ここには入れない。
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: panelTabBar.topAnchor),
-            channelPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            channelPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            channelPanel.bottomAnchor.constraint(equalTo: panelTabBar.topAnchor),
-            commentPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            commentPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            commentPanel.bottomAnchor.constraint(equalTo: panelTabBar.topAnchor),
-            twitterPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            twitterPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            twitterPanel.bottomAnchor.constraint(equalTo: panelTabBar.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             infoStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             infoStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
             infoStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
@@ -1028,14 +1022,15 @@ final class LivePlayerViewController: UIViewController {
         NSLayoutConstraint.activate(panelTopPanelConstraints)
 
         // リモコンの浮きボタンは情報欄の右下に浮かせる (映像には重ねない)。
-        // タブが画面の最下部へ移ったため、通常画面ではタブの上の右下に
-        // 置く (情報欄の中での相対位置は今までと同じ)。全画面では、
+        // 通常画面では画面の下端の右下に置く (以前は下の帯のタブの
+        // 上に置いていた。帯が無くなったため、下端からの距離で同じ
+        // 位置に合わせている: 帯 50pt + 余白 16pt)。全画面では、
         // 映像の下端に重なる操作の帯 (高さ 56) の右端に全画面ボタンが
         // あるため、同じ右下に置くと重なって全画面ボタンが半分隠れて
         // しまう。帯の1段上 (帯の上端の 16 上) の右下に浮かせ、
         // 全画面の入り抜けで入れ替える。
         let remoteBottomNormal = remoteFloatingButton.bottomAnchor.constraint(
-            equalTo: panelTabBar.topAnchor, constant: -16)
+            equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -66)
         remoteButtonBottomNormalConstraint = remoteBottomNormal
         let remoteBottomFullscreen = remoteFloatingButton.bottomAnchor.constraint(
             equalTo: controlsContainer.topAnchor, constant: -16)
@@ -1070,118 +1065,61 @@ final class LivePlayerViewController: UIViewController {
         return "\(TimeFormat.dateTime(start)) ～ \(TimeFormat.hourMinute(end))"
     }
 
-    // MARK: - パネルのタブ (番組情報/チャンネル/コメント)
+    // MARK: - パネルのカードとシート (チャンネル/コメント/Twitter)
 
-    /// パネルのタブの帯を作る (録画再生の情報欄のタブと同じ形:
-    /// 絵の上に文字の縦並び、選択中は primary の色と地)。
-    private func buildPanelTabBar() {
-        panelTabBar.backgroundColor = AppPalette.background
-        panelTabBar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(panelTabBar)
-        buildPanelTabButton(programTabButton, iconView: programTabIconView,
-                            titleLabel: programTabTitleLabel,
-                            selectionBackground: programTabSelectionBackground,
-                            assetName: "ic_fa_info_circle", fallbackSymbol: "info.circle",
-                            title: "番組情報",
-                            action: #selector(selectProgramTab))
-        buildPanelTabButton(channelTabButton, iconView: channelTabIconView,
-                            titleLabel: channelTabTitleLabel,
-                            selectionBackground: channelTabSelectionBackground,
-                            assetName: "ic_fa_broadcast_tower", fallbackSymbol: "antenna.radiowaves.left.and.right",
-                            title: "チャンネル",
-                            action: #selector(selectChannelTab))
-        buildPanelTabButton(commentTabButton, iconView: commentTabIconView,
-                            titleLabel: commentTabTitleLabel,
-                            selectionBackground: commentTabSelectionBackground,
-                            assetName: "ic_bi_chat_left_text_fill", fallbackSymbol: "text.bubble.fill",
-                            title: "コメント",
-                            action: #selector(selectCommentTab))
-        buildPanelTabButton(twitterTabButton, iconView: twitterTabIconView,
-                            titleLabel: twitterTabTitleLabel,
-                            selectionBackground: twitterTabSelectionBackground,
-                            assetName: "ic_fa_twitter", fallbackSymbol: "at",
-                            title: "Twitter",
-                            action: #selector(selectTwitterTab))
-        panelTabStack.axis = .horizontal
-        panelTabStack.distribution = .fillEqually
-        panelTabStack.translatesAutoresizingMaskIntoConstraints = false
-        panelTabBar.addSubview(panelTabStack)
-        let divider = UIView()
-        divider.backgroundColor = AppPalette.pressed
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        panelTabBar.addSubview(divider)
-        NSLayoutConstraint.activate([
-            panelTabStack.topAnchor.constraint(equalTo: panelTabBar.topAnchor),
-            panelTabStack.leadingAnchor.constraint(equalTo: panelTabBar.leadingAnchor),
-            panelTabStack.trailingAnchor.constraint(equalTo: panelTabBar.trailingAnchor),
-            panelTabStack.bottomAnchor.constraint(equalTo: panelTabBar.bottomAnchor),
-            divider.leadingAnchor.constraint(equalTo: panelTabBar.leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: panelTabBar.trailingAnchor),
-            // 区切り線はタブの上辺に引く (タブは画面の最下部に固定する
-            // ため、上に来るパネルとの境が上辺になる)。
-            divider.topAnchor.constraint(equalTo: panelTabBar.topAnchor),
-            divider.heightAnchor.constraint(equalToConstant: 1),
-        ])
-    }
-
-    /// パネルのタブボタンの中身 (絵の上に文字の縦並び) を作る。
-    private func buildPanelTabButton(_ button: RippleButton, iconView: UIImageView,
-                                     titleLabel: UILabel, selectionBackground: UIView,
-                                     assetName: String, fallbackSymbol: String,
-                                     title: String,
-                                     action: Selector) {
-        // 選択中のタブの後ろに敷く地 (Web 版 Panel.vue のスマホ縦の
-        // 指定: ボタンの箱 幅 77px・高さ 38px・角丸 5px、地 #5B2D3C)。
-        // 選択中だけ出す (出し分けは updatePanelTabButtons)。
-        selectionBackground.backgroundColor = AppPalette.panelTabSelection
-        selectionBackground.layer.cornerRadius = 5
-        selectionBackground.isHidden = true
-        selectionBackground.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(selectionBackground)
-        // 絵は本家のパネルのタブと同じ絵を同梱素材から出す
-        // (大きさは従来のまま)。
-        iconView.image = UIImage.bundledTemplateIcon(
-            named: assetName, pointSize: 19, fallbackSystemName: fallbackSymbol)
-        iconView.contentMode = .scaleAspectFit
+    /// 番組情報の下に並べるカードを作る (録画側のカードと同じ形:
+    /// 地は panel、角丸 12、題名 15pt + 右端の ›、下に補助の行)。
+    /// 触れると、対応するパネルのシートが開く。
+    private func buildPanelCard(_ card: UIView, title: String, subText: String,
+                                action: Selector) {
+        card.backgroundColor = AppPalette.panel
+        card.layer.cornerRadius = 12
+        card.clipsToBounds = true
+        let titleLabel = UILabel()
         titleLabel.text = title
-        titleLabel.font = .scaledSystemFont(ofSize: 10.5)
-        titleLabel.textAlignment = .center
-        let stack = UIStackView(arrangedSubviews: [iconView, titleLabel])
+        titleLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = AppPalette.text
+        let chevron = UIImageView(image: UIImage(
+            systemName: "chevron.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
+        chevron.tintColor = AppPalette.metaText
+        chevron.contentMode = .scaleAspectFit
+        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), chevron])
+        header.axis = .horizontal
+        header.spacing = 6
+        header.alignment = .center
+        let subLabel = UILabel()
+        subLabel.text = subText
+        subLabel.font = .scaledSystemFont(ofSize: 13)
+        subLabel.textColor = AppPalette.metaText
+        subLabel.numberOfLines = 1
+        let stack = UIStackView(arrangedSubviews: [header, subLabel])
         stack.axis = .vertical
-        stack.spacing = 2
-        stack.alignment = .center
+        stack.spacing = 6
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         stack.isUserInteractionEnabled = false
         stack.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(stack)
+        card.addSubview(stack)
         NSLayoutConstraint.activate([
-            selectionBackground.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-            selectionBackground.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            selectionBackground.widthAnchor.constraint(equalToConstant: 77),
-            selectionBackground.heightAnchor.constraint(equalToConstant: 38),
-            stack.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            stack.topAnchor.constraint(equalTo: card.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
         ])
-        button.addTarget(self, action: action, for: .touchUpInside)
+        card.addGestureRecognizer(UITapGestureRecognizer(target: self, action: action))
+        card.isAccessibilityElement = true
+        card.accessibilityTraits = .button
+        card.accessibilityLabel = title
     }
 
-    /// タブごとのボタン一式 (並びの組み直しと色の付け直しで使う)。
-    private func panelTabParts(_ tab: PanelTab)
-        -> (button: RippleButton, iconView: UIImageView, titleLabel: UILabel, selectionBackground: UIView) {
-        switch tab {
-        case .program:
-            return (programTabButton, programTabIconView, programTabTitleLabel, programTabSelectionBackground)
-        case .channel:
-            return (channelTabButton, channelTabIconView, channelTabTitleLabel, channelTabSelectionBackground)
-        case .comment:
-            return (commentTabButton, commentTabIconView, commentTabTitleLabel, commentTabSelectionBackground)
-        case .twitter:
-            return (twitterTabButton, twitterTabIconView, twitterTabTitleLabel, twitterTabSelectionBackground)
-        }
-    }
+    @objc private func openChannelPanel() { applyPanelTab(.channel) }
+    @objc private func openCommentPanel() { applyPanelTab(.comment) }
+    @objc private func openTwitterPanel() { applyPanelTab(.twitter) }
 
-    /// タブを設定の出し分けで出すかどうか。番組情報はパネルの
-    /// 土台として常に出す。追加タブ (Twitter) は、段階的な公開の
-    /// 解放が済んだ端末でのみ出す。
+    /// パネルを設定の出し分けで出すかどうか。番組情報は土台として
+    /// 常に出す。追加パネル (Twitter) は、段階的な公開の解放が
+    /// 済んだ端末でのみ出す。
     private func isPanelTabVisible(_ tab: PanelTab) -> Bool {
         switch tab {
         case .program: return true
@@ -1192,41 +1130,21 @@ final class LivePlayerViewController: UIViewController {
         }
     }
 
-    /// タブの並びを、実物があるタブ × 設定の出し分けで組み直す。
-    /// 選択中のタブが隠れたら、番組情報に倒す (番組情報は常に出る)。
-    private func refreshPanelTabVisibility() {
-        for arranged in panelTabStack.arrangedSubviews {
-            panelTabStack.removeArrangedSubview(arranged)
-            arranged.removeFromSuperview()
-        }
-        for tab in availablePanelTabs where isPanelTabVisible(tab) {
-            panelTabStack.addArrangedSubview(panelTabParts(tab).button)
-        }
+    /// カードの出し分けを設定に合わせる。選択中のパネルが隠れたら、
+    /// 番組情報に倒す (番組情報は常に出る)。
+    private func refreshPanelCards() {
+        channelCard.isHidden = !isPanelTabVisible(.channel)
+        commentCard.isHidden = !isPanelTabVisible(.comment)
+        twitterCard.isHidden = !isPanelTabVisible(.twitter)
         if !availablePanelTabs.contains(selectedPanelTab) || !isPanelTabVisible(selectedPanelTab) {
             selectedPanelTab = .program
         }
-        updatePanelTabButtons()
     }
-
-    /// タブの色と地を選択状態に合わせる (選択中は primary の色と
-    /// 地 #5B2D3C、他は通常の文字色で地なし)。
-    private func updatePanelTabButtons() {
-        for tab in availablePanelTabs {
-            let parts = panelTabParts(tab)
-            let color = tab == selectedPanelTab ? AppPalette.accent : AppPalette.text
-            parts.iconView.tintColor = color
-            parts.titleLabel.textColor = color
-            parts.selectionBackground.isHidden = tab != selectedPanelTab
-        }
-    }
-
-    @objc private func selectProgramTab() { applyPanelTab(.program) }
-    @objc private func selectChannelTab() { applyPanelTab(.channel) }
-    @objc private func selectCommentTab() { applyPanelTab(.comment) }
-    @objc private func selectTwitterTab() { applyPanelTab(.twitter) }
 
     /// パネルを切り替える。切り替えの状態は利用者設定に保存し、
-    /// 次に開いたとき (と Web 版) に引き継ぐ。
+    /// 次に開いたとき (と Web 版) に引き継ぐ。番組情報以外はシートで
+    /// 開き、シートが閉じられたら番組情報に戻る
+    /// (panelSheetDidDismiss)。
     private func applyPanelTab(_ tab: PanelTab, save: Bool = true) {
         selectedPanelTab = tab
         if save {
@@ -1236,29 +1154,100 @@ final class LivePlayerViewController: UIViewController {
                 SyncedSettingsStore.shared.update(settings)
             }
         }
-        scrollView.isHidden = tab != .program
-        channelPanel.isHidden = tab != .channel
-        commentPanel.isHidden = tab != .comment
-        twitterPanel.isHidden = tab != .twitter
-        twitterPanel.setActive(tab == .twitter)
-        updatePanelTabButtons()
-        updateRemoteButtonVisibility()
-        if tab == .channel {
+        switch tab {
+        case .program:
+            closePanelSheetIfNeeded()
+        case .channel:
             loadChannelPanelIfNeeded()
-        }
-        if tab == .comment {
+            presentPanelSheet(for: .channel)
+        case .comment:
             commentFollow = true
             commentJumpButton.isHidden = true
-            scrollCommentListToBottom(animated: false)
+            presentPanelSheet(for: .comment)
+        case .twitter:
+            presentPanelSheet(for: .twitter)
         }
+        updateRemoteButtonVisibility()
+    }
+
+    /// パネルのシートを作る。開くたびに新しいシートを作り、
+    /// 出し方は PlayerPanelSheetViewController の決まった形に
+    /// 統一する (録画側と同じ: 下端からせり上がる幅いっぱい、
+    /// 最初は中ほどまで、映像は暗くしない、シート自体は不透明)。
+    /// 中身のパネルはここでシートへ移る。
+    private func makePanelSheet(for tab: PanelTab) -> PlayerPanelSheetViewController? {
+        switch tab {
+        case .program:
+            return nil
+        case .channel:
+            let sheet = PlayerPanelSheetViewController(
+                title: "チャンネル", contentView: channelPanel)
+            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .channel) }
+            return sheet
+        case .comment:
+            let sheet = PlayerPanelSheetViewController(
+                title: "コメント", contentView: commentPanel)
+            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .comment) }
+            sheet.onDidAppear = { [weak self] in
+                guard let self, self.openPanel == .comment else { return }
+                self.scrollCommentListToBottom(animated: false)
+            }
+            return sheet
+        case .twitter:
+            let sheet = PlayerPanelSheetViewController(
+                title: "Twitter", contentView: twitterPanel)
+            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .twitter) }
+            return sheet
+        }
+    }
+
+    /// パネルのシートを開く。全画面の間と、別の表示が重なっている
+    /// ときは開かない。
+    private func presentPanelSheet(for tab: PanelTab) {
+        guard openPanel != tab, let sheet = makePanelSheet(for: tab) else { return }
+        guard !isFullscreen, presentedViewController == nil else { return }
+        openPanel = tab
+        openPanelSheet = sheet
+        if tab == .twitter {
+            twitterPanel.setActive(true)
+        }
+        present(sheet, animated: true)
+    }
+
+    /// 開いているパネルのシートを閉じる (番組情報へ戻すとき)。
+    private func closePanelSheetIfNeeded() {
+        guard let panel = openPanel else { return }
+        openPanel = nil
+        if panel == .twitter {
+            twitterPanel.setActive(false)
+        }
+        openPanelSheet?.dismiss(animated: true)
+        openPanelSheet = nil
+        updateRemoteButtonVisibility()
+    }
+
+    /// シートが利用者の操作 (×・下スワイプ) で閉じられたとき。
+    /// 選択中のパネルを番組情報へ戻す (保存も従来のタブ切り替えと
+    /// 同じ扱いにする)。
+    private func panelSheetDidDismiss(for tab: PanelTab) {
+        guard openPanel == tab else { return }
+        openPanel = nil
+        openPanelSheet = nil
+        if tab == .twitter {
+            twitterPanel.setActive(false)
+        }
+        if selectedPanelTab == tab {
+            applyPanelTab(.program)
+        }
+        updateRemoteButtonVisibility()
     }
 
     /// リモコンの浮きボタンの出し分け。Web 版と同じく、番組情報か
     /// チャンネルのパネルを開いているときだけ出す (コメントと
-    /// Twitter のパネルでは出さない)。データ放送機能がオフのときは
-    /// 常に出さない。
+    /// Twitter のシートを開いている間は出さない)。データ放送機能が
+    /// オフのときは常に出さない。
     private func updateRemoteButtonVisibility() {
-        let showsPanel = selectedPanelTab == .program || selectedPanelTab == .channel
+        let showsPanel = openPanel == nil || openPanel == .channel
         remoteFloatingButton.isHidden =
             !(SettingsStore.shared.dataBroadcastingEnabled && showsPanel)
     }
@@ -1266,10 +1255,9 @@ final class LivePlayerViewController: UIViewController {
     // MARK: - チャンネルパネル
 
     private func buildChannelPanel() {
+        // 画面には足さない。シートを開くときに中身として移す。
         channelPanel.backgroundColor = AppPalette.background
-        channelPanel.isHidden = true
         channelPanel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(channelPanel)
 
         channelCategoryScrollView.showsHorizontalScrollIndicator = false
         channelCategoryScrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -1534,10 +1522,9 @@ final class LivePlayerViewController: UIViewController {
     // MARK: - コメントパネル
 
     private func buildCommentPanel() {
+        // 画面には足さない。シートを開くときに中身として移す。
         commentPanel.backgroundColor = AppPalette.background
-        commentPanel.isHidden = true
         commentPanel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(commentPanel)
 
         // 見出しの行: 「コメント」 + ミュート設定への入口 (Web 版と同じ)。
         let titleLabel = UILabel()
@@ -1732,6 +1719,12 @@ final class LivePlayerViewController: UIViewController {
     }
 
     @objc private func openCommentMuteSettings() {
+        // コメントのシートを開いたまま設定へ重ねると戻り先が
+        // 分かりにくくなるため、先にシートを閉じて番組情報へ
+        // 戻してから進む。
+        if openPanel != nil {
+            applyPanelTab(.program)
+        }
         navigationController?.pushViewController(
             CommentMuteSettingsViewController(), animated: true)
     }
@@ -1822,13 +1815,19 @@ final class LivePlayerViewController: UIViewController {
     }
 
     /// キーボードの出し入れに合わせて、投稿欄の位置を持ち上げる。
+    /// コメントがシートの中に出るようになったため、キーボードが
+    /// 出たらシートを広げた段まで引き上げ、投稿欄はパネルの中で
+    /// キーボードの上へ持ち上げる (重なり分の計算は従来と同じ)。
     @objc private func keyboardWillChangeFrame(_ note: Notification) {
         guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
               let constraint = commentFormBottomConstraint else { return }
         let overlap = max(
             0, view.bounds.height - frame.origin.y - view.safeAreaInsets.bottom)
+        if overlap > 0, openPanel == .comment {
+            openPanelSheet?.sheetPresentationController?.selectedDetentIdentifier = .large
+        }
         constraint.constant = -overlap
-        UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        UIView.animate(withDuration: 0.25) { self.commentPanel.layoutIfNeeded() }
     }
 
     /// コメント1件の操作 (Web 版のコメント一覧のドロップダウンと同じ顔ぶれ)。
@@ -3625,11 +3624,9 @@ final class LivePlayerViewController: UIViewController {
         hideRemotePanelImmediately()
         resetRemotePanelDragOffset()
         navigationController?.setNavigationBarHidden(true, animated: true)
-        panelTabBar.isHidden = true
+        // 開いているパネルのシートは閉じる (全画面では土台だけにする)。
+        closePanelSheetIfNeeded()
         scrollView.isHidden = true
-        channelPanel.isHidden = true
-        commentPanel.isHidden = true
-        twitterPanel.isHidden = true
         videoAreaTopConstraint?.isActive = false
         videoHeightConstraint?.isActive = false
         NSLayoutConstraint.activate(videoAreaFullscreenConstraints)
@@ -3669,20 +3666,16 @@ final class LivePlayerViewController: UIViewController {
         hideRemotePanelImmediately()
         resetRemotePanelDragOffset()
         navigationController?.setNavigationBarHidden(false, animated: true)
-        panelTabBar.isHidden = false
-        // パネルの出し分けは、選択中のタブに合わせて戻す
-        // (タブの切り替えそのものはしないため、ここでは出し分けだけ行う)。
-        scrollView.isHidden = selectedPanelTab != .program
-        channelPanel.isHidden = selectedPanelTab != .channel
-        commentPanel.isHidden = selectedPanelTab != .comment
-        twitterPanel.isHidden = selectedPanelTab != .twitter
+        // 土台の番組情報は常に出す (パネルのシートは全画面へ入る
+        // ときに閉じてある)。
+        scrollView.isHidden = false
         NSLayoutConstraint.deactivate(videoAreaFullscreenConstraints)
         videoAreaTopConstraint?.isActive = true
         videoHeightConstraint?.isActive = true
         fsTopGradient.isHidden = true
         fsTopBar.isHidden = true
         // リモコンの浮きボタンの出し分けと透明度を、通常画面の
-        // 扱いへ戻す。下端の決まりも通常画面 (タブの上の右下) へ戻す。
+        // 扱いへ戻す。下端の決まりも通常画面 (画面の下端の右下) へ戻す。
         remoteFloatingButton.alpha = 1
         remoteFloatingButton.isUserInteractionEnabled = true
         remoteButtonBottomFullscreenConstraint?.isActive = false
