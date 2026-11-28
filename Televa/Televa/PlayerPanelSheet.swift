@@ -14,6 +14,9 @@ import UIKit
 /// 頭に題名と×を持ち、×で閉じると番組情報に戻る (戻す処理はホスト側が
 /// onClose で持つ)。中身はホストが渡したビューをそのまま敷くだけで、
 /// 出し分けや状態の管理はホスト側が持つ。
+/// 頭の上部中央には、下へ引くと閉じられる合図の小さな横棒を置く
+/// (YouTube のコメント欄と同じ)。棒は見た目だけの部品で、引く操作は
+/// 見出しの部分の下スワイプとして下の仕組みが受ける。
 /// 閉じ方は×のほかに、下スワイプでも閉じられる (YouTube のパネルと
 /// 同じ)。中身のスクロールとの競合を避けるため、閉じるのは
 /// 「見出しの部分の下スワイプ」と「中身の一覧が先頭にあるときの
@@ -22,6 +25,8 @@ import UIKit
 final class PlayerPanelContainerView: UIView {
     private let titleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
+    /// 下へ引くと閉じられる合図の横棒 (上部中央)。見た目だけの部品。
+    private let grabBar = UIView()
     private var contentView: UIView?
 
     /// ×が押されたときの知らせ。閉じる処理 (番組情報へ戻す・入れ物を
@@ -62,7 +67,20 @@ final class PlayerPanelContainerView: UIView {
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(closeButton)
 
+        // 下へ引くと閉じられる合図の横棒。上部中央に短く置く。
+        // 触っても操作は親 (この入れ物) の下スワイプが受けるため、
+        // 棒自体は触らせない (見た目だけ)。
+        grabBar.backgroundColor = AppPalette.secondaryText
+        grabBar.layer.cornerRadius = 2.5
+        grabBar.isUserInteractionEnabled = false
+        grabBar.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(grabBar)
+
         NSLayoutConstraint.activate([
+            grabBar.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            grabBar.centerXAnchor.constraint(equalTo: centerXAnchor),
+            grabBar.widthAnchor.constraint(equalToConstant: 36),
+            grabBar.heightAnchor.constraint(equalToConstant: 5),
             closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 14),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             closeButton.widthAnchor.constraint(equalToConstant: 32),
