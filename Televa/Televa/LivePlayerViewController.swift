@@ -32,7 +32,6 @@ final class LivePlayerViewController: UIViewController {
     private let scrollView = UIScrollView()
     private let logoImageView = UIImageView()
     private let channelNumberLabel = UILabel()
-    private let channelNameLabel = UILabel()
     private let infoTitleLabel = UILabel()
     private let infoTimeLabel = UILabel()
     private let descriptionLabel = UILabel()
@@ -804,28 +803,33 @@ final class LivePlayerViewController: UIViewController {
         messageLabel.numberOfLines = 0
         messageLabel.isHidden = true
 
-        // 局の並び (生放送パネルでは先頭): ロゴ 58x32 (角丸 3pt) + Ch 番号 16.5pt + 局名 18pt。
+        // 局の並び (録画側と同じ形): ロゴ 44x36 (角丸 4pt) +
+        // 「Ch: 番号 局名」14pt と番組の時刻 12.5pt の縦並び。
+        // 以前は情報欄の先頭に独立した大きな行 (ロゴ 58x32 +
+        // Ch 番号 16.5pt + 局名 18pt) だったが、録画側にそろえて
+        // 題名の下の小さな行にした (2026-11-28 の決定)。
         logoImageView.backgroundColor = AppPalette.placeholder
         logoImageView.contentMode = .scaleAspectFill
         logoImageView.clipsToBounds = true
         logoImageView.layer.cornerRadius = 4
-        channelNumberLabel.text = channel.channel_number.map { "Ch: \($0)" } ?? "Ch: --"
+        channelNumberLabel.text = channel.channel_number.map { "Ch: \($0) \(channel.name)" } ?? channel.name
         channelNumberLabel.textColor = AppPalette.text
-        channelNumberLabel.font = .scaledSystemFont(ofSize: 16.5)
-        channelNumberLabel.setContentHuggingPriority(.required, for: .horizontal)
-        channelNameLabel.text = channel.name
-        channelNameLabel.textColor = AppPalette.text
-        channelNameLabel.font = .scaledSystemFont(ofSize: 18)
-        channelNameLabel.numberOfLines = 1
-        channelNameLabel.lineBreakMode = .byTruncatingTail
-        let broadcasterRow = UIStackView(arrangedSubviews: [logoImageView, channelNumberLabel, channelNameLabel])
+        channelNumberLabel.font = .scaledSystemFont(ofSize: 14)
+        channelNumberLabel.numberOfLines = 1
+        channelNumberLabel.lineBreakMode = .byTruncatingTail
+        infoTimeLabel.text = channel.program_present.map { programTimeText($0) } ?? ""
+        infoTimeLabel.textColor = AppPalette.metaText
+        infoTimeLabel.font = .scaledSystemFont(ofSize: 12.5)
+        let channelTexts = UIStackView(arrangedSubviews: [channelNumberLabel, infoTimeLabel])
+        channelTexts.axis = .vertical
+        channelTexts.spacing = 2
+        let broadcasterRow = UIStackView(arrangedSubviews: [logoImageView, channelTexts])
         broadcasterRow.axis = .horizontal
-        broadcasterRow.spacing = 5
+        broadcasterRow.spacing = 12
         broadcasterRow.alignment = .center
-        broadcasterRow.setCustomSpacing(12, after: logoImageView)
         NSLayoutConstraint.activate([
-            logoImageView.widthAnchor.constraint(equalToConstant: 58),
-            logoImageView.heightAnchor.constraint(equalToConstant: 32),
+            logoImageView.widthAnchor.constraint(equalToConstant: 44),
+            logoImageView.heightAnchor.constraint(equalToConstant: 36),
         ])
         loadChannelLogo()
 
@@ -835,10 +839,7 @@ final class LivePlayerViewController: UIViewController {
         infoTitleLabel.font = .scaledSystemFont(ofSize: 19, weight: .bold)
         infoTitleLabel.numberOfLines = 0
 
-        // 番組の時刻: 14pt、色は text-darken-1。
-        infoTimeLabel.text = channel.program_present.map { programTimeText($0) } ?? ""
-        infoTimeLabel.textColor = AppPalette.metaText
-        infoTimeLabel.font = .scaledSystemFont(ofSize: 14)
+        // 番組の時刻は、局の並びの2行目に入れた (上の組み立てを参照)。
 
         // 説明: 12pt、行間 168% 相当、色は text-darken-1。
         if let description = channel.program_present?.description, !description.isEmpty {
@@ -908,7 +909,7 @@ final class LivePlayerViewController: UIViewController {
         remoteFloatingButton.isHidden = !SettingsStore.shared.dataBroadcastingEnabled
 
         let infoStack = UIStackView(arrangedSubviews: [
-            messageLabel, broadcasterRow, infoTitleLabel, infoTimeLabel, descriptionLabel,
+            messageLabel, infoTitleLabel, broadcasterRow, descriptionLabel,
             statusLabel, nextHeaderLabel, nextTitleLabel, nextTimeLabel,
         ])
         infoStack.axis = .vertical
@@ -916,9 +917,9 @@ final class LivePlayerViewController: UIViewController {
         infoStack.isLayoutMarginsRelativeArrangement = true
         infoStack.layoutMargins = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
         infoStack.translatesAutoresizingMaskIntoConstraints = false
-        // Web 版パネルの余白: 番組名は局の並びから 16pt、時刻は 8pt、説明は 12pt。
-        infoStack.setCustomSpacing(16, after: broadcasterRow)
-        infoStack.setCustomSpacing(8, after: infoTitleLabel)
+        // 並びは録画側と同じ (題名 → 局の並び → 説明 → 勢い・視聴数 → NEXT)。
+        infoStack.setCustomSpacing(10, after: infoTitleLabel)
+        infoStack.setCustomSpacing(12, after: broadcasterRow)
         infoStack.setCustomSpacing(16, after: statusLabel)
         infoStack.setCustomSpacing(4, after: nextHeaderLabel)
         infoStack.setCustomSpacing(2, after: nextTitleLabel)
