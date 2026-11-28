@@ -683,8 +683,6 @@ final class PlayerViewController: UIViewController {
     /// 操作のカプセル行 (横スクロール)。中身は従来の操作ボタン一式。
     private let actionScrollView = UIScrollView()
     private let actionButtonStack = UIStackView()
-    /// 説明カード (冒頭だけ出し、押すとシートで全文を開く)。
-    private let descriptionCard = UIView()
     /// コメントカード (件数と先頭のコメントを出し、押すとシートで
     /// 一覧を開く)。シリーズと Twitter も同じ形のカードにする。
     private let commentCard = UIView()
@@ -758,10 +756,14 @@ final class PlayerViewController: UIViewController {
     /// 映像の下の情報欄 (Web 版パネルに相当)。中身が長いときはスクロールする。
     private let scrollView = UIScrollView()
     private let infoTitleLabel = UILabel()
+    /// 番組名の行。番組名のタップで説明のシートを開く (YouTube の
+    /// 再生画面と同じ出し方)。押せる示しは、右端の小さい
+    /// 下向き印だけに留める。
+    private let titleRowView = UIStackView()
+    private let titleChevronView = UIImageView()
     private let logoImageView = UIImageView()
     private let channelLabel = UILabel()
     private let programTimeLabel = UILabel()
-    private let descriptionLabel = UILabel()
     private let statusLabel = UILabel()
     /// 操作の小さなボタン群 (Web 版パネルのボタンの形)。
     /// 波紋つきボタン (共通部品) で、押したときの反応もそろえる。
@@ -1900,6 +1902,39 @@ final class PlayerViewController: UIViewController {
         infoTitleLabel.numberOfLines = 2
         infoTitleLabel.lineBreakMode = .byTruncatingTail
 
+        // 説明は番組名のタップで開く (YouTube の再生画面と同じ
+        // 出し方。以前は映像の下に説明カードを常時出していた)。
+        // 押せる示しは、番組名の右端の小さい下向き印だけに
+        // 留める。説明も詳細も無い録画では、印もタップも付けない
+        // (開く中身が無いため)。
+        titleChevronView.image = UIImage(
+            systemName: "chevron.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        titleChevronView.tintColor = AppPalette.metaText
+        titleChevronView.contentMode = .center
+        titleChevronView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            titleChevronView.widthAnchor.constraint(equalToConstant: 16),
+            titleChevronView.heightAnchor.constraint(equalToConstant: 24),
+        ])
+        titleRowView.addArrangedSubview(infoTitleLabel)
+        titleRowView.addArrangedSubview(titleChevronView)
+        titleRowView.axis = .horizontal
+        titleRowView.alignment = .top
+        titleRowView.spacing = 8
+        let hasDescriptionText = !(program.description?.isEmpty ?? true)
+        let hasDetailText = program.detail?.contains { !$0.value.isEmpty } ?? false
+        if hasDescriptionText || hasDetailText {
+            titleRowView.addGestureRecognizer(
+                UITapGestureRecognizer(target: self, action: #selector(openDescriptionSheet)))
+            titleRowView.isAccessibilityElement = true
+            titleRowView.accessibilityTraits = .button
+            titleRowView.accessibilityLabel = program.title
+            titleRowView.accessibilityHint = "説明を開きます"
+        } else {
+            titleChevronView.isHidden = true
+        }
+
         // 局の並び: ロゴ 44x36 (角丸 3pt) + 「Ch: 番号 局名」14pt + 時刻 12.5pt。
         logoImageView.backgroundColor = AppPalette.placeholder
         logoImageView.contentMode = .scaleAspectFill
@@ -1930,19 +1965,8 @@ final class PlayerViewController: UIViewController {
         ])
         loadChannelLogo()
 
-        // 説明: カードの中に冒頭だけ出す (12pt、行間 168% 相当、
-        // 色は text-darken-1、3行まで)。全文はカードを押して開く
-        // シートで読む (シートの中身は makeDescriptionSheetContent)。
-        if let description = program.description, !description.isEmpty {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 12 * 0.68
-            descriptionLabel.attributedText = NSAttributedString(string: description, attributes: [
-                .font: UIFont.scaledSystemFont(ofSize: 12),
-                .foregroundColor: AppPalette.metaText,
-                .paragraphStyle: paragraph,
-            ])
-        }
-        descriptionLabel.numberOfLines = 3
+        // 説明の本文は情報欄には出さない。番組名のタップで開く
+        // シートの中で読む (シートの中身は makeDescriptionSheetContent)。
 
         // ジャンルの印: Web 版パネルと同じく「大分類 / 中分類」の印を流して並べる。
         // 地は background-lighten-2、角丸 4pt、字は 10.5pt、内側の余白は 3pt、
@@ -2085,32 +2109,31 @@ final class PlayerViewController: UIViewController {
         }
         refreshDownloadButton()
 
-        // パネルのカード3枚 (説明・コメント・シリーズ・Twitter)。
+        // パネルのカード (コメント・シリーズ・Twitter)。説明は
+        // カードではなく番組名のタップで開く形にした。
         // 出し分けは従来のタブの出し分けと同じ条件で、組み直しは
         // refreshInfoTabVisibility が担う。
-        buildDescriptionCard()
         buildCommentCard()
         buildSeriesCard()
         buildTwitterCard()
 
         // 情報欄の縦並び (YouTube の再生画面の順): 知らせ → 番組名 →
-        // 局の並び → 状態行 → ジャンル → 操作のカプセル行 → 説明
-        // カード → コメントカード → シリーズカード → Twitter カード。
+        // 局の並び → 状態行 → ジャンル → 操作のカプセル行 →
+        // コメントカード → シリーズカード → Twitter カード。
         let infoStack = UIStackView(arrangedSubviews: [
-            messageLabel, infoTitleLabel, broadcasterRow, statusLabel, genreFlowView,
-            actionScrollView, descriptionCard, commentCard, seriesCard, twitterCard,
+            messageLabel, titleRowView, broadcasterRow, statusLabel, genreFlowView,
+            actionScrollView, commentCard, seriesCard, twitterCard,
         ])
         infoStack.axis = .vertical
         infoStack.spacing = 12
         infoStack.isLayoutMarginsRelativeArrangement = true
         infoStack.layoutMargins = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
         infoStack.translatesAutoresizingMaskIntoConstraints = false
-        infoStack.setCustomSpacing(12, after: infoTitleLabel)
+        infoStack.setCustomSpacing(12, after: titleRowView)
         infoStack.setCustomSpacing(4, after: broadcasterRow)
         infoStack.setCustomSpacing(8, after: statusLabel)
         infoStack.setCustomSpacing(14, after: genreFlowView)
         infoStack.setCustomSpacing(14, after: actionScrollView)
-        infoStack.setCustomSpacing(10, after: descriptionCard)
         infoStack.setCustomSpacing(10, after: commentCard)
         infoStack.setCustomSpacing(10, after: seriesCard)
         scrollView.addSubview(infoStack)
@@ -2789,55 +2812,6 @@ final class PlayerViewController: UIViewController {
         card.isAccessibilityElement = true
         card.accessibilityTraits = .button
         card.accessibilityLabel = title
-    }
-
-    /// 説明カード。頭の行 (「説明」＋矢印) の下に、説明の冒頭
-    /// (descriptionLabel、3行まで) を出す。材料が無ければ (説明も
-    /// 詳細も無い) カードごと出さない。説明が無く詳細だけあるときは、
-    /// 冒頭の代わりに案内の文を出す。
-    private func buildDescriptionCard() {
-        let headerLabel = UILabel()
-        headerLabel.text = "説明"
-        headerLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
-        headerLabel.textColor = AppPalette.text
-        let chevron = UIImageView(image: UIImage(
-            systemName: "chevron.right",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
-        chevron.tintColor = AppPalette.metaText
-        chevron.contentMode = .scaleAspectFit
-        let header = UIStackView(arrangedSubviews: [headerLabel, UIView(), chevron])
-        header.axis = .horizontal
-        header.alignment = .center
-        let stack = UIStackView(arrangedSubviews: [header, descriptionLabel])
-        stack.axis = .vertical
-        stack.spacing = 6
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        stack.isUserInteractionEnabled = false
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        descriptionCard.backgroundColor = AppPalette.panel
-        descriptionCard.layer.cornerRadius = 12
-        descriptionCard.clipsToBounds = true
-        descriptionCard.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: descriptionCard.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: descriptionCard.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: descriptionCard.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: descriptionCard.trailingAnchor),
-        ])
-        let hasDescription = !(program.description?.isEmpty ?? true)
-        let hasDetail = program.detail?.contains { !$0.value.isEmpty } ?? false
-        descriptionCard.isHidden = !hasDescription && !hasDetail
-        if !hasDescription {
-            descriptionLabel.text = "タップで詳細を表示"
-            descriptionLabel.font = .scaledSystemFont(ofSize: 12)
-            descriptionLabel.textColor = AppPalette.metaText
-        }
-        descriptionCard.addGestureRecognizer(
-            UITapGestureRecognizer(target: self, action: #selector(openDescriptionSheet)))
-        descriptionCard.isAccessibilityElement = true
-        descriptionCard.accessibilityTraits = .button
-        descriptionCard.accessibilityLabel = "説明"
     }
 
     /// コメントカード。件数と、先頭のコメント (無ければ取得の状態) を出す。
