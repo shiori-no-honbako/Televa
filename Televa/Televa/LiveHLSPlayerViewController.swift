@@ -70,20 +70,41 @@ enum LivePlayerFactory {
 /// 従来の再生画面 (VLCKit) と同じ形で持つ。字幕は、録画の
 /// fMP4 経路と同じく、再生部品の受け取り口 (メタデータ) から
 /// 受けて映像の上に重ねて出す。データ放送も、従来の画面と同じ
-/// 材料の口・同じリモコンで出す。操作帯は
-/// AVPlayerViewController 自前のものを使うため、従来の画面にある
-/// 独自の操作帯・全画面・再生中の設定パネルは
-/// この画面には無い (違いは報告書に明記)。
+/// 材料の口・同じリモコンで出す。操作まわりは、標準の再生画面
+/// (AVPlayerViewController) の表示を使わず、従来の画面と
+/// そろえた自前のものを映像の上に重ねる (映像の表示自体も
+/// AVPlayerLayer で行い、PiP はその層から起こす。録画の
+/// AVPlayer 経路と同じ作り)。
 /// 読み込みに失敗したときは、従来の再生画面へ自動で切り替える。
 final class LiveHLSPlayerViewController: UIViewController {
 
     private let channel: LiveChannel
-    private let profile: PlaybackProfile
-    private let quality: String
+    /// 回線の区分と画質は、再生中の設定パネルからの切り替えで
+    /// 変わるため、変えられる形で持つ (従来の画面と同じ)。
+    private var profile: PlaybackProfile
+    private var quality: String
     private let sessionID = UUID().uuidString
 
     private var player: AVPlayer?
-    private var playerViewController: AVPlayerViewController?
+    /// 止めたままつなぎ直すときの印。つなぎ直し (画質・区分の
+    /// 切り替え、再起動) の開始時に付け、再生を始める側で
+    /// 消費して、始めてすぐ止める。
+    private var pauseAfterStart = false
+    /// 映像の層 (AVPlayerLayer) を持つ土台のビュー。標準の再生画面
+    /// (AVPlayerViewController) は使わない (自前の操作まわりを
+    /// 重ねるため。PiP はこの層から起こす)。
+    private let videoContentView = PlayerLayerHostView()
+    /// 映像の層そのもの (再生のたびに作り直す)。
+    private var playerLayer: AVPlayerLayer?
+    /// 小窓再生 (PiP) の受け口 (映像の層から作る。録画と同じ作り)。
+    private var pipController: AVPictureInPictureController?
+    /// 小窓再生の最中かどうか。
+    private var pipInProgress = false
+    /// 小窓再生の最中に画面を離れた印。戻す操作が無く小窓が
+    /// 終わったら、その時点で後片付けをする (録画と同じ扱い)。
+    private var leftScreenDuringPiP = false
+    /// 小窓再生の最中に画面を離れた場合の、画面の保持の控え。
+    private static var retainedForPiP: LiveHLSPlayerViewController?
     private var keepAliveTimer: Timer?
     private var itemStatusObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
@@ -109,15 +130,70 @@ final class LiveHLSPlayerViewController: UIViewController {
     private let nextTimeLabel = UILabel()
     /// 映像の右上に重ねて出す時計 (時:分:秒のみ)。出す範囲は端末の
     /// 設定「再生画面の時計を表示する範囲」で決まる (従来の画面と
-    /// 同じ)。この画面では操作帯の出し入れと同期できないため、
-    /// 左上の「⌄」と同じく出しっぱなしにする。
+    /// 同じ)。左上の「⌄」と一緒に、操作まわりとそろえて出し入れする。
     private let clockLabel = UILabel()
     private var clockTimer: Timer?
 
+    // MARK: - 操作まわり (自前)
+
+    /// 映像の上端・下端の影 (操作まわりの読みやすさのため。
+    /// 従来の画面と同じく、操作まわりと一緒に透明度で出し入れする)。
+    private let topGradientView = GradientView(direction: .top)
+    private let bottomGradientView = GradientView(direction: .bottom)
+    /// 映像の下辺に重ねる操作の帯 (高さ 56)。中身の並びは従来の
+    /// 生放送画面と同じ (左に番組の時刻、右にボタンの並び)。
+    private let controlsContainer = UIView()
+    private let liveTimeLabel = UILabel()
+    private let restartButton = RippleButton()
+    private let captionButton = RippleButton()
+    private let commentButton = RippleButton()
+    private let pipButton = RippleButton()
+    private let settingsButton = RippleButton()
+    private let fullscreenButton = RippleButton()
+    /// 映像の真ん中の再生/一時停止ボタン (絵は 36、当たり判定は 64x64)。
+    private let playPauseButton = RippleButton()
+    /// 操作まわりを出しているかどうか。出し入れは透明度で行い、
+    /// 再生中はしばらく触らなければ自動で消す (従来の画面と同じ)。
+    private var controlsVisible = true
+    private var hideControlsTimer: Timer?
+
+    // MARK: - 全画面 (この画面の中の状態)
+
+    /// 全画面かどうか。全画面は別の画面へ移らず、映像の領域を
+    /// 画面いっぱいに広げて行う (従来の画面と同じ)。
+    private var isFullscreen = false
+    /// 全画面の上部帯 (左に終了ボタン、横にチャンネル名)。
+    private let fsTopBar = UIStackView()
+    private let fsNameLabel = UILabel()
+    /// 映像の領域の置き場所の決まり (通常画面用と全画面用)。
+    private var videoAreaTopConstraint: NSLayoutConstraint?
+    private var videoAreaFullscreenConstraints: [NSLayoutConstraint] = []
+
+    // MARK: - 再生中の設定パネル
+
+    /// 再生中の設定パネル (従来の画面と共用の部品)。置き方は
+    /// 従来の画面と同じ3通り (縦向きでは画面の下に寄せて重ね、
+    /// 横向きでは映像の下へ固定し、全画面では中央のカード)。
+    private let settingsPanel = PlayerSettingsPanelView()
+    private var settingsPanelOpen = false
+    /// 下寄せのときに後ろへ敷く暗い覆い (押すと閉じる)。
+    private let settingsCoverView = UIView()
+    /// いま下寄せの置き方になっているかどうか。
+    private var settingsPanelBottomApplied = false
+    private var settingsPanelDockedConstraints: [NSLayoutConstraint] = []
+    private var settingsPanelDockedHeightConstraint: NSLayoutConstraint?
+    private var settingsPanelBottomConstraints: [NSLayoutConstraint] = []
+    private var settingsPanelBottomHeightConstraint: NSLayoutConstraint?
+    private var settingsPanelOverlayConstraints: [NSLayoutConstraint] = []
+    private var settingsPanelOverlayWidthConstraint: NSLayoutConstraint?
+    private var settingsPanelOverlayHeightConstraint: NSLayoutConstraint?
+    /// 番組情報の上端の決まり (映像の下端に付ける分と、設定パネルの
+    /// 下端に付ける分)。横向きの固定の置き方でのみ入れ替える。
+    private var scrollTopToVideoConstraint: NSLayoutConstraint?
+    private var scrollTopToPanelConstraint: NSLayoutConstraint?
+
     /// 小さい窓へ移る「⌄」ボタン。映像の左上に重ねて出す (録画・
-    /// 従来の画面と同じ置き場所)。AVPlayerViewController 自前の
-    /// 操作の出し入れとは同期できないため、入れ物の中で開かれて
-    /// いる間は出したままにする。
+    /// 従来の画面と同じ置き場所)。操作まわりとそろえて出し入れする。
     private let minimizeOverlayButton = UIButton(type: .system)
     /// 常駐の入れ物 (ミニプレーヤー) へ、再生・一時停止の状態が
     /// 変わったことを知らせるための受け口。
@@ -289,6 +365,7 @@ final class LiveHLSPlayerViewController: UIViewController {
     deinit {
         clockTimer?.invalidate()
         keepAliveTimer?.invalidate()
+        hideControlsTimer?.invalidate()
         itemStatusObservation?.invalidate()
         timeControlObservation?.invalidate()
         commentSession?.stop()
@@ -345,11 +422,31 @@ final class LiveHLSPlayerViewController: UIViewController {
         if isMovingFromParent || isBeingDismissed {
             hideRemotePanelImmediately()
             stopDataBroadcast()
-            stopPlayback()
-            commentSession?.stop()
-            commentSession = nil
-            commentOverlay.stop()
+            if pipController?.isPictureInPictureActive == true {
+                // 小窓再生の最中は、再生とコメントの接続は止めずに
+                // 画面を保持する (録画と同じ扱い)。小窓が戻す操作
+                // なしに終わったら、その時点で片付ける。
+                leftScreenDuringPiP = true
+                Self.retainedForPiP = self
+            } else {
+                stopPlayback()
+                commentSession?.stop()
+                commentSession = nil
+                commentOverlay.stop()
+            }
         }
+    }
+
+    // 全画面の間だけ横向きに寄せる (別の画面へ移らないため、この
+    // 画面で宣言する。従来の画面と同じ)。
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        isFullscreen ? .landscape : super.supportedInterfaceOrientations
+    }
+
+    // 全画面の間は、操作まわりが消えているときだけステータスバーも
+    // 隠す (従来の画面と同じ扱い)。
+    override var prefersStatusBarHidden: Bool {
+        isFullscreen ? !controlsVisible : super.prefersStatusBarHidden
     }
 
     override func viewDidLayoutSubviews() {
@@ -357,8 +454,9 @@ final class LiveHLSPlayerViewController: UIViewController {
         // 映像の高さ: 幅なりの 16:9 が下の領域の最低限 (タブ 50pt +
         // パネル 120pt) を残して収まるならそのまま、収まらない
         // (主に横向き) なら収まる高さまで縮める (従来の画面と同じ
-        // 決め方)。
-        if let heightConstraint = videoHeightConstraint {
+        // 決め方)。全画面の間は、映像の領域自体が画面いっぱいに
+        // なっているため触らない。
+        if !isFullscreen, let heightConstraint = videoHeightConstraint {
             let ideal = view.bounds.width * 9.0 / 16.0
             let available = view.bounds.height
                 - view.safeAreaInsets.top
@@ -376,6 +474,13 @@ final class LiveHLSPlayerViewController: UIViewController {
             if remotePanelDragOffset != .zero {
                 resetRemotePanelDragOffset()
             }
+        }
+        // 設定パネルの置き方 (下寄せかどうか) も、画面の形に合わせて
+        // 決め直す。開いている間だけが対象 (閉じている間は、次に
+        // 開くときに決め直される。従来の画面と同じ)。
+        if !isFullscreen, settingsPanelOpen,
+           settingsPanelUsesBottomPlacement != settingsPanelBottomApplied {
+            applySettingsPanelPlacement()
         }
     }
 
@@ -414,30 +519,37 @@ final class LiveHLSPlayerViewController: UIViewController {
         view.addSubview(videoArea)
         let heightConstraint = videoArea.heightAnchor.constraint(equalToConstant: 200)
         videoHeightConstraint = heightConstraint
+        let topConstraint = videoArea.topAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.topAnchor)
+        videoAreaTopConstraint = topConstraint
+        // 全画面のときの置き場所 (画面いっぱい)。通常は止めておく。
+        videoAreaFullscreenConstraints = [
+            videoArea.topAnchor.constraint(equalTo: view.topAnchor),
+            videoArea.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ]
         NSLayoutConstraint.activate([
-            videoArea.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            topConstraint,
             videoArea.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             videoArea.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             heightConstraint,
         ])
 
-        // 再生部品は映像の枠の中へ収める (以前は画面全体に広げて
-        // いたため、映像が画面の真ん中に浮き、下の情報欄が出る
-        // 場所が無かった)。
-        let playerViewController = AVPlayerViewController()
-        playerViewController.allowsPictureInPicturePlayback = true
-        playerViewController.canStartPictureInPictureAutomaticallyFromInline = true
-        addChild(playerViewController)
-        playerViewController.view.translatesAutoresizingMaskIntoConstraints = false
-        videoArea.addSubview(playerViewController.view)
+        // 映像の土台は映像の枠の中へ収める。標準の再生画面
+        // (AVPlayerViewController) は使わず、映像の層 (AVPlayerLayer)
+        // だけを置く (操作まわりを自前で重ねるため。PiP はこの層から
+        // 起こす。録画の AVPlayer 経路と同じ作り)。
+        videoContentView.backgroundColor = .black
+        videoContentView.translatesAutoresizingMaskIntoConstraints = false
+        videoArea.addSubview(videoContentView)
         NSLayoutConstraint.activate([
-            playerViewController.view.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
-            playerViewController.view.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
-            playerViewController.view.topAnchor.constraint(equalTo: videoArea.topAnchor),
-            playerViewController.view.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            videoContentView.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            videoContentView.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+            videoContentView.topAnchor.constraint(equalTo: videoArea.topAnchor),
+            videoContentView.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
         ])
-        playerViewController.didMove(toParent: self)
-        self.playerViewController = playerViewController
+        // 映像をタップしたら操作まわりを出し入れする (従来の画面と同じ作り)。
+        let videoTap = UITapGestureRecognizer(target: self, action: #selector(toggleControls))
+        videoContentView.addGestureRecognizer(videoTap)
 
         // 字幕の重ね物 (映像の上、流れるコメントの下に重ねる。
         // 操作は受けない)。出し分けは設定の字幕表示に従う。
@@ -463,6 +575,129 @@ final class LiveHLSPlayerViewController: UIViewController {
             commentOverlay.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
             commentOverlay.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
             commentOverlay.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+        ])
+
+        // MARK: 操作まわり (自前。従来の生放送画面と同じ並び・置き場所)
+        // 映像の上端・下端の影。操作は受けない (GradientView の
+        // 既定で無効)。
+        topGradientView.translatesAutoresizingMaskIntoConstraints = false
+        videoArea.addSubview(topGradientView)
+        bottomGradientView.translatesAutoresizingMaskIntoConstraints = false
+        videoArea.addSubview(bottomGradientView)
+        NSLayoutConstraint.activate([
+            topGradientView.topAnchor.constraint(equalTo: videoArea.topAnchor),
+            topGradientView.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            topGradientView.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+            topGradientView.heightAnchor.constraint(equalToConstant: 64),
+            bottomGradientView.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            bottomGradientView.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            bottomGradientView.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+            bottomGradientView.heightAnchor.constraint(equalToConstant: 96),
+        ])
+
+        // 中央の再生/一時停止 (絵は 36、当たり判定は 64x64)。
+        playPauseButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_play", pointSize: 36,
+                                        fallbackSystemName: "play.fill"),
+            for: .normal)
+        playPauseButton.tintColor = .white
+        playPauseButton.accessibilityLabel = "再生/一時停止"
+        playPauseButton.addTarget(self, action: #selector(togglePlayPause), for: .touchUpInside)
+        playPauseButton.translatesAutoresizingMaskIntoConstraints = false
+        videoArea.addSubview(playPauseButton)
+
+        // 下辺の操作の帯 (高さ 56)。左に放送中の番組の時刻、右に
+        // ボタンの並び (従来の生放送画面の並びに、録画と同じ小窓再生
+        // ボタンを足したもの)。
+        liveTimeLabel.text = channel.program_present.map { programTimeText($0) } ?? ""
+        liveTimeLabel.textColor = AppPalette.text
+        liveTimeLabel.font = .scaledSystemFont(ofSize: 13, weight: .medium)
+        restartButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_player_restart", pointSize: 24,
+                                        fallbackSystemName: "arrow.clockwise"),
+            for: .normal)
+        restartButton.tintColor = .white
+        restartButton.accessibilityLabel = "プレイヤーを再起動"
+        restartButton.addTarget(self, action: #selector(restartStream), for: .touchUpInside)
+        captionButton.addTarget(self, action: #selector(toggleCaptions), for: .touchUpInside)
+        updateCaptionButton()
+        commentButton.addTarget(self, action: #selector(toggleComments), for: .touchUpInside)
+        updateCommentButton()
+        pipButton.addTarget(self, action: #selector(togglePiP), for: .touchUpInside)
+        updatePiPButton()
+        settingsButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_setting", pointSize: 24,
+                                        fallbackSystemName: "gearshape.fill"),
+            for: .normal)
+        settingsButton.tintColor = .white
+        settingsButton.accessibilityLabel = "再生中の設定"
+        settingsButton.addTarget(self, action: #selector(toggleSettingsPanel), for: .touchUpInside)
+        fullscreenButton.addTarget(self, action: #selector(toggleFullscreen), for: .touchUpInside)
+        updateFullscreenButton()
+        for button in [restartButton, captionButton, commentButton,
+                       pipButton, settingsButton, fullscreenButton] {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(equalToConstant: 44),
+                button.heightAnchor.constraint(equalToConstant: 44),
+            ])
+        }
+        let controlsRow = UIStackView(arrangedSubviews: [
+            liveTimeLabel, UIView(), restartButton, captionButton,
+            commentButton, pipButton, settingsButton, fullscreenButton,
+        ])
+        controlsRow.axis = .horizontal
+        controlsRow.spacing = 6
+        controlsRow.alignment = .center
+        controlsRow.translatesAutoresizingMaskIntoConstraints = false
+        controlsContainer.translatesAutoresizingMaskIntoConstraints = false
+        controlsContainer.addSubview(controlsRow)
+        videoArea.addSubview(controlsContainer)
+        NSLayoutConstraint.activate([
+            controlsContainer.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            controlsContainer.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+            controlsContainer.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            controlsContainer.heightAnchor.constraint(equalToConstant: 56),
+            controlsRow.leadingAnchor.constraint(equalTo: controlsContainer.leadingAnchor, constant: 16),
+            controlsRow.trailingAnchor.constraint(equalTo: controlsContainer.trailingAnchor, constant: -16),
+            controlsRow.centerYAnchor.constraint(equalTo: controlsContainer.centerYAnchor),
+            playPauseButton.centerXAnchor.constraint(equalTo: videoArea.centerXAnchor),
+            playPauseButton.centerYAnchor.constraint(equalTo: videoArea.centerYAnchor),
+            playPauseButton.widthAnchor.constraint(equalToConstant: 64),
+            playPauseButton.heightAnchor.constraint(equalToConstant: 64),
+        ])
+
+        // 全画面の上部帯 (左に終了ボタン、横にチャンネル名)。
+        // 全画面の間だけ出す。
+        let fsExitButton = RippleButton()
+        fsExitButton.setImage(
+            UIImage(systemName: "chevron.down",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)),
+            for: .normal)
+        fsExitButton.tintColor = .white
+        fsExitButton.accessibilityLabel = "全画面を終了する"
+        fsExitButton.addTarget(self, action: #selector(toggleFullscreen), for: .touchUpInside)
+        fsExitButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            fsExitButton.widthAnchor.constraint(equalToConstant: 44),
+            fsExitButton.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        fsNameLabel.text = channel.name
+        fsNameLabel.textColor = AppPalette.text
+        fsNameLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
+        fsNameLabel.lineBreakMode = .byTruncatingTail
+        fsTopBar.axis = .horizontal
+        fsTopBar.spacing = 12
+        fsTopBar.alignment = .center
+        fsTopBar.addArrangedSubview(fsExitButton)
+        fsTopBar.addArrangedSubview(fsNameLabel)
+        fsTopBar.translatesAutoresizingMaskIntoConstraints = false
+        fsTopBar.isHidden = true
+        videoArea.addSubview(fsTopBar)
+        NSLayoutConstraint.activate([
+            fsTopBar.topAnchor.constraint(equalTo: videoArea.safeAreaLayoutGuide.topAnchor, constant: 8),
+            fsTopBar.leadingAnchor.constraint(equalTo: videoArea.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            fsTopBar.trailingAnchor.constraint(equalTo: videoArea.safeAreaLayoutGuide.trailingAnchor, constant: -12),
         ])
 
         // 小さい窓へ移る「⌄」ボタン (映像の左上、録画・従来の画面と
@@ -517,8 +752,12 @@ final class LiveHLSPlayerViewController: UIViewController {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.backgroundColor = AppPalette.background
         view.addSubview(scrollView)
+        // 上端は通常は映像の下端に付ける。横向きで設定パネルを映像の
+        // 下へ固定する間だけ、パネルの下端へ付け替える。
+        let scrollTop = scrollView.topAnchor.constraint(equalTo: videoArea.bottomAnchor)
+        scrollTopToVideoConstraint = scrollTop
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            scrollTop,
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
@@ -698,6 +937,59 @@ final class LiveHLSPlayerViewController: UIViewController {
 
         // リモコンのパネルと幕は、開いたときに一番上へ来るよう最後に足す。
         buildRemotePanel()
+
+        // MARK: 再生中の設定パネル (置き場所の決まり一式)
+        // 下寄せのときに後ろへ敷く暗い覆い (押すと閉じる)。
+        settingsCoverView.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+        settingsCoverView.isHidden = true
+        settingsCoverView.translatesAutoresizingMaskIntoConstraints = false
+        settingsCoverView.addGestureRecognizer(
+            UITapGestureRecognizer(target: self, action: #selector(settingsCoverTapped)))
+        view.addSubview(settingsCoverView)
+        NSLayoutConstraint.activate([
+            settingsCoverView.topAnchor.constraint(equalTo: view.topAnchor),
+            settingsCoverView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            settingsCoverView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            settingsCoverView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+        settingsPanel.translatesAutoresizingMaskIntoConstraints = false
+        settingsPanel.isHidden = true
+        settingsPanel.clipsToBounds = true
+        settingsPanel.onClose = { [weak self] in self?.closeSettingsPanel() }
+        view.addSubview(settingsPanel)
+        // 横向きの固定: 映像の下へ付け、番組情報の上端はパネルの下端へ。
+        let dockedHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
+        settingsPanelDockedHeightConstraint = dockedHeight
+        settingsPanelDockedConstraints = [
+            settingsPanel.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            settingsPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            settingsPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            dockedHeight,
+        ]
+        scrollTopToPanelConstraint = scrollView.topAnchor.constraint(
+            equalTo: settingsPanel.bottomAnchor)
+        // 縦向きの下寄せ: 画面の下に寄せて重ねる (高さは中身に合わせる)。
+        let bottomHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
+        settingsPanelBottomHeightConstraint = bottomHeight
+        settingsPanelBottomConstraints = [
+            settingsPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            settingsPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            settingsPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bottomHeight,
+        ]
+        // 全画面: 中央のカード (幅は置き直しのときに画面から決める)。
+        let overlayHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
+        settingsPanelOverlayHeightConstraint = overlayHeight
+        let overlayWidth = settingsPanel.widthAnchor.constraint(equalToConstant: 320)
+        settingsPanelOverlayWidthConstraint = overlayWidth
+        settingsPanelOverlayConstraints = [
+            overlayWidth,
+            settingsPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            settingsPanel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            settingsPanel.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 24),
+            settingsPanel.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+            overlayHeight,
+        ]
     }
 
     private func loadChannelLogo() {
@@ -1592,10 +1884,17 @@ final class LiveHLSPlayerViewController: UIViewController {
     // MARK: - 再生
 
     /// 映像の左上の「⌄」の出し分け。出せるのは、小さい窓への
-    /// 受け口がある (入れ物の中で開かれている) ときだけ。
+    /// 受け口があり (入れ物の中で開かれている)、全画面でない
+    /// ときだけ (全画面では上部帯の終了ボタンが左上にあるため、
+    /// 重ねない)。濃さと受け付けは操作まわりの出し分け
+    /// (applyControlsVisibility) に合わせる (従来の画面と同じ)。
     private func refreshMinimizeOverlayButton() {
         minimizeOverlayButton.isHidden = miniPlayerMinimizeRequested == nil
-            || miniPlayerIsMiniAppearance
+            || miniPlayerIsMiniAppearance || isFullscreen
+        let shown = controlsVisible && !miniPlayerIsMiniAppearance
+        minimizeOverlayButton.alpha = shown ? 1 : 0
+        minimizeOverlayButton.isUserInteractionEnabled = shown
+            && miniPlayerMinimizeRequested != nil && !isFullscreen
     }
 
     @objc private func minimizeOverlayTapped() {
@@ -1644,6 +1943,13 @@ final class LiveHLSPlayerViewController: UIViewController {
         // 届いた分から再生を始める (録画の AVPlayer 再生と同じ)。
         player.automaticallyWaitsToMinimizeStalling = false
         self.player = player
+        // 映像の層を土台へ載せ、小窓再生の受け口を用意する
+        // (録画の AVPlayer 経路と同じ作り)。
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspect
+        videoContentView.playerLayer = layer
+        playerLayer = layer
+        setupPictureInPictureIfPossible(layer: layer)
         // 字幕の表示を再生位置に追随させる (録画と同じ 0.5 秒ごと)。
         captionTimeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
@@ -1651,15 +1957,36 @@ final class LiveHLSPlayerViewController: UIViewController {
         ) { [weak self] _ in
             self?.refreshCaptions()
         }
-        // 再生・一時停止の変化を、小さい窓のボタンの絵と実況
-        // コメントの時計へ伝える。
+        // 再生・一時停止の変化を、中央のボタンの絵と操作まわりの
+        // 自動消し、小さい窓のボタンの絵と実況コメントの時計へ伝える。
+        // 溜めている間 (waiting) は、絵だけ追いつかせて出し入れは
+        // しない (溜まり直しのたびに操作まわりが出てしまうため)。
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
-                self?.miniPlayerPlayStateDidChange?()
+                guard let self else { return }
+                self.updatePlayPauseButton()
+                switch self.player?.timeControlStatus {
+                case .playing:
+                    self.scheduleHideControls()
+                case .paused:
+                    self.hideControlsTimer?.invalidate()
+                    self.hideControlsTimer = nil
+                    self.setControlsVisible(true)
+                default:
+                    break
+                }
+                self.miniPlayerPlayStateDidChange?()
             }
         }
-        playerViewController?.player = player
-        player.play()
+        updatePlayPauseButton()
+        // 止めたままつなぎ直した場合は、始めてすぐ止める
+        // (つなぎ直しの側で印を付ける)。
+        if pauseAfterStart {
+            pauseAfterStart = false
+            player.pause()
+        } else {
+            player.play()
+        }
         startKeepAlive()
     }
 
@@ -1700,6 +2027,8 @@ final class LiveHLSPlayerViewController: UIViewController {
     private func stopPlayback() {
         keepAliveTimer?.invalidate()
         keepAliveTimer = nil
+        hideControlsTimer?.invalidate()
+        hideControlsTimer = nil
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
         timeControlObservation?.invalidate()
@@ -1710,9 +2039,19 @@ final class LiveHLSPlayerViewController: UIViewController {
         captionTimeObserver = nil
         // 字幕データの受け取り口も外す (蓄えは次の再生の開始で空にする)。
         captionMetadataOutput = nil
+        // 小窓再生の受け口も外す。最中なら先に終える (映像の層が
+        // 無くなるため。録画と同じ扱い)。
+        if let pipController {
+            if pipController.isPictureInPictureActive {
+                pipController.stopPictureInPicture()
+            }
+            self.pipController = nil
+        }
+        updatePiPButton()
         player?.pause()
         player = nil
-        playerViewController?.player = nil
+        videoContentView.playerLayer = nil
+        playerLayer = nil
     }
 
     // MARK: - 字幕
@@ -1753,6 +2092,522 @@ final class LiveHLSPlayerViewController: UIViewController {
 
     private func showMessage(_ text: String) {
         messageLabel.text = text
+    }
+
+    // MARK: - 操作まわりの出し入れ
+
+    @objc private func toggleControls() {
+        setControlsVisible(!controlsVisible)
+        if controlsVisible {
+            scheduleHideControls()
+        }
+    }
+
+    private func setControlsVisible(_ visible: Bool) {
+        // 状態が変わるときだけ動かす (従来の画面と同じ)。
+        guard visible != controlsVisible else { return }
+        controlsVisible = visible
+        applyControlsVisibility()
+        if isFullscreen {
+            setNeedsStatusBarAppearanceUpdate()
+        }
+        if !visible {
+            hideControlsTimer?.invalidate()
+            hideControlsTimer = nil
+        }
+    }
+
+    /// 操作の重ね物へ、いまの出し分けを反映する。小さい窓の間は、
+    /// 操作まわりの状態が「出す」でも重ね物は一切出さない
+    /// (小さい窓の操作は入れ物側の専用ボタンだけにする。従来の
+    /// 画面と同じ扱い)。
+    private func applyControlsVisibility() {
+        let visible = controlsVisible && !miniPlayerIsMiniAppearance
+        UIView.animate(withDuration: 0.25) {
+            self.topGradientView.alpha = visible ? 1 : 0
+            self.bottomGradientView.alpha = visible ? 1 : 0
+            self.controlsContainer.alpha = visible ? 1 : 0
+            self.playPauseButton.alpha = visible ? 1 : 0
+            // 全画面の上部帯も、操作まわりと一緒に透明度で出し入れ
+            // する (全画面でないときは隠したままなので、透明度は
+            // 効かない)。
+            self.fsTopBar.alpha = visible ? 1 : 0
+            // 映像の左上の「⌄」と右上の時計も、操作まわりと一緒に
+            // 透明度で出し入れする (「⌄」を隠すかどうか自体は
+            // refreshMinimizeOverlayButton が決める)。
+            self.minimizeOverlayButton.alpha = visible ? 1 : 0
+            self.clockLabel.alpha = visible ? 1 : 0
+            // 全画面の間は、リモコンの浮きボタンも操作類と一緒に
+            // 出し入れする (通常画面では常に出したまま)。
+            if self.isFullscreen {
+                self.remoteFloatingButton.alpha = visible ? 1 : 0
+            }
+        }
+        controlsContainer.isUserInteractionEnabled = visible
+        playPauseButton.isUserInteractionEnabled = visible
+        fsTopBar.isUserInteractionEnabled = visible
+        minimizeOverlayButton.isUserInteractionEnabled = visible
+            && miniPlayerMinimizeRequested != nil && !isFullscreen
+        if isFullscreen {
+            remoteFloatingButton.isUserInteractionEnabled = visible
+        }
+    }
+
+    /// 再生中だけ、しばらく触らなければ操作まわりを消すタイマーを
+    /// 仕掛け直す (従来の画面と同じ 3.5 秒)。設定パネルを開いている
+    /// 間は消さない。
+    private func scheduleHideControls() {
+        hideControlsTimer?.invalidate()
+        hideControlsTimer = nil
+        guard player?.timeControlStatus == .playing, !settingsPanelOpen else { return }
+        hideControlsTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
+            self?.setControlsVisible(false)
+        }
+    }
+
+    // MARK: - 操作まわりのボタン
+
+    /// 中央のボタンの絵を、再生中かどうかに合わせる。
+    private func updatePlayPauseButton() {
+        let playing = player?.timeControlStatus == .playing
+        playPauseButton.setImage(
+            UIImage.bundledTemplateIcon(
+                named: playing ? "ic_dplayer_pause" : "ic_dplayer_play", pointSize: 36,
+                fallbackSystemName: playing ? "pause.fill" : "play.fill"),
+            for: .normal)
+    }
+
+    @objc private func togglePlayPause() {
+        guard let player else { return }
+        if player.timeControlStatus == .playing {
+            player.pause()
+        } else {
+            player.play()
+        }
+        // 絵と自動消しは、状態の変化の知らせ (timeControlStatus) 側で
+        // 追いつかせる。押した直後の手応えとして、操作まわりは
+        // 出したままにする。
+        setControlsVisible(true)
+        miniPlayerPlayStateDidChange?()
+    }
+
+    /// プレイヤーの再起動 (従来の画面と同じボタン)。流れを
+    /// つなぎ直す。止めていた場合は、つなぎ直した後も止めたままに
+    /// する。
+    @objc private func restartStream() {
+        pauseAfterStart = player?.timeControlStatus != .playing
+        stopPlayback()
+        startPlayback()
+        setControlsVisible(true)
+        scheduleHideControls()
+    }
+
+    /// 字幕の切り替え (録画・従来の画面と同じ)。
+    @objc private func toggleCaptions() {
+        SettingsStore.shared.showCaptions.toggle()
+        updateCaptionButton()
+        applyCaptionDisplayState()
+        scheduleHideControls()
+    }
+
+    /// 字幕切り替えボタンの見た目を、現在の設定に合わせる。
+    /// 絵は1種類で、明るさで出し分ける (録画と同じ)。
+    private func updateCaptionButton() {
+        let on = SettingsStore.shared.showCaptions
+        captionButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_subtitle", pointSize: 24,
+                                        fallbackSystemName: on ? "captions.bubble.fill" : "captions.bubble"),
+            for: .normal)
+        captionButton.tintColor = .white
+        captionButton.alpha = on ? 1 : 0.4
+        captionButton.accessibilityLabel = on ? "字幕表示オン" : "字幕表示オフ"
+    }
+
+    /// コメント表示の切り替え (従来の画面と同じ)。
+    @objc private func toggleComments() {
+        SettingsStore.shared.showComments.toggle()
+        updateCommentButton()
+        commentOverlay.setDisplayEnabled(SettingsStore.shared.showComments)
+        scheduleHideControls()
+    }
+
+    /// コメント切り替えボタンの見た目を、現在の設定に合わせる。
+    private func updateCommentButton() {
+        let on = SettingsStore.shared.showComments
+        commentButton.setImage(
+            UIImage.bundledTemplateIcon(
+                named: on ? "ic_dplayer_comment" : "ic_dplayer_comment_off", pointSize: 24,
+                fallbackSystemName: on ? "text.bubble.fill" : "text.bubble"),
+            for: .normal)
+        commentButton.tintColor = .white
+        commentButton.alpha = on ? 1 : 0.4
+        commentButton.accessibilityLabel = on ? "コメント表示オン" : "コメント表示オフ"
+    }
+
+    /// 小窓再生ボタンの出し分けと見た目を合わせる。
+    /// 受け口がある (映像の層から小窓再生を用意できた) ときだけ出す。
+    /// 絵は開始・終了とも同じ絵 (録画と同じ)。
+    private func updatePiPButton() {
+        let available = pipController != nil
+        pipButton.isHidden = !available
+        pipButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_pip", pointSize: 24,
+                                        fallbackSystemName: pipInProgress ? "pip.exit" : "pip.enter"),
+            for: .normal)
+        pipButton.tintColor = .white
+        pipButton.accessibilityLabel = pipInProgress ? "小窓再生を終了する" : "小窓再生にする"
+    }
+
+    @objc private func togglePiP() {
+        guard let pipController else { return }
+        if pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        } else {
+            pipController.startPictureInPicture()
+        }
+        scheduleHideControls()
+    }
+
+    /// 小窓再生の受け口を用意する。映像の層ができたときに呼ぶ。
+    /// 対応していない端末では用意しない (ボタンも出ない)。
+    /// アプリを閉じたときに自動で小窓になる動きは、今まで
+    /// (AVPlayerViewController のとき) と同じになるよう、
+    /// 自動開始を有効にしておく。
+    private func setupPictureInPictureIfPossible(layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported(),
+              let controller = AVPictureInPictureController(playerLayer: layer) else { return }
+        controller.delegate = self
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        pipController = controller
+        updatePiPButton()
+    }
+
+    // MARK: - 全画面
+
+    /// 全画面ボタンの見た目を、全画面かどうかで切り替える
+    /// (従来の画面と同じ絵・文言)。
+    private func updateFullscreenButton() {
+        fullscreenButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_full", pointSize: 24,
+                                        fallbackSystemName: isFullscreen
+                                            ? "arrow.down.right.and.arrow.up.left"
+                                            : "arrow.up.left.and.arrow.down.right"),
+            for: .normal)
+        fullscreenButton.tintColor = .white
+        fullscreenButton.accessibilityLabel = isFullscreen ? "全画面を終了する" : "全画面にする"
+    }
+
+    @objc private func toggleFullscreen() {
+        if isFullscreen {
+            exitFullscreen()
+        } else {
+            enterFullscreen()
+        }
+    }
+
+    /// 全画面へ移る。別の画面へは移らず、この画面のまま、映像の
+    /// 領域を画面いっぱいに広げ、情報欄などを隠し、横向きを
+    /// 要求する (従来の画面と同じ)。映像の土台も、字幕・コメント・
+    /// データ放送の重ね物も、置き場所を変えないため、受信は
+    /// 途切れない。
+    private func enterFullscreen() {
+        guard !isFullscreen else { return }
+        isFullscreen = true
+        // 「⌄」は全画面では出さない (上部帯の終了ボタンと重なるため)。
+        refreshMinimizeOverlayButton()
+        // 開いていたリモコンのパネルは閉じる (置き場所が通常画面の
+        // 前提のため。全画面では浮きボタンから出し直せる)。
+        hideRemotePanelImmediately()
+        resetRemotePanelDragOffset()
+        // 開いているパネルは閉じる (全画面では土台だけにする)。
+        closePanelIfNeeded()
+        scrollView.isHidden = true
+        videoAreaTopConstraint?.isActive = false
+        videoHeightConstraint?.isActive = false
+        NSLayoutConstraint.activate(videoAreaFullscreenConstraints)
+        fsTopBar.isHidden = false
+        // リモコンの浮きボタンは、全画面では操作まわりと一緒に
+        // 出し入れされる (applyControlsVisibility)。
+        updateRemoteButtonVisibility()
+        // 設定パネルが開いていれば、全画面の置き方 (中央のカード) へ
+        // 切り替える。
+        applySettingsPanelPlacement()
+        updateFullscreenButton()
+        setControlsVisible(true)
+        scheduleHideControls()
+        setNeedsStatusBarAppearanceUpdate()
+        // 横向きへの回転を明示的に促す (iOS 16 以降の作法)。
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+            view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
+        }
+        view.setNeedsLayout()
+    }
+
+    /// 全画面から通常画面へ戻る。
+    private func exitFullscreen() {
+        guard isFullscreen else { return }
+        isFullscreen = false
+        hideRemotePanelImmediately()
+        resetRemotePanelDragOffset()
+        // 土台の番組情報は常に出す (パネルは全画面へ入るときに
+        // 閉じてある)。
+        scrollView.isHidden = false
+        NSLayoutConstraint.deactivate(videoAreaFullscreenConstraints)
+        videoAreaTopConstraint?.isActive = true
+        videoHeightConstraint?.isActive = true
+        fsTopBar.isHidden = true
+        // リモコンの浮きボタンの出し分けと透明度を、通常画面の
+        // 扱いへ戻す。
+        remoteFloatingButton.alpha = 1
+        remoteFloatingButton.isUserInteractionEnabled = true
+        updateRemoteButtonVisibility()
+        // 設定パネルが開いていれば、通常画面の置き方へ戻す。
+        applySettingsPanelPlacement()
+        updateFullscreenButton()
+        // 「⌄」は通常画面に戻ったら出し直す。
+        refreshMinimizeOverlayButton()
+        setNeedsStatusBarAppearanceUpdate()
+        // 向きを縦へ戻すよう促す。
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+            view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+        }
+        view.setNeedsLayout()
+    }
+
+    // MARK: - 再生中の設定パネル
+
+    /// いまの設定パネルが、縦向きの下寄せの置き方になるかどうか
+    /// (全画面でなく、画面が縦長なとき。従来の画面と同じ)。
+    private var settingsPanelUsesBottomPlacement: Bool {
+        !isFullscreen && view.bounds.height >= view.bounds.width
+    }
+
+    /// 下寄せの閉じた位置へのずらし (パネルの高さ分だけ下へずらす)。
+    private var settingsPanelBottomClosedOffset: CGFloat {
+        if settingsPanel.bounds.height > 0 {
+            return settingsPanel.bounds.height
+        }
+        if let constant = settingsPanelBottomHeightConstraint?.constant, constant > 0 {
+            return constant
+        }
+        return view.bounds.height * 0.4
+    }
+
+    /// 後ろの暗い覆いが押されたとき (設定を閉じる)。
+    @objc private func settingsCoverTapped() {
+        closeSettingsPanel()
+    }
+
+    /// 設定ボタンの受け口。開いていれば閉じ、閉じていれば開く。
+    /// 開いている間も再生は背後で続く (画面遷移はしない)。
+    @objc private func toggleSettingsPanel() {
+        if settingsPanelOpen {
+            closeSettingsPanel()
+            return
+        }
+        settingsPanelOpen = true
+        refreshSettingsPanelRows()
+        settingsPanel.isHidden = false
+        applySettingsPanelPlacement()
+        setControlsVisible(true)
+        if settingsPanelUsesBottomPlacement {
+            // 下寄せは、下からせり上がる形で出し、後ろの暗い覆いは
+            // 薄く出しながら重ねる (従来の画面と同じ)。
+            view.layoutIfNeeded()
+            let closed = CGAffineTransform(
+                translationX: 0, y: settingsPanelBottomClosedOffset)
+            settingsPanel.transform = closed
+            settingsCoverView.alpha = 0
+            UIView.animate(withDuration: 0.25) {
+                self.settingsPanel.transform = .identity
+                self.settingsCoverView.alpha = 1
+                self.view.layoutIfNeeded()
+            }
+        } else {
+            UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        }
+    }
+
+    /// 設定パネルを閉じる (パネルの閉じるボタンからも呼ばれる)。
+    private func closeSettingsPanel() {
+        guard settingsPanelOpen else { return }
+        settingsPanelOpen = false
+        if settingsPanelUsesBottomPlacement {
+            // 下寄せは下へ滑らせてから隠し、後ろの暗い覆いも一緒に
+            // 薄く消す。滑り終わる前に開き直されたときは、隠す
+            // 片付けをしない。
+            applySettingsPanelPlacement()
+            let closed = CGAffineTransform(
+                translationX: 0, y: settingsPanelBottomClosedOffset)
+            UIView.animate(withDuration: 0.25, animations: {
+                self.settingsPanel.transform = closed
+                self.settingsCoverView.alpha = 0
+            }, completion: { _ in
+                guard !self.settingsPanelOpen else { return }
+                self.settingsPanel.isHidden = true
+                self.settingsCoverView.isHidden = true
+                self.settingsCoverView.alpha = 1
+            })
+        } else {
+            settingsPanel.isHidden = true
+            applySettingsPanelPlacement()
+            UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        }
+        scheduleHideControls()
+    }
+
+    /// 設定パネルの置き方を、画面の形に合わせて決め直す。
+    /// 全画面では中央のカード、縦向きの通常画面では画面の下に
+    /// 寄せて重ね、横向きの通常画面では映像の下へ固定する
+    /// (従来の画面と同じ3通り。固定のときだけ、番組情報の上端を
+    /// パネルの下端へ付け替える)。
+    private func applySettingsPanelPlacement() {
+        if isFullscreen {
+            settingsPanelBottomApplied = false
+            NSLayoutConstraint.deactivate(settingsPanelDockedConstraints)
+            NSLayoutConstraint.deactivate(settingsPanelBottomConstraints)
+            scrollTopToPanelConstraint?.isActive = false
+            scrollTopToVideoConstraint?.isActive = true
+            settingsPanel.transform = .identity
+            settingsCoverView.isHidden = true
+            settingsCoverView.alpha = 1
+            settingsPanel.layer.cornerRadius = 12
+            settingsPanel.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
+            if settingsPanelOpen {
+                settingsPanelOverlayWidthConstraint?.constant =
+                    min(480, view.bounds.width - 48)
+                settingsPanelOverlayHeightConstraint?.constant =
+                    min(settingsPanel.contentHeight, view.bounds.height * 0.8)
+                NSLayoutConstraint.activate(settingsPanelOverlayConstraints)
+            } else {
+                NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
+            }
+        } else if settingsPanelUsesBottomPlacement {
+            settingsPanelBottomApplied = true
+            NSLayoutConstraint.deactivate(settingsPanelDockedConstraints)
+            NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
+            scrollTopToPanelConstraint?.isActive = false
+            scrollTopToVideoConstraint?.isActive = true
+            settingsPanelBottomHeightConstraint?.constant =
+                min(settingsPanel.contentHeight, view.bounds.height * 0.62)
+            NSLayoutConstraint.activate(settingsPanelBottomConstraints)
+            settingsPanel.layer.cornerRadius = 0
+            settingsPanel.backgroundColor = AppPalette.background
+            if settingsPanelOpen {
+                // 暗い覆い・設定パネルの順に前面へ出す。
+                settingsCoverView.isHidden = false
+                view.bringSubviewToFront(settingsCoverView)
+                view.bringSubviewToFront(settingsPanel)
+            }
+        } else {
+            settingsPanelBottomApplied = false
+            NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
+            NSLayoutConstraint.deactivate(settingsPanelBottomConstraints)
+            settingsPanel.transform = .identity
+            settingsCoverView.isHidden = true
+            settingsCoverView.alpha = 1
+            settingsPanel.layer.cornerRadius = 0
+            settingsPanel.backgroundColor = AppPalette.panel
+            NSLayoutConstraint.activate(settingsPanelDockedConstraints)
+            settingsPanelDockedHeightConstraint?.constant =
+                settingsPanelOpen ? min(settingsPanel.contentHeight, 336) : 0
+            // 番組情報の上端は、開いている間だけパネルの下端へ付ける。
+            scrollTopToVideoConstraint?.isActive = !settingsPanelOpen
+            scrollTopToPanelConstraint?.isActive = settingsPanelOpen
+        }
+    }
+
+    /// 設定パネルの行を、今の状態で組み直す。
+    private func refreshSettingsPanelRows() {
+        settingsPanel.setRows(buildSettingsPanelRows())
+        if settingsPanelOpen {
+            applySettingsPanelPlacement()
+        }
+    }
+
+    /// 設定パネルの中身。項目は、この画面で効くものだけに絞る
+    /// (画質・回線の区分・コメント表示・字幕表示)。状態の持ち方は
+    /// 従来の画面と同じ受け口へつなぐ。
+    private func buildSettingsPanelRows() -> [PlayerSettingsPanelView.Row] {
+        let store = SettingsStore.shared
+        return [
+            .init(key: "quality", title: "画質", control: .value(
+                text: SettingsStore.qualityDisplayName(
+                    quality, dataSaverMode: store.dataSaverMode(media: .tv, profile: profile)),
+                menu: makeQualityMenu())),
+            .init(key: "profile", title: "モバイル回線向け画質", control: .toggle(
+                isOn: profile == .cellular,
+                onChange: { [weak self] on in
+                    guard let self, on != (self.profile == .cellular) else { return }
+                    self.toggleProfile()
+                    self.refreshSettingsPanelRows()
+                })),
+            .init(key: "comments", title: "実況コメント表示", control: .toggle(
+                isOn: store.showComments,
+                onChange: { [weak self] on in
+                    guard let self, on != SettingsStore.shared.showComments else { return }
+                    self.toggleComments()
+                })),
+            .init(key: "captions", title: "字幕表示", control: .toggle(
+                isOn: store.showCaptions,
+                onChange: { [weak self] on in
+                    guard let self, on != SettingsStore.shared.showCaptions else { return }
+                    self.toggleCaptions()
+                })),
+        ]
+    }
+
+    /// 画質の選択肢のメニュー (従来の画面と同じ作り)。
+    private func makeQualityMenu() -> UIMenu {
+        // 選択肢の表示は設定画面と同じく、データ量と平均ビットレート
+        // 付き。数値は現在の区分の通信節約モードの有無で切り替わる。
+        let dataSaver = SettingsStore.shared.dataSaverMode(media: .tv, profile: profile)
+        return UIMenu(children: SettingsStore.qualities.map { q in
+            UIAction(title: SettingsStore.qualityDisplayName(q, dataSaverMode: dataSaver),
+                     state: q == quality ? .on : .off) { [weak self] _ in
+                self?.userSwitchQuality(q)
+            }
+        })
+    }
+
+    /// 利用者が画質を選んだときの切り替え。切り替えた画質は、現在の
+    /// 区分の既定画質として設定へ書き戻す (次回も最後に選んだ画質で
+    /// 始まるようにするため。従来の画面と同じ)。
+    private func userSwitchQuality(_ newQuality: String) {
+        guard newQuality != quality else { return }
+        SettingsStore.shared.setStreamingQuality(newQuality, media: .tv, profile: profile)
+        switchQuality(newQuality)
+    }
+
+    /// 画質を切り替えて、流れをつなぎ直す。止めている間の切り替えで
+    /// 勝手に再開しないよう、つなぎ直す前に再生中だったかを控える。
+    private func switchQuality(_ newQuality: String) {
+        guard newQuality != quality else { return }
+        pauseAfterStart = player?.timeControlStatus != .playing
+        quality = newQuality
+        stopPlayback()
+        startPlayback()
+        refreshSettingsPanelRows()
+    }
+
+    @objc private func toggleProfile() {
+        switchProfile(to: profile == .cellular ? .wifi : .cellular)
+    }
+
+    /// 回線の区分を手で切り替える (従来の画面と同じ)。切り替えた
+    /// 瞬間に選択を端末へ保存し、再生は切り替え後の区分の既定画質で
+    /// つなぎ直す。
+    private func switchProfile(to newProfile: PlaybackProfile) {
+        guard newProfile != profile else { return }
+        pauseAfterStart = player?.timeControlStatus != .playing
+        profile = newProfile
+        SettingsStore.shared.lastQualityProfileType = newProfile
+        quality = SettingsStore.shared.streamingQuality(media: .tv, profile: newProfile)
+        stopPlayback()
+        startPlayback()
+        refreshSettingsPanelRows()
     }
 
     // MARK: - データ放送
@@ -1860,7 +2715,6 @@ final class LiveHLSPlayerViewController: UIViewController {
             pendingDataKey = false
             return
         }
-        guard let videoView = playerViewController?.view else { return }
         let overlay = DataBroadcastOverlay()
         // 知らせが、どの重ね合わせからのものか照合してから扱う。
         // 止めて間を置かずに始め直した場合、古い方の遅れた知らせが
@@ -1875,7 +2729,7 @@ final class LiveHLSPlayerViewController: UIViewController {
         }
         dataBroadcastOverlay = overlay
         let webView = overlay.prepareWebView()
-        videoArea.insertSubview(webView, aboveSubview: videoView)
+        videoArea.insertSubview(webView, aboveSubview: videoContentView)
         bmlConstraints = [
             webView.topAnchor.constraint(equalTo: videoArea.topAnchor),
             webView.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
@@ -2534,22 +3388,21 @@ extension LiveHLSPlayerViewController: UITextFieldDelegate {
 
 extension LiveHLSPlayerViewController: MiniPlayerPlayable {
     /// 実際に映像が描かれている範囲 (自分の view の座標系)。
-    /// AVPlayerViewController が報告する映像の範囲を使う。
+    /// 映像の層が報告する映像の範囲を使う。
     /// まだ再生が始まっていないなどで取れないときは、映像の枠で
     /// 代用する。
     var miniPlayerPictureRect: CGRect {
-        if let playerViewController, playerViewController.view.superview != nil {
-            let rect = playerViewController.videoBounds
+        if let playerLayer, videoContentView.superview != nil {
+            let rect = playerLayer.videoRect
             if rect.width > 1, rect.height > 1 {
-                return playerViewController.view.convert(rect, to: view)
+                return videoContentView.convert(rect, to: view)
             }
         }
         return videoArea.frame
     }
 
-    /// 全画面は AVPlayerViewController 側の表示に任せており、
-    /// この画面自体は全画面の状態を持たない。
-    var miniPlayerIsFullscreen: Bool { false }
+    /// 全画面かどうか (この画面の中の状態で持つ)。
+    var miniPlayerIsFullscreen: Bool { isFullscreen }
 
     /// いま再生中かどうか (小さい窓のボタンの絵の出し分け用)。
     var miniPlayerIsPlaying: Bool {
@@ -2576,6 +3429,7 @@ extension LiveHLSPlayerViewController: MiniPlayerPlayable {
         if mini {
             messageLabel.isHidden = true
         }
+        applyControlsVisibility()
         refreshMinimizeOverlayButton()
         updateClockLabel()
     }
@@ -2647,5 +3501,109 @@ extension LiveHLSPlayerViewController: AVPlayerItemMetadataOutputPushDelegate {
             return stringValue.data(using: .utf8)
         }
         return nil
+    }
+}
+
+// MARK: - 小窓再生 (PiP) の受け口
+
+extension LiveHLSPlayerViewController: AVPictureInPictureControllerDelegate {
+    func pictureInPictureControllerWillStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        pipInProgress = true
+        updatePiPButton()
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        pipInProgress = false
+        updatePiPButton()
+        // 小窓再生の最中に画面を離れていて、画面へ戻る形で終わら
+        // なかった場合は、遅らせていた後片付けをここで行う
+        // (録画と同じ扱い)。画面へ戻っていた場合は、戻す側で印を
+        // 消してあるため、ここでは何もしない。
+        if leftScreenDuringPiP {
+            leftScreenDuringPiP = false
+            Self.retainedForPiP = nil
+            stopPlayback()
+            commentSession?.stop()
+            commentSession = nil
+            commentOverlay.stop()
+        }
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: Error
+    ) {
+        pipInProgress = false
+        updatePiPButton()
+        messageLabel.text = "小窓再生を開始できませんでした。"
+    }
+
+    /// 小窓から画面へ戻す操作があったときの受け口。
+    /// 画面がそのまま残っていればそのまま戻し、最中に離れて
+    /// 画面の積み重ねから外れていた場合は、表示中のタブへ
+    /// この画面を押し込んでから戻す (録画と同じ考え方)。
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        if let navigation = navigationController, view.window != nil {
+            // 別の画面に覆われていたら、この画面まで戻してから知らせる。
+            if navigation.topViewController !== self {
+                navigation.popToViewController(self, animated: false)
+            }
+            leftScreenDuringPiP = false
+            Self.retainedForPiP = nil
+            completionHandler(true)
+            return
+        }
+        guard let navigation = topNavigationControllerForPiPRestore() else {
+            completionHandler(false)
+            return
+        }
+        leftScreenDuringPiP = false
+        Self.retainedForPiP = nil
+        navigation.pushViewController(self, animated: false)
+        completionHandler(true)
+    }
+
+    /// 小窓から画面へ戻すときに、この画面を押し込む先。
+    /// 表示中のタブの画面の積み重ねを使う (録画と同じ)。
+    private func topNavigationControllerForPiPRestore() -> UINavigationController? {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+        guard let root = window?.rootViewController else { return nil }
+        if let tabBar = root as? MainTabBarController {
+            return tabBar.selectedTabViewController
+        }
+        if let navigation = root as? UINavigationController {
+            return navigation
+        }
+        return root.navigationController
+    }
+}
+
+/// 映像の層 (AVPlayerLayer) を持つ土台のビュー。
+/// 層は常にビューの大きさに合わせる。
+final class PlayerLayerHostView: UIView {
+    /// 表示中の映像の層。差し替えると、古い層は外れる。
+    var playerLayer: AVPlayerLayer? {
+        didSet {
+            oldValue?.removeFromSuperlayer()
+            if let playerLayer {
+                layer.addSublayer(playerLayer)
+                setNeedsLayout()
+            }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        playerLayer?.frame = bounds
     }
 }
