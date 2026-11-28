@@ -327,8 +327,10 @@ final class SettingsViewController: UIViewController {
     }
 
     /// グループの区切り線 (2px、background-lighten-2)。
+    /// 一覧の形へ組み直すときは、この印の場所がグループの分かれ目になる。
     private func makeDivider() -> UIView {
         let divider = UIView()
+        divider.tag = settingsGroupDividerTag
         divider.backgroundColor = AppPalette.pressed
         divider.heightAnchor.constraint(equalToConstant: 2).isActive = true
         return divider
@@ -357,15 +359,15 @@ final class SettingsViewController: UIViewController {
         button.backgroundColor = AppPalette.pressed
         button.setTitleColor(AppPalette.text, for: .normal)
         button.titleLabel?.font = .scaledSystemFont(ofSize: 15.5)
-        button.layer.cornerRadius = 4
-        resetHeightConstraint(of: button, to: 45)
+        button.layer.cornerRadius = 8
+        resetHeightConstraint(of: button, to: 44)
     }
 
-    /// 設定項目1つ分のまとまり。Web 版の並び (見出し → 14px 空けて入力欄)。
+    /// 設定項目1つ分のまとまり (見出し → 8px 空けて入力欄)。
     private func itemGroup(title: String, field: UIView) -> UIStackView {
         let stack = UIStackView(arrangedSubviews: [
             makeItemHeading(title),
-            makeSpacer(14),
+            makeSpacer(8),
             field,
         ])
         stack.axis = .vertical
@@ -729,6 +731,9 @@ final class SettingsViewController: UIViewController {
         stack.axis = .vertical
         stack.spacing = 24
         stack.translatesAutoresizingMaskIntoConstraints = false
+        // 項目の並びを、iOS 標準のグループ化された一覧の形へ
+        // 組み直す (他の設定画面と同じ扱い)。
+        SettingsGroupedListForm.apply(to: stack)
 
         let scroll = UIScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false

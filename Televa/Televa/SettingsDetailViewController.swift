@@ -27,11 +27,13 @@ extension UIViewController {
 
 /// 設定の分類ごとの詳細画面の土台。
 ///
-/// 見た目は Web 版の設定詳細画面 (views/Settings/Base.vue のスマホ縦) に
-/// 合わせてある: 画面地はテーマの background、上部に高さ 60px・地が
-/// background-lighten-1 の見出し帯 (左端は矢印だけの戻るボタン、
-/// ページ名 22px)、項目は「見出し (16.5px) → 14px 空けて入力欄」の
-/// 並び、項目どうしの間隔は 24px。
+/// 上部に見出し帯 (高さ 60px、左端は矢印だけの戻るボタン、
+/// ページ名 22px) を置くのは従来どおり。項目の並びは、
+/// iOS 標準のグループ化された一覧の形にする: 受け継いだ側が
+/// 足した項目を、表示の直前に SettingsGroupedListForm で
+/// 区切りごとに面へ集め、項目どうしの間に細い区切り線を出す。
+/// 項目の中身は「見出し → 8px 空けて入力欄」で、入力欄は
+/// 高さ 44px・枠線なし。
 /// 分類ごとの画面は、この土台を受け継いで項目を足す。
 class SettingsDetailViewController: UIViewController {
     /// 見出し帯に出すページ名。
@@ -42,6 +44,8 @@ class SettingsDetailViewController: UIViewController {
     let contentStack = UIStackView()
     /// 土台のスクロール。キーボードへの追随で使うため保持する。
     private var scaffoldScrollView: UIScrollView?
+    /// 項目の並びを一覧の形へ組み直したかどうか (一度だけ行う)。
+    private var groupedListFormApplied = false
 
     init(headingTitle: String) {
         self.headingTitle = headingTitle
@@ -67,6 +71,12 @@ class SettingsDetailViewController: UIViewController {
         // 端からの横スワイプで戻る動きも生かしておく (見出し帯の
         // 矢印ボタンと両立させる)。
         navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+        // 項目の並びを、iOS 標準のグループ化された一覧の形へ
+        // 組み直す (受け継いだ側が項目を足し終えた後に一度だけ)。
+        if !groupedListFormApplied {
+            groupedListFormApplied = true
+            SettingsGroupedListForm.apply(to: contentStack)
+        }
         installKeyboardAvoidance()
     }
 
@@ -228,8 +238,11 @@ class SettingsDetailViewController: UIViewController {
     }
 
     /// グループの区切り線 (2px、background-lighten-2)。
+    /// 一覧の形へ組み直すときは、この印 (settingsGroupDividerTag)
+    /// の場所がグループの分かれ目になる。
     func makeDivider() -> UIView {
         let divider = UIView()
+        divider.tag = settingsGroupDividerTag
         divider.backgroundColor = AppPalette.pressed
         divider.heightAnchor.constraint(equalToConstant: 2).isActive = true
         return divider
@@ -280,7 +293,7 @@ class SettingsDetailViewController: UIViewController {
         return badge
     }
 
-    /// 設定項目1つ分のまとまり (見出し → 14px 空けて入力欄)。
+    /// 設定項目1つ分のまとまり (見出し → 8px 空けて入力欄)。
     /// syncDisabled が true の項目は、見出しの右端に Web 版と同じ
     /// 「デバイス間同期無効」の印を付ける。
     func itemGroup(title: String, field: UIView, syncDisabled: Bool = false) -> UIStackView {
@@ -296,7 +309,7 @@ class SettingsDetailViewController: UIViewController {
         headingRow.spacing = 8
         let stack = UIStackView(arrangedSubviews: [
             headingRow,
-            makeSpacer(14),
+            makeSpacer(8),
             field,
         ])
         stack.axis = .vertical
@@ -321,21 +334,20 @@ class SettingsDetailViewController: UIViewController {
         return row
     }
 
-    /// 選択ボタンに、設定画面の入力欄と同じ箱の見た目を付ける
-    /// (地はページ地、枠線は background-lighten-3、角丸 4px、高さ 50px、
+    /// 選択ボタンに、一覧の行の中の入力欄の見た目を付ける
+    /// (地はページ地、枠線なし、角丸 8px、高さ 44px、
     /// 右端に下向きの矢印)。メニューは呼び出し側で付ける。
     func styleSelectButton(_ button: UIButton) {
         button.contentHorizontalAlignment = .leading
         button.showsMenuAsPrimaryAction = true
         button.backgroundColor = AppPalette.background
-        button.layer.borderWidth = 1
-        button.layer.borderColor = AppPalette.fieldBorder.cgColor
-        button.layer.cornerRadius = 4
+        button.layer.borderWidth = 0
+        button.layer.cornerRadius = 8
         button.setTitleColor(AppPalette.text, for: .normal)
         button.titleLabel?.font = .scaledSystemFont(ofSize: 16)
         // 右の余白は、右端に留める矢印の分 (12 + 12 + 8) を空ける。
         button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 32)
-        button.heightAnchor.constraint(equalToConstant: 50).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         addSelectChevron(to: button)
     }
 
@@ -363,23 +375,23 @@ class SettingsDetailViewController: UIViewController {
         ])
     }
 
-    /// Web 版の保存ボタンと同じ形 (高さ 45px、地は background-lighten-2、
-    /// 文字 15.5px、角丸 4px) をボタンに付ける。
+    /// 一覧の行の中の実行ボタンの形 (高さ 44px、地は
+    /// background-lighten-2、文字 15.5px、角丸 8px) をボタンに付ける。
     func styleActionButton(_ button: UIButton) {
         button.backgroundColor = AppPalette.pressed
         button.setTitleColor(AppPalette.text, for: .normal)
         button.titleLabel?.font = .scaledSystemFont(ofSize: 15.5)
-        button.layer.cornerRadius = 4
-        button.heightAnchor.constraint(equalToConstant: 45).isActive = true
+        button.layer.cornerRadius = 8
+        button.heightAnchor.constraint(equalToConstant: 44).isActive = true
     }
 
-    /// 入力欄に Web 版の入力欄 (outlined) と同じ見た目を付ける。
+    /// 入力欄に、一覧の行の中の入力欄の見た目を付ける
+    /// (地はページ地、枠線なし、角丸 8px、高さ 44px)。
     func styleTextField(_ field: UITextField, placeholder: String) {
         field.borderStyle = .none
         field.backgroundColor = AppPalette.background
-        field.layer.borderWidth = 1
-        field.layer.borderColor = AppPalette.fieldBorder.cgColor
-        field.layer.cornerRadius = 4
+        field.layer.borderWidth = 0
+        field.layer.cornerRadius = 8
         field.textColor = AppPalette.text
         field.font = .scaledSystemFont(ofSize: 16)
         field.tintColor = AppPalette.accent
@@ -388,7 +400,7 @@ class SettingsDetailViewController: UIViewController {
             attributes: [.foregroundColor: AppPalette.secondaryText])
         field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
         field.leftViewMode = .always
-        field.heightAnchor.constraint(equalToConstant: 50).isActive = true
+        field.heightAnchor.constraint(equalToConstant: 44).isActive = true
         field.autocapitalizationType = .none
         field.autocorrectionType = .no
     }
@@ -409,5 +421,186 @@ class SettingsDetailViewController: UIViewController {
         row.alignment = .center
         row.spacing = 12
         return row
+    }
+}
+
+// MARK: - 一覧の形 (グループ化されたリスト)
+
+/// グループの区切りの印 (makeDivider の線に付ける)。
+/// 一覧の形へ組み直すとき、この印の場所でグループを分ける。
+let settingsGroupDividerTag = 0x5E77_D1DE
+/// 一覧の形のグループの面の印 (組み直し済みかの判定用)。
+let settingsGroupSurfaceTag = 0x5E77_5012
+/// 項目の末尾へ足した区切り線の印 (二重に足さないための判定用)。
+let settingsItemSeparatorTag = 0x5E77_5E9A
+
+/// 設定の一覧の行 (iOS 標準のグループ化された一覧の1行)。
+/// 小さいアイコン (22px) + 題名、行き先がある行は右端に矢印。
+/// 行の高さは標準の 48px。地は持たず (グループの面の地を使う)、
+/// 押している間だけ地を pressed にする。下端の区切り線は
+/// 題名の位置から引く (グループの最後の行では隠す)。
+final class SettingsListRowView: UIControl {
+    private let titleLabel = UILabel()
+    private let separatorView = UIView()
+
+    init(icon: UIImage?, title: String, showsChevron: Bool) {
+        super.init(frame: .zero)
+        let iconView = UIImageView(image: icon)
+        iconView.tintColor = AppPalette.text
+        iconView.contentMode = .scaleAspectFit
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = title
+        titleLabel.font = .scaledSystemFont(ofSize: 16)
+        titleLabel.textColor = AppPalette.text
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        separatorView.backgroundColor = AppPalette.fieldBorder
+        separatorView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(iconView)
+        addSubview(titleLabel)
+        addSubview(separatorView)
+        var constraints: [NSLayoutConstraint] = [
+            heightAnchor.constraint(equalToConstant: 48),
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 22),
+            iconView.heightAnchor.constraint(equalToConstant: 22),
+            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 12),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            separatorView.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            separatorView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            separatorView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            separatorView.heightAnchor.constraint(equalToConstant: 0.5),
+        ]
+        if showsChevron {
+            let chevron = UIImageView(image: UIImage(systemName: "chevron.right")?
+                .withTintColor(AppPalette.secondaryText, renderingMode: .alwaysOriginal))
+            chevron.contentMode = .scaleAspectFit
+            chevron.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(chevron)
+            constraints += [
+                chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+                chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
+                chevron.widthAnchor.constraint(equalToConstant: 10),
+                chevron.heightAnchor.constraint(equalToConstant: 16),
+                titleLabel.trailingAnchor.constraint(
+                    lessThanOrEqualTo: chevron.leadingAnchor, constant: -12),
+            ]
+        } else {
+            constraints.append(
+                titleLabel.trailingAnchor.constraint(
+                    lessThanOrEqualTo: trailingAnchor, constant: -16))
+        }
+        NSLayoutConstraint.activate(constraints)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 行の文字を差し替える (サーバーの版のように、開いてから値が届く行用)。
+    func updateTitle(_ title: String) {
+        titleLabel.text = title
+    }
+
+    /// 下端の区切り線の出し分け (グループの最後の行では隠す)。
+    func setSeparatorHidden(_ hidden: Bool) {
+        separatorView.isHidden = hidden
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            backgroundColor = isHighlighted ? AppPalette.pressed : .clear
+        }
+    }
+}
+
+/// 設定の項目の並びを、iOS 標準のグループ化された一覧の形へ
+/// 組み直す。区切り (settingsGroupDividerTag) ごとに項目を
+/// 1枚の面 (角丸の地) へ集め、項目どうしの間には細い区切り線を
+/// 出す。項目の中身 (スイッチ・選択・入力欄の動き) には触らない。
+/// 区切り線は項目の末尾へ足すため、項目が隠れれば線も一緒に
+/// 隠れる (ログイン状態などで項目を出し分ける画面でも崩れない)。
+enum SettingsGroupedListForm {
+    static func apply(to stack: UIStackView) {
+        let children = stack.arrangedSubviews
+        // 組み直し済みの面しか無いときは何もしない。
+        guard children.contains(where: { $0.tag != settingsGroupSurfaceTag }) else { return }
+        // 並びをいったん取り出し、区切りでグループに分ける。
+        var groups: [[UIView]] = [[]]
+        for child in children {
+            stack.removeArrangedSubview(child)
+            child.removeFromSuperview()
+            if child.tag == settingsGroupDividerTag {
+                groups.append([])
+            } else if child.tag == settingsGroupSurfaceTag {
+                groups.append([child])
+                groups.append([])
+            } else {
+                groups[groups.count - 1].append(child)
+            }
+        }
+        stack.spacing = 20
+        for group in groups where !group.isEmpty {
+            if group.count == 1, group[0].tag == settingsGroupSurfaceTag {
+                stack.addArrangedSubview(group[0])
+            } else {
+                stack.addArrangedSubview(makeSurface(items: group))
+            }
+        }
+    }
+
+    /// 項目の集まりを、角丸の地の面に載せる。
+    private static func makeSurface(items: [UIView]) -> UIView {
+        let surface = UIView()
+        surface.tag = settingsGroupSurfaceTag
+        surface.backgroundColor = AppPalette.panel
+        surface.layer.cornerRadius = 10
+        surface.clipsToBounds = true
+        let inner = UIStackView()
+        inner.axis = .vertical
+        inner.spacing = 0
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        surface.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: surface.topAnchor, constant: 8),
+            inner.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -8),
+            inner.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 16),
+            inner.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -16),
+        ])
+        for (index, item) in items.enumerated() {
+            var arranged = item
+            if index < items.count - 1 {
+                if let vertical = item as? UIStackView, vertical.axis == .vertical {
+                    // 縦並びの項目は、その末尾へ線を足す。
+                    if vertical.arrangedSubviews.last?.tag != settingsItemSeparatorTag {
+                        vertical.addArrangedSubview(makeSeparatorBlock())
+                    }
+                } else {
+                    // それ以外の項目は、線と一緒に縦に包む。
+                    let wrapper = UIStackView(arrangedSubviews: [item, makeSeparatorBlock()])
+                    wrapper.axis = .vertical
+                    arranged = wrapper
+                }
+            }
+            inner.addArrangedSubview(arranged)
+        }
+        return surface
+    }
+
+    /// 項目どうしの間の区切り線 (上下に余白を持たせた細い線)。
+    private static func makeSeparatorBlock() -> UIView {
+        let block = UIView()
+        block.tag = settingsItemSeparatorTag
+        let line = UIView()
+        line.backgroundColor = AppPalette.fieldBorder
+        line.translatesAutoresizingMaskIntoConstraints = false
+        block.addSubview(line)
+        NSLayoutConstraint.activate([
+            block.heightAnchor.constraint(equalToConstant: 25),
+            line.leadingAnchor.constraint(equalTo: block.leadingAnchor),
+            line.trailingAnchor.constraint(equalTo: block.trailingAnchor),
+            line.centerYAnchor.constraint(equalTo: block.centerYAnchor),
+            line.heightAnchor.constraint(equalToConstant: 0.5),
+        ])
+        return block
     }
 }

@@ -9,9 +9,10 @@ import UIKit
 /// 「このアプリの設定」。
 /// Web 版にある「キャプチャ」「Twitter / Bluesky 連携」「サーバー設定」
 /// は、アプリに土台が無い (サーバー設定は出さない決まり) ため置いていない。
-/// 見た目は他の設定画面と同じ: 上部に高さ 60px・地が
-/// background-lighten-1 の見出し帯、入口ボタンはマイページと同じ
-/// EntryButtonView (高さ 54px、地は background-lighten-1)。
+/// 見た目: 上部に見出し帯 (高さ 60px) を置くのは他の設定画面と
+/// 同じ。本文は iOS 標準のグループ化された一覧で、行は面の上に
+/// 区切り線で並ぶ (SettingsListRowView、高さ 48px、アイコンは
+/// 小さく左に、行き先のある行は右端に矢印)。
 /// 一番下には「アプリに関する情報」の節 (App version /
 /// Server version / ライセンス) を置く。以前はマイページに
 /// あった行で、YouTube の設定内の「アプリに関する情報」と
@@ -24,7 +25,7 @@ final class SettingsCategoryViewController: UIViewController {
     private let backButton = RippleButton()
 
     /// サーバーの版の行。開くたびに取り直して文字を差し替えるため保持する。
-    private var serverVersionRow: EntryButtonView?
+    private var serverVersionRow: SettingsListRowView?
     private var serverVersionRefreshGeneration = 0
 
     /// App version の行のタップ回数 (拡張オプションの区分の解放用)。
@@ -101,50 +102,57 @@ final class SettingsCategoryViewController: UIViewController {
         // 入口の並びは Web 版の設定一覧と同じ順 (全般 → 画質 → 字幕 →
         // データ放送 → アカウント → ニコニコ実況)。アプリ専用の
         // 「このアプリの設定」は最後に置く。
-        let generalButton = makeEntryButton(
+        // 形は iOS 標準のグループ化された一覧: 行は面の上に
+        // 区切り線で並び、アイコンは小さく左に、行き先のある行は
+        // 右端に矢印を出す。
+        let generalRow = makeListRow(
             iconName: "", fallbackSystemName: "slider.horizontal.3",
-            title: "全般")
-        generalButton.addTarget(self, action: #selector(openGeneralSettings), for: .touchUpInside)
-        let playbackButton = makeEntryButton(
+            title: "全般", showsChevron: true)
+        generalRow.addTarget(self, action: #selector(openGeneralSettings), for: .touchUpInside)
+        let playbackRow = makeListRow(
             iconName: "ic_fluent_movies_and_tv_20_regular", fallbackSystemName: "film",
-            title: "画質")
-        playbackButton.addTarget(self, action: #selector(openPlaybackSettings), for: .touchUpInside)
-        let captionButton = makeEntryButton(
+            title: "画質", showsChevron: true)
+        playbackRow.addTarget(self, action: #selector(openPlaybackSettings), for: .touchUpInside)
+        let captionRow = makeListRow(
             iconName: "", fallbackSystemName: "captions.bubble",
-            title: "字幕")
-        captionButton.addTarget(self, action: #selector(openCaptionSettings), for: .touchUpInside)
+            title: "字幕", showsChevron: true)
+        captionRow.addTarget(self, action: #selector(openCaptionSettings), for: .touchUpInside)
         // データ放送の入口の印は、Web 版の設定一覧と同じ「d」のロゴ。
-        let dataBroadcastingButton = makeEntryButton(
+        let dataBroadcastingRow = makeListRow(
             iconName: "data_broadcast_d_logo", fallbackSystemName: "antenna.radiowaves.left.and.right",
-            title: "データ放送")
-        dataBroadcastingButton.addTarget(self, action: #selector(openDataBroadcastingSettings), for: .touchUpInside)
-        let accountButton = makeEntryButton(
+            title: "データ放送", showsChevron: true)
+        dataBroadcastingRow.addTarget(self, action: #selector(openDataBroadcastingSettings), for: .touchUpInside)
+        let accountRow = makeListRow(
             iconName: "ic_fluent_person_20_regular", fallbackSystemName: "person",
-            title: "アカウント")
-        accountButton.addTarget(self, action: #selector(openAccountSettings), for: .touchUpInside)
-        let jikkyoButton = makeEntryButton(
+            title: "アカウント", showsChevron: true)
+        accountRow.addTarget(self, action: #selector(openAccountSettings), for: .touchUpInside)
+        let jikkyoRow = makeListRow(
             iconName: "", fallbackSystemName: "text.bubble",
-            title: "ニコニコ実況")
-        jikkyoButton.addTarget(self, action: #selector(openJikkyoSettings), for: .touchUpInside)
-        let appSettingsButton = makeEntryButton(
+            title: "ニコニコ実況", showsChevron: true)
+        jikkyoRow.addTarget(self, action: #selector(openJikkyoSettings), for: .touchUpInside)
+        let appSettingsRow = makeListRow(
             iconName: "ic_fluent_settings_20_regular", fallbackSystemName: "gearshape",
-            title: "このアプリの設定")
-        appSettingsButton.addTarget(self, action: #selector(openAppSettings), for: .touchUpInside)
+            title: "このアプリの設定", showsChevron: true)
+        appSettingsRow.addTarget(self, action: #selector(openAppSettings), for: .touchUpInside)
+        let categoriesSurface = makeGroupSurface(rows: [
+            generalRow, playbackRow, captionRow, dataBroadcastingRow,
+            accountRow, jikkyoRow, appSettingsRow,
+        ])
 
         // 一番下に「アプリに関する情報」の節。以前はマイページに
         // あった行を、YouTube の設定内の置き方に合わせて移した。
         let infoHeading = UILabel()
         infoHeading.text = "アプリに関する情報"
-        infoHeading.font = .scaledSystemFont(ofSize: 14, weight: .semibold)
+        infoHeading.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
         infoHeading.textColor = AppPalette.metaText
         // アプリの版の行は行き先は無いが、「拡張オプション」の
         // 区分の解放用にタップを受け付ける (7回タップで解放。
         // Android の開発者向けオプションと同じ出し方)。
         // アプリの版は、ビルド時にアプリへ入った値 (Info.plist の版) から取る。
         let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
-        let appVersionRow = makeEntryButton(
+        let appVersionRow = makeListRow(
             iconName: "ic_fluent_info_20_regular", fallbackSystemName: "info.circle",
-            title: "App version \(appVersion)")
+            title: "App version \(appVersion)", showsChevron: false)
         appVersionRow.addTarget(self, action: #selector(appVersionRowTapped), for: .touchUpInside)
         // 長押しで、追加タブの段階的な公開の解放の入力欄を出す。
         // 画面のどこにも、それ以外の手がかりは出さない。
@@ -152,33 +160,28 @@ final class SettingsCategoryViewController: UIViewController {
             target: self, action: #selector(appVersionRowLongPressed))
         appVersionRow.addGestureRecognizer(appVersionLongPress)
         // サーバーの版は開くたびに取り直して差し替える (refreshServerVersion)。
-        let serverVersionRow = makeEntryButton(
+        let serverVersionRow = makeListRow(
             iconName: "ic_fluent_info_20_regular", fallbackSystemName: "info.circle",
-            title: "Server version 取得中…")
+            title: "Server version 取得中…", showsChevron: false)
         serverVersionRow.isEnabled = false
         self.serverVersionRow = serverVersionRow
-        let licenseButton = makeEntryButton(
+        let licenseRow = makeListRow(
             iconName: "ic_fluent_document_20_regular", fallbackSystemName: "doc.text",
-            title: "ライセンス")
-        licenseButton.addTarget(self, action: #selector(openLicenses), for: .touchUpInside)
+            title: "ライセンス", showsChevron: true)
+        licenseRow.addTarget(self, action: #selector(openLicenses), for: .touchUpInside)
+        let infoSurface = makeGroupSurface(rows: [
+            appVersionRow, serverVersionRow, licenseRow,
+        ])
 
         let stack = UIStackView(arrangedSubviews: [
-            generalButton,
-            playbackButton,
-            captionButton,
-            dataBroadcastingButton,
-            accountButton,
-            jikkyoButton,
-            appSettingsButton,
+            categoriesSurface,
             infoHeading,
-            appVersionRow,
-            serverVersionRow,
-            licenseButton,
+            infoSurface,
         ])
         stack.axis = .vertical
         stack.spacing = 6
-        stack.setCustomSpacing(28, after: appSettingsButton)
-        stack.setCustomSpacing(10, after: infoHeading)
+        stack.setCustomSpacing(26, after: categoriesSurface)
+        stack.setCustomSpacing(8, after: infoHeading)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = UIScrollView()
@@ -207,14 +210,34 @@ final class SettingsCategoryViewController: UIViewController {
         ])
     }
 
-    /// 入口ボタン1つ分 (マイページと同じ EntryButtonView、高さ 54px)。
-    private func makeEntryButton(iconName: String, fallbackSystemName: String, title: String) -> EntryButtonView {
+    /// 一覧の行1つ分 (SettingsListRowView、高さ 48px)。
+    private func makeListRow(iconName: String, fallbackSystemName: String, title: String, showsChevron: Bool) -> SettingsListRowView {
         let image = (UIImage(named: iconName)
             ?? UIImage(systemName: fallbackSystemName))?
             .withRenderingMode(.alwaysTemplate)
-        let button = EntryButtonView(icon: image, title: title)
-        button.heightAnchor.constraint(equalToConstant: 54).isActive = true
-        return button
+        return SettingsListRowView(icon: image, title: title, showsChevron: showsChevron)
+    }
+
+    /// 行の集まりを、角丸の地の面に載せる (グループ化された一覧の面)。
+    private func makeGroupSurface(rows: [SettingsListRowView]) -> UIView {
+        let surface = UIView()
+        surface.backgroundColor = AppPalette.panel
+        surface.layer.cornerRadius = 10
+        surface.clipsToBounds = true
+        let stack = UIStackView(arrangedSubviews: rows)
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        surface.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: surface.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+        ])
+        for (index, row) in rows.enumerated() {
+            row.setSeparatorHidden(index == rows.count - 1)
+        }
+        return surface
     }
 
     // MARK: - 行き先
