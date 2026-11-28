@@ -391,6 +391,9 @@ final class MiniPlayerOverlayController: NSObject {
     /// 途中で離したときは指の勢い (initialVelocity、進み具合の
     /// 割合/秒) を引き継ぐ。以前は damping 0.86・勢いなしで、
     /// 離した瞬間に急に引っ張り戻されるように感じた (実機の指摘)。
+    /// 収まりの速さ自体も速すぎるとの指摘で、時間は当初の 0.5 秒
+    /// から 3 割ほど長くした (バネの柔らかさと勢いの引き継ぎは
+    /// そのまま。指に付いてくる途中の反応も変えていない)。
     private func animateProgress(
         to target: CGFloat, initialVelocity: CGFloat = 0,
         completion: (() -> Void)? = nil
@@ -411,7 +414,7 @@ final class MiniPlayerOverlayController: NSObject {
             currentPlayer?.miniPlayerSetMiniAppearance(false)
         }
         UIView.animate(
-            withDuration: 0.5, delay: 0,
+            withDuration: 0.65, delay: 0,
             usingSpringWithDamping: 1.0, initialSpringVelocity: initialVelocity,
             options: [.allowUserInteraction, .beginFromCurrentState]
         ) {
@@ -442,7 +445,7 @@ final class MiniPlayerOverlayController: NSObject {
                     // 収まりの余韻として短く滑らかに寄せる。
                     self.isTransitioning = true
                     UIView.animate(
-                        withDuration: 0.2, delay: 0,
+                        withDuration: 0.26, delay: 0,
                         options: [.allowUserInteraction, .beginFromCurrentState]
                     ) {
                         self.refreshMiniLayout()
@@ -870,9 +873,12 @@ final class MiniPlayerOverlayController: NSObject {
                 springVelocity = min(toward / distance, 3)
             }
         }
-        let duration: TimeInterval = speed > 700
+        // 収まりの時間は、出し入れの収まりと合わせて当初の
+        // 3 割ほど長くする (バネの柔らかさと勢いの引き継ぎは
+        // そのまま)。
+        let duration: TimeInterval = (speed > 700
             ? min(max(distance / max(speed, 400), 0.28), 0.6)
-            : 0.42
+            : 0.42) * 1.3
         isTransitioning = true
         UIView.animate(
             withDuration: duration, delay: 0,
