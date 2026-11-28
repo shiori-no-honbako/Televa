@@ -33,12 +33,11 @@ final class LivePlayerViewController: UIViewController {
     private let logoImageView = UIImageView()
     private let channelNumberLabel = UILabel()
     private let infoTitleLabel = UILabel()
-    private let infoTimeLabel = UILabel()
     private let descriptionLabel = UILabel()
     private let statusLabel = UILabel()
-    private let nextHeaderLabel = UILabel()
-    private let nextTitleLabel = UILabel()
-    private let nextTimeLabel = UILabel()
+    /// チャンネルの塊の2行目に出す NEXT の行 (共通部品
+    /// NextProgramRowView。一覧のタイルと流れる条件は同一)。
+    private let nextProgramRow = NextProgramRowView()
     // 画質・モバイル回線向け画質・音声のみ再生は、本家と同じく
     // 設定パネルの中だけに置くため、情報欄のボタンとしては持たない。
     private let messageLabel = NoticeLabel()
@@ -803,8 +802,9 @@ final class LivePlayerViewController: UIViewController {
         messageLabel.numberOfLines = 0
         messageLabel.isHidden = true
 
-        // 局の並び (録画側と同じ形): ロゴ 44x36 (角丸 4pt) +
-        // 「Ch: 番号 局名」14pt と番組の時刻 12.5pt の縦並び。
+        // 局の並び: ロゴ 44x36 (角丸 4pt) + 「Ch: 番号 局名」14pt
+        // と NEXT の行の縦並び (チャンネル名と NEXT を1つの塊に
+        // まとめる。次の番組が無いときは NEXT の行ごと出ない)。
         // 以前は情報欄の先頭に独立した大きな行 (ロゴ 58x32 +
         // Ch 番号 16.5pt + 局名 18pt) だったが、録画側にそろえて
         // 題名の下の小さな行にした (2026-11-28 の決定)。
@@ -817,10 +817,12 @@ final class LivePlayerViewController: UIViewController {
         channelNumberLabel.font = .scaledSystemFont(ofSize: 14)
         channelNumberLabel.numberOfLines = 1
         channelNumberLabel.lineBreakMode = .byTruncatingTail
-        infoTimeLabel.text = channel.program_present.map { programTimeText($0) } ?? ""
-        infoTimeLabel.textColor = AppPalette.metaText
-        infoTimeLabel.font = .scaledSystemFont(ofSize: 12.5)
-        let channelTexts = UIStackView(arrangedSubviews: [channelNumberLabel, infoTimeLabel])
+        // NEXT の行の文字は、局の行にそろえた大きさにする
+        // (共通部品の既定はタイルの 12.5pt)。
+        nextProgramRow.nameFont = .scaledSystemFont(ofSize: 13.5)
+        nextProgramRow.prefixFont = .scaledSystemFont(ofSize: 13.5, weight: .bold)
+        nextProgramRow.setTitle(channel.program_following?.title)
+        let channelTexts = UIStackView(arrangedSubviews: [channelNumberLabel, nextProgramRow])
         channelTexts.axis = .vertical
         channelTexts.spacing = 2
         let broadcasterRow = UIStackView(arrangedSubviews: [logoImageView, channelTexts])
@@ -839,7 +841,8 @@ final class LivePlayerViewController: UIViewController {
         infoTitleLabel.font = .scaledSystemFont(ofSize: 19, weight: .bold)
         infoTitleLabel.numberOfLines = 0
 
-        // 番組の時刻は、局の並びの2行目に入れた (上の組み立てを参照)。
+        // 放送中の番組の時刻は、操作の帯の左に出している
+        // (局の並びの2行目は NEXT の行にした)。
 
         // 説明: 12pt、行間 168% 相当、色は text-darken-1。
         if let description = channel.program_present?.description, !description.isEmpty {
@@ -861,22 +864,6 @@ final class LivePlayerViewController: UIViewController {
         statusLabel.textColor = AppPalette.metaText
         statusLabel.font = .scaledSystemFont(ofSize: 12.5)
         statusLabel.numberOfLines = 0
-
-        // 次の番組 (NEXT): 見出し + 題名 + 時刻。
-        nextHeaderLabel.text = "NEXT"
-        nextHeaderLabel.textColor = AppPalette.text
-        nextHeaderLabel.font = .scaledSystemFont(ofSize: 12.5, weight: .bold)
-        nextTitleLabel.text = channel.program_following?.title
-        nextTitleLabel.textColor = AppPalette.text
-        nextTitleLabel.font = .scaledSystemFont(ofSize: 13.5)
-        nextTitleLabel.numberOfLines = 0
-        nextTimeLabel.text = channel.program_following.map { programTimeText($0) } ?? ""
-        nextTimeLabel.textColor = AppPalette.metaText
-        nextTimeLabel.font = .scaledSystemFont(ofSize: 12)
-        let hasNext = channel.program_following != nil
-        for label in [nextHeaderLabel, nextTitleLabel, nextTimeLabel] {
-            label.isHidden = !hasNext
-        }
 
         // 画質・モバイル回線向け画質・音声のみ再生は、本家と同じく
         // 設定パネル (歯車) の中だけに置き、情報欄にはボタンを出さない
@@ -910,20 +897,18 @@ final class LivePlayerViewController: UIViewController {
 
         let infoStack = UIStackView(arrangedSubviews: [
             messageLabel, infoTitleLabel, broadcasterRow, descriptionLabel,
-            statusLabel, nextHeaderLabel, nextTitleLabel, nextTimeLabel,
+            statusLabel,
         ])
         infoStack.axis = .vertical
         infoStack.spacing = 12
         infoStack.isLayoutMarginsRelativeArrangement = true
         infoStack.layoutMargins = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
         infoStack.translatesAutoresizingMaskIntoConstraints = false
-        // 並びは録画側と同じ (題名 → 局の並び → 説明 → 勢い・視聴数 → NEXT)。
+        // 並びは録画側と同じ (題名 → 局の並び (NEXT はその塊の
+        // 中) → 説明 → 勢い・視聴数)。
         infoStack.setCustomSpacing(10, after: infoTitleLabel)
         infoStack.setCustomSpacing(12, after: broadcasterRow)
         infoStack.setCustomSpacing(16, after: statusLabel)
-        infoStack.setCustomSpacing(4, after: nextHeaderLabel)
-        infoStack.setCustomSpacing(2, after: nextTitleLabel)
-        infoStack.setCustomSpacing(16, after: nextTimeLabel)
         scrollView.addSubview(infoStack)
 
         // 映像の高さは viewDidLayoutSubviews で決める (16:9 と画面に収まる高さの小さい方)。

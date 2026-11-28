@@ -122,12 +122,11 @@ final class LiveHLSPlayerViewController: UIViewController {
     private let logoImageView = UIImageView()
     private let channelNumberLabel = UILabel()
     private let infoTitleLabel = UILabel()
-    private let infoTimeLabel = UILabel()
     private let descriptionLabel = UILabel()
     private let statusLabel = UILabel()
-    private let nextHeaderLabel = UILabel()
-    private let nextTitleLabel = UILabel()
-    private let nextTimeLabel = UILabel()
+    /// チャンネルの塊の2行目に出す NEXT の行 (共通部品
+    /// NextProgramRowView。一覧のタイルと流れる条件は同一)。
+    private let nextProgramRow = NextProgramRowView()
     /// 映像の右上に重ねて出す時計 (時:分:秒のみ)。出す範囲は端末の
     /// 設定「再生画面の時計を表示する範囲」で決まる (従来の画面と
     /// 同じ)。左上の「⌄」と一緒に、操作まわりとそろえて出し入れする。
@@ -150,6 +149,20 @@ final class LiveHLSPlayerViewController: UIViewController {
     private let pipButton = RippleButton()
     private let settingsButton = RippleButton()
     private let fullscreenButton = RippleButton()
+    /// 撮影ボタン (カメラ)。並びは従来の生放送画面と同じく、
+    /// 再起動の次に置く。撮影の本体は VideoCaptureController で、
+    /// 映像は再生中の項目から取り出す (録画の AVPlayer 経路と
+    /// 同じ取り出し口)。
+    private let captureButton = RippleButton()
+    private let captureController = VideoCaptureController()
+    /// 撮影の結果・失敗を、映像の上に知らせるための覆い。
+    private let captureNoticeView = UIView()
+    private let captureNoticeLabel = UILabel()
+    private var captureNoticeDismissWork: DispatchWorkItem?
+    /// 音声のみ再生かどうかと、入れる前に使っていた画質
+    /// (切ると元の画質へ戻すため)。従来の画面・録画と同じ持ち方。
+    private var audioOnly = false
+    private var qualityBeforeAudioOnly: String?
     /// 映像の真ん中の再生/一時停止ボタン (絵は 36、当たり判定は 64x64)。
     private let playPauseButton = RippleButton()
     /// 操作まわりを出しているかどうか。出し入れは透明度で行い、
@@ -187,6 +200,11 @@ final class LiveHLSPlayerViewController: UIViewController {
     private var settingsPanelOverlayConstraints: [NSLayoutConstraint] = []
     private var settingsPanelOverlayWidthConstraint: NSLayoutConstraint?
     private var settingsPanelOverlayHeightConstraint: NSLayoutConstraint?
+    /// L字画面のクロップの調整パネル。設定パネルと全く同じ枠に
+    /// 重ねて出す (枠の決まりは設定パネル側が持つ。従来の画面と
+    /// 同じ作り)。
+    private let cropPanel = LShapedScreenCropPanelView()
+    private var cropPanelOpen = false
     /// 番組情報の上端の決まり (映像の下端に付ける分と、設定パネルの
     /// 下端に付ける分)。横向きの固定の置き方でのみ入れ替える。
     private var scrollTopToVideoConstraint: NSLayoutConstraint?
@@ -482,6 +500,10 @@ final class LiveHLSPlayerViewController: UIViewController {
            settingsPanelUsesBottomPlacement != settingsPanelBottomApplied {
             applySettingsPanelPlacement()
         }
+        // クロップの変形は枠の大きさで決まるため、配置のたびに
+        // 掛け直す (回転や全画面の切り替えで大きさが変わるため。
+        // 従来の画面と同じ)。
+        applyCropTransform()
     }
 
     override func viewDidLoad() {
@@ -609,7 +631,7 @@ final class LiveHLSPlayerViewController: UIViewController {
         // 下辺の操作の帯 (高さ 56)。左に放送中の番組の時刻、右に
         // ボタンの並び (従来の生放送画面の並びに、録画と同じ小窓再生
         // ボタンを足したもの)。
-        liveTimeLabel.text = channel.program_present.map { programTimeText($0) } ?? ""
+        liveTimeLabel.text = channel.program_present.map { bandTimeText($0) } ?? ""
         liveTimeLabel.textColor = AppPalette.text
         liveTimeLabel.font = .scaledSystemFont(ofSize: 13, weight: .medium)
         restartButton.setImage(
@@ -619,6 +641,19 @@ final class LiveHLSPlayerViewController: UIViewController {
         restartButton.tintColor = .white
         restartButton.accessibilityLabel = "プレイヤーを再起動"
         restartButton.addTarget(self, action: #selector(restartStream), for: .touchUpInside)
+        // 撮影ボタン (カメラ)。従来の生放送画面と同じ絵・文言。
+        // 撮影の結果・失敗は、映像の上の知らせで伝える。
+        captureButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_camera", pointSize: 24,
+                                        fallbackSystemName: "camera"),
+            for: .normal)
+        captureButton.tintColor = .white
+        captureButton.accessibilityLabel = "キャプチャ"
+        captureButton.addTarget(self, action: #selector(captureVideo), for: .touchUpInside)
+        captureController.onStateChanged = { [weak self] in self?.updateCaptureButton() }
+        captureController.onError = { [weak self] message in self?.showCaptureNotice(message) }
+        captureController.onResult = { [weak self] message in self?.showCaptureNotice(message) }
+        updateCaptureButton()
         captionButton.addTarget(self, action: #selector(toggleCaptions), for: .touchUpInside)
         updateCaptionButton()
         commentButton.addTarget(self, action: #selector(toggleComments), for: .touchUpInside)
@@ -634,7 +669,7 @@ final class LiveHLSPlayerViewController: UIViewController {
         settingsButton.addTarget(self, action: #selector(toggleSettingsPanel), for: .touchUpInside)
         fullscreenButton.addTarget(self, action: #selector(toggleFullscreen), for: .touchUpInside)
         updateFullscreenButton()
-        for button in [restartButton, captionButton, commentButton,
+        for button in [restartButton, captureButton, captionButton, commentButton,
                        pipButton, settingsButton, fullscreenButton] {
             button.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
@@ -643,7 +678,7 @@ final class LiveHLSPlayerViewController: UIViewController {
             ])
         }
         let controlsRow = UIStackView(arrangedSubviews: [
-            liveTimeLabel, UIView(), restartButton, captionButton,
+            liveTimeLabel, UIView(), restartButton, captureButton, captionButton,
             commentButton, pipButton, settingsButton, fullscreenButton,
         ])
         controlsRow.axis = .horizontal
@@ -665,6 +700,32 @@ final class LiveHLSPlayerViewController: UIViewController {
             playPauseButton.centerYAnchor.constraint(equalTo: videoArea.centerYAnchor),
             playPauseButton.widthAnchor.constraint(equalToConstant: 64),
             playPauseButton.heightAnchor.constraint(equalToConstant: 64),
+        ])
+
+        // 撮影の知らせの置き場所 (映像の上端寄り、操作の邪魔を
+        // しない。従来の生放送画面と同じ)。
+        captureNoticeView.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+        captureNoticeView.layer.cornerRadius = 8
+        captureNoticeView.alpha = 0
+        captureNoticeView.isUserInteractionEnabled = false
+        captureNoticeView.translatesAutoresizingMaskIntoConstraints = false
+        captureNoticeLabel.textColor = .white
+        captureNoticeLabel.font = .scaledSystemFont(ofSize: 13, weight: .medium)
+        captureNoticeLabel.numberOfLines = 0
+        captureNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
+        captureNoticeView.addSubview(captureNoticeLabel)
+        videoArea.addSubview(captureNoticeView)
+        NSLayoutConstraint.activate([
+            captureNoticeView.topAnchor.constraint(equalTo: videoArea.topAnchor, constant: 12),
+            captureNoticeView.centerXAnchor.constraint(equalTo: videoArea.centerXAnchor),
+            captureNoticeView.leadingAnchor.constraint(
+                greaterThanOrEqualTo: videoArea.leadingAnchor, constant: 16),
+            captureNoticeView.trailingAnchor.constraint(
+                lessThanOrEqualTo: videoArea.trailingAnchor, constant: -16),
+            captureNoticeLabel.topAnchor.constraint(equalTo: captureNoticeView.topAnchor, constant: 8),
+            captureNoticeLabel.bottomAnchor.constraint(equalTo: captureNoticeView.bottomAnchor, constant: -8),
+            captureNoticeLabel.leadingAnchor.constraint(equalTo: captureNoticeView.leadingAnchor, constant: 12),
+            captureNoticeLabel.trailingAnchor.constraint(equalTo: captureNoticeView.trailingAnchor, constant: -12),
         ])
 
         // 全画面の上部帯 (左に終了ボタン、横にチャンネル名)。
@@ -780,8 +841,9 @@ final class LiveHLSPlayerViewController: UIViewController {
         messageLabel.numberOfLines = 0
         messageLabel.isHidden = true
 
-        // 局の並び (従来の画面と同じ形): ロゴ 44x36 (角丸 4pt) +
-        // 「Ch: 番号 局名」14pt と番組の時刻 12.5pt の縦並び。
+        // 局の並び: ロゴ 44x36 (角丸 4pt) + 「Ch: 番号 局名」14pt
+        // と NEXT の行の縦並び (チャンネル名と NEXT を1つの塊に
+        // まとめる。次の番組が無いときは NEXT の行ごと出ない)。
         logoImageView.backgroundColor = AppPalette.placeholder
         logoImageView.contentMode = .scaleAspectFill
         logoImageView.clipsToBounds = true
@@ -791,10 +853,12 @@ final class LiveHLSPlayerViewController: UIViewController {
         channelNumberLabel.font = .scaledSystemFont(ofSize: 14)
         channelNumberLabel.numberOfLines = 1
         channelNumberLabel.lineBreakMode = .byTruncatingTail
-        infoTimeLabel.text = channel.program_present.map { programTimeText($0) } ?? ""
-        infoTimeLabel.textColor = AppPalette.metaText
-        infoTimeLabel.font = .scaledSystemFont(ofSize: 12.5)
-        let channelTexts = UIStackView(arrangedSubviews: [channelNumberLabel, infoTimeLabel])
+        // NEXT の行の文字は、局の行にそろえた大きさにする
+        // (共通部品の既定はタイルの 12.5pt)。
+        nextProgramRow.nameFont = .scaledSystemFont(ofSize: 13.5)
+        nextProgramRow.prefixFont = .scaledSystemFont(ofSize: 13.5, weight: .bold)
+        nextProgramRow.setTitle(channel.program_following?.title)
+        let channelTexts = UIStackView(arrangedSubviews: [channelNumberLabel, nextProgramRow])
         channelTexts.axis = .vertical
         channelTexts.spacing = 2
         let broadcasterRow = UIStackView(arrangedSubviews: [logoImageView, channelTexts])
@@ -834,39 +898,20 @@ final class LiveHLSPlayerViewController: UIViewController {
         statusLabel.font = .scaledSystemFont(ofSize: 12.5)
         statusLabel.numberOfLines = 0
 
-        // 次の番組 (NEXT): 見出し + 題名 + 時刻。
-        nextHeaderLabel.text = "NEXT"
-        nextHeaderLabel.textColor = AppPalette.text
-        nextHeaderLabel.font = .scaledSystemFont(ofSize: 12.5, weight: .bold)
-        nextTitleLabel.text = channel.program_following?.title
-        nextTitleLabel.textColor = AppPalette.text
-        nextTitleLabel.font = .scaledSystemFont(ofSize: 13.5)
-        nextTitleLabel.numberOfLines = 0
-        nextTimeLabel.text = channel.program_following.map { programTimeText($0) } ?? ""
-        nextTimeLabel.textColor = AppPalette.metaText
-        nextTimeLabel.font = .scaledSystemFont(ofSize: 12)
-        let hasNext = channel.program_following != nil
-        for label in [nextHeaderLabel, nextTitleLabel, nextTimeLabel] {
-            label.isHidden = !hasNext
-        }
-
         let infoStack = UIStackView(arrangedSubviews: [
             messageLabel, infoTitleLabel, broadcasterRow, descriptionLabel,
-            statusLabel, nextHeaderLabel, nextTitleLabel, nextTimeLabel,
+            statusLabel,
         ])
         infoStack.axis = .vertical
         infoStack.spacing = 12
         infoStack.isLayoutMarginsRelativeArrangement = true
         infoStack.layoutMargins = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
         infoStack.translatesAutoresizingMaskIntoConstraints = false
-        // 並びは従来の画面と同じ (題名 → 局の並び → 説明 →
-        // 勢い・視聴数 → NEXT)。
+        // 並びは従来の画面と同じ (題名 → 局の並び (NEXT はその
+        // 塊の中) → 説明 → 勢い・視聴数 → カード)。
         infoStack.setCustomSpacing(10, after: infoTitleLabel)
         infoStack.setCustomSpacing(12, after: broadcasterRow)
         infoStack.setCustomSpacing(16, after: statusLabel)
-        infoStack.setCustomSpacing(4, after: nextHeaderLabel)
-        infoStack.setCustomSpacing(2, after: nextTitleLabel)
-        infoStack.setCustomSpacing(16, after: nextTimeLabel)
         scrollView.addSubview(infoStack)
         NSLayoutConstraint.activate([
             infoStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
@@ -990,6 +1035,26 @@ final class LiveHLSPlayerViewController: UIViewController {
             settingsPanel.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
             overlayHeight,
         ]
+
+        // L字画面のクロップの調整パネル。設定パネルと全く同じ枠に
+        // 重ねて出す (枠の決まりは設定パネル側が持つ。従来の画面と
+        // 同じ作り)。
+        cropPanel.translatesAutoresizingMaskIntoConstraints = false
+        cropPanel.isHidden = true
+        cropPanel.clipsToBounds = true
+        cropPanel.onBack = { [weak self] in self?.closeCropPanel() }
+        cropPanel.onValuesChanged = { [weak self] values in
+            guard let self else { return }
+            SettingsStore.shared.lshapedScreenCrop = values
+            self.applyCropTransform()
+        }
+        view.addSubview(cropPanel)
+        NSLayoutConstraint.activate([
+            cropPanel.topAnchor.constraint(equalTo: settingsPanel.topAnchor),
+            cropPanel.bottomAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
+            cropPanel.leadingAnchor.constraint(equalTo: settingsPanel.leadingAnchor),
+            cropPanel.trailingAnchor.constraint(equalTo: settingsPanel.trailingAnchor),
+        ])
     }
 
     private func loadChannelLogo() {
@@ -1002,11 +1067,15 @@ final class LiveHLSPlayerViewController: UIViewController {
     }
 
     /// 番組の時刻表示 (従来の画面と同じ形)。
-    private func programTimeText(_ program: LiveProgram) -> String {
+    /// 操作の帯の左に出す、放送中の番組の時刻。帯はボタンの並びで
+    /// 幅が限られるため、日付を落として時刻だけの短い形にする
+    /// (日付つきの形では見切れてしまうため。ボタンの並びは
+    /// 押しつぶさない)。
+    private func bandTimeText(_ program: LiveProgram) -> String {
         guard let start = program.startDate, let end = program.endDate else {
             return program.timeRangeText
         }
-        return "\(TimeFormat.dateTime(start)) ～ \(TimeFormat.hourMinute(end))"
+        return "\(TimeFormat.hourMinute(start)) ～ \(TimeFormat.hourMinute(end))"
     }
 
     /// 時計の表示を今の状態に合わせる (1秒ごとにタイマーから呼ぶ)。
@@ -1934,9 +2003,14 @@ final class LiveHLSPlayerViewController: UIViewController {
         // 読み込みに失敗したら、黒い画面のままにせず従来の
         // 再生画面へ切り替える。
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-            guard item.status == .failed else { return }
             DispatchQueue.main.async {
-                self?.fallbackToStandardPlayer()
+                guard let self else { return }
+                // 映像の寸法が分かるようになったら、撮影ボタンの
+                // 出し分けも追いつかせる。
+                self.updateCaptureButton()
+                if item.status == .failed {
+                    self.fallbackToStandardPlayer()
+                }
             }
         }
         let player = AVPlayer(playerItem: item)
@@ -1947,6 +2021,10 @@ final class LiveHLSPlayerViewController: UIViewController {
         // (録画の AVPlayer 経路と同じ作り)。
         let layer = AVPlayerLayer(player: player)
         layer.videoGravity = .resizeAspect
+        // 音声のみの間は、つなぎ直して層を作り直しても映像を
+        // 出さない (従来の画面が繋ぎ直しのたびに映像なしで付ける
+        // のと同じ扱い)。
+        layer.isHidden = audioOnly
         videoContentView.playerLayer = layer
         playerLayer = layer
         setupPictureInPictureIfPossible(layer: layer)
@@ -1979,6 +2057,7 @@ final class LiveHLSPlayerViewController: UIViewController {
             }
         }
         updatePlayPauseButton()
+        updateCaptureButton()
         // 止めたままつなぎ直した場合は、始めてすぐ止める
         // (つなぎ直しの側で印を付ける)。
         if pauseAfterStart {
@@ -2052,6 +2131,7 @@ final class LiveHLSPlayerViewController: UIViewController {
         player = nil
         videoContentView.playerLayer = nil
         playerLayer = nil
+        updateCaptureButton()
     }
 
     // MARK: - 字幕
@@ -2068,12 +2148,19 @@ final class LiveHLSPlayerViewController: UIViewController {
     }
 
     /// 字幕を出すかどうかを、重ね物へ反映する (録画と同じく、
-    /// 設定の字幕表示に従う)。
+    /// 設定の字幕表示に従う)。音声のみの間は映像が出ていない
+    /// ので、字幕も出さない (従来の画面・録画と同じ)。
     private func applyCaptionDisplayState() {
-        captionOverlayView.isHidden = !SettingsStore.shared.showCaptions
+        captionOverlayView.isHidden = !SettingsStore.shared.showCaptions || audioOnly
         if !captionOverlayView.isHidden {
             refreshCaptions()
         }
+    }
+
+    /// 流れるコメントの出し分け。音声のみの間は映像が出ていない
+    /// ので、コメントも流さない (従来の画面・録画と同じ)。
+    private func applyCommentDisplayState() {
+        commentOverlay.setDisplayEnabled(SettingsStore.shared.showComments && !audioOnly)
     }
 
     /// 字幕の絵を、いまの再生位置に合わせて更新する。
@@ -2227,7 +2314,7 @@ final class LiveHLSPlayerViewController: UIViewController {
     @objc private func toggleComments() {
         SettingsStore.shared.showComments.toggle()
         updateCommentButton()
-        commentOverlay.setDisplayEnabled(SettingsStore.shared.showComments)
+        applyCommentDisplayState()
         scheduleHideControls()
     }
 
@@ -2246,9 +2333,11 @@ final class LiveHLSPlayerViewController: UIViewController {
 
     /// 小窓再生ボタンの出し分けと見た目を合わせる。
     /// 受け口がある (映像の層から小窓再生を用意できた) ときだけ出す。
+    /// 小窓再生は映像の層を出す仕組みのため、音声のみの間は
+    /// ボタンを出さない (録画と同じ扱い)。
     /// 絵は開始・終了とも同じ絵 (録画と同じ)。
     private func updatePiPButton() {
-        let available = pipController != nil
+        let available = pipController != nil && !audioOnly
         pipButton.isHidden = !available
         pipButton.setImage(
             UIImage.bundledTemplateIcon(named: "ic_dplayer_pip", pointSize: 24,
@@ -2272,12 +2361,14 @@ final class LiveHLSPlayerViewController: UIViewController {
     /// 対応していない端末では用意しない (ボタンも出ない)。
     /// アプリを閉じたときに自動で小窓になる動きは、今まで
     /// (AVPlayerViewController のとき) と同じになるよう、
-    /// 自動開始を有効にしておく。
+    /// 自動開始を有効にしておく。ただし音声のみの間は、映像の
+    /// 無い小窓が出てしまわないよう自動開始を止める (切り替えの
+    /// たびに toggleAudioOnly でも合わせ直す)。
     private func setupPictureInPictureIfPossible(layer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported(),
               let controller = AVPictureInPictureController(playerLayer: layer) else { return }
         controller.delegate = self
-        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
         pipController = controller
         updatePiPButton()
     }
@@ -2402,7 +2493,13 @@ final class LiveHLSPlayerViewController: UIViewController {
 
     /// 設定ボタンの受け口。開いていれば閉じ、閉じていれば開く。
     /// 開いている間も再生は背後で続く (画面遷移はしない)。
+    /// クロップの調整パネルが出ている間は、両方まとめて閉じる
+    /// (従来の画面と同じ)。
     @objc private func toggleSettingsPanel() {
+        if cropPanelOpen {
+            closeSettingsPanel()
+            return
+        }
         if settingsPanelOpen {
             closeSettingsPanel()
             return
@@ -2414,14 +2511,17 @@ final class LiveHLSPlayerViewController: UIViewController {
         setControlsVisible(true)
         if settingsPanelUsesBottomPlacement {
             // 下寄せは、下からせり上がる形で出し、後ろの暗い覆いは
-            // 薄く出しながら重ねる (従来の画面と同じ)。
+            // 薄く出しながら重ねる (従来の画面と同じ。クロップの
+            // 調整パネルも同じ枠のため一緒に動く)。
             view.layoutIfNeeded()
             let closed = CGAffineTransform(
                 translationX: 0, y: settingsPanelBottomClosedOffset)
             settingsPanel.transform = closed
+            cropPanel.transform = closed
             settingsCoverView.alpha = 0
             UIView.animate(withDuration: 0.25) {
                 self.settingsPanel.transform = .identity
+                self.cropPanel.transform = .identity
                 self.settingsCoverView.alpha = 1
                 self.view.layoutIfNeeded()
             }
@@ -2431,9 +2531,11 @@ final class LiveHLSPlayerViewController: UIViewController {
     }
 
     /// 設定パネルを閉じる (パネルの閉じるボタンからも呼ばれる)。
+    /// クロップの調整パネルが出ていれば一緒に閉じる。
     private func closeSettingsPanel() {
         guard settingsPanelOpen else { return }
         settingsPanelOpen = false
+        cropPanelOpen = false
         if settingsPanelUsesBottomPlacement {
             // 下寄せは下へ滑らせてから隠し、後ろの暗い覆いも一緒に
             // 薄く消す。滑り終わる前に開き直されたときは、隠す
@@ -2443,19 +2545,67 @@ final class LiveHLSPlayerViewController: UIViewController {
                 translationX: 0, y: settingsPanelBottomClosedOffset)
             UIView.animate(withDuration: 0.25, animations: {
                 self.settingsPanel.transform = closed
+                self.cropPanel.transform = closed
                 self.settingsCoverView.alpha = 0
             }, completion: { _ in
                 guard !self.settingsPanelOpen else { return }
+                self.cropPanel.isHidden = true
                 self.settingsPanel.isHidden = true
                 self.settingsCoverView.isHidden = true
                 self.settingsCoverView.alpha = 1
             })
         } else {
+            cropPanel.isHidden = true
             settingsPanel.isHidden = true
             applySettingsPanelPlacement()
             UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
         }
         scheduleHideControls()
+    }
+
+    /// パネルに出ている中身の高さ (クロップの調整パネルを重ねて
+    /// いる間はそちら。従来の画面と同じ)。
+    private var panelContentHeight: CGFloat {
+        cropPanelOpen ? cropPanel.contentHeight : settingsPanel.contentHeight
+    }
+
+    /// L字画面のクロップの調整パネルを開く (設定パネルに重ねる)。
+    /// スライダーを動かすと、その場で映像の切り取りが変わる
+    /// (パネル側の onValuesChanged から applyCropTransform が走る)。
+    private func openCropPanel() {
+        cropPanel.setValues(SettingsStore.shared.lshapedScreenCrop)
+        cropPanelOpen = true
+        cropPanel.isHidden = false
+        applySettingsPanelPlacement()
+        setControlsVisible(true)
+        scheduleHideControls()
+        UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+    }
+
+    /// クロップの調整パネルを閉じて、設定パネルに戻る。
+    private func closeCropPanel() {
+        guard cropPanelOpen else { return }
+        cropPanelOpen = false
+        cropPanel.isHidden = true
+        refreshSettingsPanelRows()
+        UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        scheduleHideControls()
+    }
+
+    /// L字画面のクロップを映像まわりへ反映する。映像・字幕・実況
+    /// コメントの重ね物へ同じ変形を掛け、一緒に切り取る。クロップ
+    /// が効いている間は映像の領域で範囲外を隠す (拡大した分が
+    /// 情報欄へはみ出さないように)。
+    /// データ放送の間は、文書側の画面 (映像の上に重なる Web の
+    /// 表示) と映像の位置がずれないよう、クロップを止める
+    /// (従来の画面と同じ)。
+    private func applyCropTransform() {
+        let values = SettingsStore.shared.lshapedScreenCrop
+        let effective = isDataBroadcastActive ? LShapedScreenCropValues.defaults : values
+        effective.applyTransform(to: videoContentView)
+        effective.applyTransform(to: captionOverlayView)
+        effective.applyTransform(to: commentOverlay)
+        videoArea.clipsToBounds = !effective.isIdentityTransform
     }
 
     /// 設定パネルの置き方を、画面の形に合わせて決め直す。
@@ -2471,15 +2621,18 @@ final class LiveHLSPlayerViewController: UIViewController {
             scrollTopToPanelConstraint?.isActive = false
             scrollTopToVideoConstraint?.isActive = true
             settingsPanel.transform = .identity
+            cropPanel.transform = .identity
             settingsCoverView.isHidden = true
             settingsCoverView.alpha = 1
             settingsPanel.layer.cornerRadius = 12
             settingsPanel.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
+            // クロップの調整パネルも同じ枠に重なるため、地を揃える。
+            cropPanel.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
             if settingsPanelOpen {
                 settingsPanelOverlayWidthConstraint?.constant =
                     min(480, view.bounds.width - 48)
                 settingsPanelOverlayHeightConstraint?.constant =
-                    min(settingsPanel.contentHeight, view.bounds.height * 0.8)
+                    min(panelContentHeight, view.bounds.height * 0.8)
                 NSLayoutConstraint.activate(settingsPanelOverlayConstraints)
             } else {
                 NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
@@ -2491,28 +2644,33 @@ final class LiveHLSPlayerViewController: UIViewController {
             scrollTopToPanelConstraint?.isActive = false
             scrollTopToVideoConstraint?.isActive = true
             settingsPanelBottomHeightConstraint?.constant =
-                min(settingsPanel.contentHeight, view.bounds.height * 0.62)
+                min(panelContentHeight, view.bounds.height * 0.62)
             NSLayoutConstraint.activate(settingsPanelBottomConstraints)
             settingsPanel.layer.cornerRadius = 0
             settingsPanel.backgroundColor = AppPalette.background
+            cropPanel.backgroundColor = AppPalette.background
             if settingsPanelOpen {
-                // 暗い覆い・設定パネルの順に前面へ出す。
+                // 暗い覆い・設定パネル・クロップの調整パネルの
+                // 順に前面へ出す。
                 settingsCoverView.isHidden = false
                 view.bringSubviewToFront(settingsCoverView)
                 view.bringSubviewToFront(settingsPanel)
+                view.bringSubviewToFront(cropPanel)
             }
         } else {
             settingsPanelBottomApplied = false
             NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
             NSLayoutConstraint.deactivate(settingsPanelBottomConstraints)
             settingsPanel.transform = .identity
+            cropPanel.transform = .identity
             settingsCoverView.isHidden = true
             settingsCoverView.alpha = 1
             settingsPanel.layer.cornerRadius = 0
             settingsPanel.backgroundColor = AppPalette.panel
+            cropPanel.backgroundColor = AppPalette.panel
             NSLayoutConstraint.activate(settingsPanelDockedConstraints)
             settingsPanelDockedHeightConstraint?.constant =
-                settingsPanelOpen ? min(settingsPanel.contentHeight, 336) : 0
+                settingsPanelOpen ? min(panelContentHeight, 336) : 0
             // 番組情報の上端は、開いている間だけパネルの下端へ付ける。
             scrollTopToVideoConstraint?.isActive = !settingsPanelOpen
             scrollTopToPanelConstraint?.isActive = settingsPanelOpen
@@ -2527,9 +2685,9 @@ final class LiveHLSPlayerViewController: UIViewController {
         }
     }
 
-    /// 設定パネルの中身。項目は、この画面で効くものだけに絞る
-    /// (画質・回線の区分・コメント表示・字幕表示)。状態の持ち方は
-    /// 従来の画面と同じ受け口へつなぐ。
+    /// 設定パネルの中身。並びと受け口は従来の生放送画面と同一
+    /// (画質・回線の区分・音声のみ・コメント表示・字幕表示・
+    /// キャプチャの保存先と字幕・L字画面のクロップ)。
     private func buildSettingsPanelRows() -> [PlayerSettingsPanelView.Row] {
         let store = SettingsStore.shared
         return [
@@ -2544,6 +2702,13 @@ final class LiveHLSPlayerViewController: UIViewController {
                     self.toggleProfile()
                     self.refreshSettingsPanelRows()
                 })),
+            .init(key: "audioOnly", title: "音声のみ再生", control: .toggle(
+                isOn: audioOnly,
+                onChange: { [weak self] on in
+                    guard let self, on != self.audioOnly else { return }
+                    self.toggleAudioOnly()
+                    self.refreshSettingsPanelRows()
+                })),
             .init(key: "comments", title: "実況コメント表示", control: .toggle(
                 isOn: store.showComments,
                 onChange: { [weak self] on in
@@ -2556,7 +2721,45 @@ final class LiveHLSPlayerViewController: UIViewController {
                     guard let self, on != SettingsStore.shared.showCaptions else { return }
                     self.toggleCaptions()
                 })),
+            .init(key: "captureSaveMode", title: "キャプチャの保存先", control: .value(
+                text: SyncedSettingsStore.shared.current.captureSaveMode.title,
+                menu: makeCaptureSaveModeMenu())),
+            .init(key: "captureCaptionMode", title: "キャプチャの字幕", control: .value(
+                text: SyncedSettingsStore.shared.current.captureCaptionMode.title,
+                menu: makeCaptureCaptionModeMenu())),
+            .init(key: "lshapedCrop", title: "L字画面のクロップ", control: .disclosure(
+                text: SettingsStore.shared.lshapedScreenCropEnabled ? "オン" : "オフ",
+                handler: { [weak self] in self?.openCropPanel() })),
         ]
+    }
+
+    /// キャプチャの保存先の選択肢 (同期設定 capture_save_mode)。
+    /// アプリでは端末内にも必ず残るため、ここで変わるのは
+    /// サーバーへも送るかどうか (従来の画面と同じ)。
+    private func makeCaptureSaveModeMenu() -> UIMenu {
+        let current = SyncedSettingsStore.shared.current.captureSaveMode
+        return UIMenu(children: CaptureSaveMode.allCases.map { mode in
+            UIAction(title: mode.title, state: mode == current ? .on : .off) { [weak self] _ in
+                var settings = SyncedSettingsStore.shared.current
+                settings.captureSaveMode = mode
+                SyncedSettingsStore.shared.update(settings)
+                self?.refreshSettingsPanelRows()
+            }
+        })
+    }
+
+    /// キャプチャの字幕の合成方法の選択肢 (同期設定
+    /// capture_caption_mode。従来の画面と同じ)。
+    private func makeCaptureCaptionModeMenu() -> UIMenu {
+        let current = SyncedSettingsStore.shared.current.captureCaptionMode
+        return UIMenu(children: CaptureCaptionMode.allCases.map { mode in
+            UIAction(title: mode.title, state: mode == current ? .on : .off) { [weak self] _ in
+                var settings = SyncedSettingsStore.shared.current
+                settings.captureCaptionMode = mode
+                SyncedSettingsStore.shared.update(settings)
+                self?.refreshSettingsPanelRows()
+            }
+        })
     }
 
     /// 画質の選択肢のメニュー (従来の画面と同じ作り)。
@@ -2608,6 +2811,118 @@ final class LiveHLSPlayerViewController: UIViewController {
         stopPlayback()
         startPlayback()
         refreshSettingsPanelRows()
+    }
+
+    /// 音声のみ: 映像の層だけを隠し、最小画質に切り替えて通信量を
+    /// 抑える。切ると元の画質に戻す (録画の AVPlayer 経路と同じ
+    /// 扱い)。操作の帯は映像の上に重なっているため、隠すのは
+    /// 映像の描画だけにする (帯ごと隠すと、止める操作も
+    /// できなくなる)。つなぎ直して層が作り直されても、隠した
+    /// 状態は play の側で引き継ぐ。
+    @objc private func toggleAudioOnly() {
+        audioOnly.toggle()
+        playerLayer?.isHidden = audioOnly
+        if audioOnly {
+            qualityBeforeAudioOnly = quality
+            switchQuality(SettingsStore.audioOnlyQuality)
+        } else {
+            switchQuality(qualityBeforeAudioOnly
+                ?? SettingsStore.shared.streamingQuality(media: .tv, profile: profile))
+            qualityBeforeAudioOnly = nil
+        }
+        // 音声のみの間はコメントを流さず、戻したら再開する。
+        applyCommentDisplayState()
+        // 字幕も同じく、音声のみの間は出さず、戻したら再開する。
+        applyCaptionDisplayState()
+        // 小窓再生は映像の層を出す仕組みのため、音声のみの間は
+        // ボタンを出さず、自動開始も止める (映像の無い小窓が
+        // 出てしまわないように)。
+        pipController?.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
+        updatePiPButton()
+        // 撮影は映像が得られないため、ボタンの出し分けも合わせる。
+        updateCaptureButton()
+    }
+
+    // MARK: - キャプチャ
+
+    /// 撮影できる状態かどうか。音声のみ・データ放送・小窓再生の
+    /// 間は映像が得られない (データ放送の間は字幕の置き場所も
+    /// 変わる) ため対象外にする。撮影の間も再生は止めない
+    /// (従来の生放送画面と同じ条件に、録画の AVPlayer 経路の
+    /// 小窓再生の除外を足したもの)。
+    private var canCaptureVideo: Bool {
+        guard !audioOnly, !isDataBroadcastActive, !captureController.isCapturing,
+              !pipInProgress else { return false }
+        return (player?.currentItem?.presentationSize.width ?? 0) > 0
+    }
+
+    private func updateCaptureButton() {
+        let enabled = canCaptureVideo
+        captureButton.isEnabled = enabled
+        captureButton.alpha = enabled ? 1 : 0.35
+    }
+
+    /// 映像の上に知らせを出して、少し経ったら消す。
+    private func showCaptureNotice(_ text: String) {
+        captureNoticeLabel.text = text
+        captureNoticeDismissWork?.cancel()
+        UIView.animate(withDuration: 0.2) { self.captureNoticeView.alpha = 1 }
+        let work = DispatchWorkItem { [weak self] in
+            UIView.animate(withDuration: 0.3) { self?.captureNoticeView.alpha = 0 }
+        }
+        captureNoticeDismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    @objc private func captureVideo() {
+        guard canCaptureVideo else { return }
+        let capturedAt = Date()
+        // 番組情報は放送中の番組から作る。番組が無い局では、
+        // 局名だけを題名にして時刻は撮影時刻で受ける
+        // (従来の生放送画面と同じ)。
+        let metadata: CaptureMetadata
+        if let program = channel.program_present {
+            let position = program.startDate.map {
+                max(0, capturedAt.timeIntervalSince($0))
+            } ?? 0
+            metadata = CaptureMetadata(
+                capturedAt: capturedAt, playbackPosition: position,
+                networkID: channel.network_id, serviceID: channel.service_id,
+                eventID: nil, title: program.title,
+                description: program.description,
+                startTime: program.start_time, endTime: program.end_time,
+                duration: program.duration ?? 0)
+        } else {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let now = formatter.string(from: capturedAt)
+            metadata = CaptureMetadata(
+                capturedAt: capturedAt, playbackPosition: 0,
+                networkID: channel.network_id, serviceID: channel.service_id,
+                eventID: nil, title: channel.name, description: nil,
+                startTime: now, endTime: now, duration: 0)
+        }
+        // 映像は再生中の項目から取り出す (録画の AVPlayer 経路と
+        // 同じ取り出し口。VideoCaptureController が項目へ映像出力を
+        // 一時的に付けて1コマを得る)。つなぎ直しで項目が替わって
+        // いたら、結果は捨てる。
+        let item = player?.currentItem
+        let request = VideoCaptureController.Request(
+            playerItem: item,
+            caption: SettingsStore.shared.showCaptions
+                ? captionEngine.currentCaptionImage : nil,
+            superimpose: captionEngine.currentSuperimposeImage,
+            metadata: metadata, capturedAt: capturedAt,
+            channelName: channel.name,
+            videoID: nil, filePosition: 0,
+            isCurrent: { [weak self] in
+                guard let self else { return false }
+                return self.player?.currentItem === item
+                    && !self.isDataBroadcastActive
+                    && !self.pipInProgress
+            })
+        captureController.capture(request)
+        updateCaptureButton()
     }
 
     // MARK: - データ放送
@@ -2738,6 +3053,9 @@ final class LiveHLSPlayerViewController: UIViewController {
         ]
         NSLayoutConstraint.activate(bmlConstraints)
         isDataBroadcastActive = true
+        // データ放送の間はクロップを止める (文書側の画面と映像の
+        // 位置がずれないように。従来の画面と同じ)。
+        applyCropTransform()
         dataBroadcastLoaded = false
         dataBroadcastStartFailed = false
         // 開始の用意を待つ間も、リモコンの読み込み中の表示を出す。
@@ -2795,6 +3113,8 @@ final class LiveHLSPlayerViewController: UIViewController {
         dataBroadcastOverlay = nil
         // データ放送を閉じたら、字幕は映像全体の表示に戻す。
         captionOverlayView.displayRectFractions = nil
+        // 止めている間止めていたクロップを、設定どおりに戻す。
+        applyCropTransform()
         updateRemotePanelState()
     }
 
@@ -3512,6 +3832,8 @@ extension LiveHLSPlayerViewController: AVPictureInPictureControllerDelegate {
     ) {
         pipInProgress = true
         updatePiPButton()
+        // 小窓再生の間は撮影できないため、ボタンの出し分けも合わせる。
+        updateCaptureButton()
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(
@@ -3519,6 +3841,7 @@ extension LiveHLSPlayerViewController: AVPictureInPictureControllerDelegate {
     ) {
         pipInProgress = false
         updatePiPButton()
+        updateCaptureButton()
         // 小窓再生の最中に画面を離れていて、画面へ戻る形で終わら
         // なかった場合は、遅らせていた後片付けをここで行う
         // (録画と同じ扱い)。画面へ戻っていた場合は、戻す側で印を
@@ -3539,6 +3862,7 @@ extension LiveHLSPlayerViewController: AVPictureInPictureControllerDelegate {
     ) {
         pipInProgress = false
         updatePiPButton()
+        updateCaptureButton()
         messageLabel.text = "小窓再生を開始できませんでした。"
     }
 
