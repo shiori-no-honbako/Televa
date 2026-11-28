@@ -538,10 +538,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         tableView.delegate = self
         tableView.register(VideoCell.self, forCellReuseIdentifier: VideoCell.reuseID)
         tableView.register(SeriesRowCell.self, forCellReuseIdentifier: SeriesRowCell.reuseID)
-        // 行の高さは行の中身 (題名・説明の行数) に合わせて自動で決める。
-        // 推定値は Web 版カードのスマホ縦の intrinsic height (115px) + 面の上の間隔 (10px)。
+        // 行の高さは行の中身 (題名の行数) に合わせて自動で決める。
+        // 推定値は、大きいサムネイル (幅なりの 16:9) + 題名・局と
+        // 日時の行 + 上の間隔の概算。
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 125
+        tableView.estimatedRowHeight = 300
         tableView.backgroundColor = AppPalette.background
         tableView.separatorStyle = .none
         // 一覧の下端にもカード間隔と同じ余白を置く。
@@ -1793,7 +1794,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         }
         let cell = tableView.dequeueReusableCell(withIdentifier: VideoCell.reuseID, for: indexPath) as! VideoCell
         let program = programs[indexPath.row]
-        cell.configure(with: program)
+        // 録画一覧の行は YouTube 式に簡素化し、説明文は出さない。
+        cell.configure(with: program, showsDescription: false)
         // 一覧全体で1枚の面にする (Web 版の録画一覧の組み方)。
         cell.configureGroupPosition(
             VideoCell.groupPosition(row: indexPath.row, count: programs.count))
@@ -1808,11 +1810,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         cell.configureCardMenu(isSelectionMode ? nil : { [weak self] in
             self?.cardMenu(for: program)
         })
-        // マイリストのボタン (Web 版のカードと同じ)。選択中は出さない。
-        cell.configureMylistButton(
-            style: isSelectionMode ? nil : .toggle,
-            inMylist: SyncedSettingsStore.shared.isInMylist(videoID: program.id),
-            onTap: { [weak self] in self?.toggleMylist(program: program) })
+        // マイリストの操作は「⋮」メニューの中へ移したため、
+        // セル上の独立したボタンは出さない (選択中も同じ)。
+        cell.configureMylistButton(style: nil)
         loadThumbnail(for: program, into: cell)
         // 局ロゴはキャッシュにあればその場で出し、無ければ行ごとに後から読み込む
         // (一覧の表示をロゴの取得で待たせない)。
@@ -2197,14 +2197,15 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
 
     /// カードの「⋮」ボタンのメニュー。並びは Web 版のカードの
-    /// メニューに寄せる: 「録画ファイル情報を表示」「視聴済みに
-    /// する」「ダウンロード」(オフライン再生用)「メタデータを
-    /// 再解析」「保護する／外す」(拡張版だけ)「ゴミ箱に移動する」
-    /// (拡張版かつ管理者のときだけ、録画中と保護中は押せない)。
-    /// マイリストへの追加・削除は、Web 版と同じくカード上の
-    /// ボタンの方へ一本化し、このメニューには出さない。
+    /// メニューに寄せる: 「録画ファイル情報を表示」「マイリストに
+    /// 追加する／から削除する」「視聴済みにする」「ダウンロード」
+    /// (オフライン再生用)「メタデータを再解析」「保護する／外す」
+    /// (拡張版だけ)「ゴミ箱に移動する」(拡張版かつ管理者のときだけ、
+    /// 録画中と保護中は押せない)。
+    /// マイリストへの追加・削除は、以前はカード上の独立した
+    /// ボタンだったが、行の簡素化に合わせてこのメニューへ移した。
     /// 中身はボタンが押されるたびに作り直すので、その時点の状態
-    /// (管理者かどうかなど) がそのまま出る。
+    /// (管理者かどうか、マイリストに入っているかなど) がそのまま出る。
     private func cardMenu(for program: RecordedProgram) -> UIMenu {
         var actions: [UIMenuElement] = []
         actions.append(UIAction(
@@ -2212,6 +2213,15 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             image: UIImage.cardMenuIcon(named: "ic_menu_info", fallbackSystemName: "info.circle")
         ) { [weak self] _ in
             self?.presentRecordedFileInfo(program: program)
+        })
+        let inMylist = SyncedSettingsStore.shared.isInMylist(videoID: program.id)
+        actions.append(UIAction(
+            title: inMylist ? "マイリストから削除する" : "マイリストに追加する",
+            image: UIImage.cardMenuIcon(
+                named: inMylist ? "ic_mylist_check" : "ic_mylist_plus",
+                fallbackSystemName: inMylist ? "bookmark.fill" : "bookmark")
+        ) { [weak self] _ in
+            self?.toggleMylist(program: program)
         })
         if !program.isRecording, (program.watched_ratio ?? 0) < 1 {
             actions.append(UIAction(
@@ -2275,8 +2285,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// マイリストへの追加・削除を切り替える。マイリストは視聴履歴と揃えて、
     /// ログイン中かつ「設定をデバイス間で同期する」がオンのときだけ働く。
     /// その条件を満たさないときは切り替えず、案内を出す。
-    /// 切り替えたあとは、表示中のカードのマイリストのボタンだけを
-    /// 出し直す (一覧全体の読み直しはしない)。
+    /// 切り替えは「⋮」メニューから呼ばれる。メニューの中身は
+    /// 開くたびに作り直されるため、切り替えたあとの出し直しは要らない。
     private func toggleMylist(program: RecordedProgram) {
         guard SyncedSettingsStore.isSyncEnabled else {
             let loggedIn = SettingsStore.shared.isLoggedIn
@@ -2299,21 +2309,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             // (古い控えで切り替えると、別の登録を巻き戻しかねないため)。
             _ = await SyncedSettingsStore.shared.refreshFromServer()
             SyncedSettingsStore.shared.toggleMylist(videoID: program.id)
-            self?.refreshVisibleMylistButtons()
-        }
-    }
-
-    /// 表示中のカードのマイリストのボタンを、今の状態で出し直す。
-    private func refreshVisibleMylistButtons() {
-        for cell in tableView.visibleCells {
-            guard let videoCell = cell as? VideoCell,
-                  let indexPath = tableView.indexPath(for: videoCell),
-                  programs.indices.contains(indexPath.row) else { continue }
-            let program = programs[indexPath.row]
-            videoCell.configureMylistButton(
-                style: isSelectionMode ? nil : .toggle,
-                inMylist: SyncedSettingsStore.shared.isInMylist(videoID: program.id),
-                onTap: { [weak self] in self?.toggleMylist(program: program) })
         }
     }
 
@@ -3187,18 +3182,11 @@ final class VideoCell: UITableViewCell {
         durationBadgeTrailingConstraint = durationBadge.trailingAnchor.constraint(
             equalTo: thumbnailView.trailingAnchor, constant: -4)
         durationBadgeTrailingConstraint?.isActive = true
-        // 「⋮」ボタンの縦位置を決めるための案内。カードの高さの 65% の
-        // 位置を案内の下端にし、ボタンの中央をそこへ合わせる
-        // (Web 版のメニューボタンの top: 65% に相当)。
-        let menuPositionGuide = UILayoutGuide()
-        cardView.addLayoutGuide(menuPositionGuide)
+        // 「⋮」ボタンは、題名の行の右端に置く (YouTube の行と同じ
+        // 置き方)。ボタンの中央を、本文の先頭である題名の中央に
+        // 合わせる。
         NSLayoutConstraint.activate([
-            menuPositionGuide.topAnchor.constraint(equalTo: cardView.topAnchor),
-            menuPositionGuide.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-            menuPositionGuide.widthAnchor.constraint(equalToConstant: 0),
-            menuPositionGuide.heightAnchor.constraint(
-                equalTo: cardView.heightAnchor, multiplier: 0.86),
-            menuButton.centerYAnchor.constraint(equalTo: menuPositionGuide.bottomAnchor),
+            menuButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
         ])
         // マイリストのボタンの縦位置を決めるための案内。カードの
         // 高さの 38% の位置を案内の下端にし、ボタンの中央をそこへ
@@ -3665,7 +3653,12 @@ final class VideoCell: UITableViewCell {
         onTrashDelete?()
     }
 
-    func configure(with program: RecordedProgram) {
+    /// セルに番組を出す。showsDescription は一覧ごとの出し分けで、
+    /// 録画一覧では false にし、説明文を行に出さない (YouTube の
+    /// 行と同じく、行にはサムネイル・題名・局と日時の行・「⋮」
+    /// メニューだけを出す。説明文は、再生画面の情報欄では
+    /// 従来どおり読める)。
+    func configure(with program: RecordedProgram, showsDescription: Bool = true) {
         thumbnailProgramID = program.id
         // 題名の [字] [再] などは、Web 版の録画カードと同じくピンク地の印に
         // 描き分ける (再生画面の情報欄と同じ部品を使う)。
@@ -3715,7 +3708,7 @@ final class VideoCell: UITableViewCell {
                     .paragraphStyle: paragraph,
                 ])
         }
-        descriptionLabel.isHidden = description.isEmpty
+        descriptionLabel.isHidden = !showsDescription || description.isEmpty
         // 状態ピル (右上)。録画中 → 解析失敗 → 一部のみ録画 の優先順は Web 版どおり。
         if program.isRecording {
             statusBadge.attributedText = Self.recordingStatusText
