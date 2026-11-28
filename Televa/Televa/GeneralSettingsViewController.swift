@@ -43,6 +43,8 @@ final class GeneralSettingsViewController: SettingsDetailViewController, UITextF
     private var maxCountIsSaving = false
     private let panelTabButton = RippleButton()
     private let hashtagPositionButton = RippleButton()
+    /// 再生画面の時計の表示範囲の選択ボタン (端末だけに保存)。
+    private let clockScopeButton = RippleButton()
     /// パネルのタブの出し分け (タブごと、端末だけに保存)。
     /// 追加タブ (シリーズ・Twitter) の切り替えは、拡張オプションの
     /// 画面の中に置く (段階的な公開の解放が済んだ端末でのみ出る)。
@@ -86,7 +88,8 @@ final class GeneralSettingsViewController: SettingsDetailViewController, UITextF
 
     private func buildItems() {
         for button in [seekBackwardButton, seekForwardButton, playbackRateButton,
-                       resumeRewindButton, panelTabButton, hashtagPositionButton] {
+                       resumeRewindButton, panelTabButton, hashtagPositionButton,
+                       clockScopeButton] {
             styleSelectButton(button)
         }
         // 保持件数は Web 版と同じく数値の直接入力。キーボードの上に
@@ -178,6 +181,7 @@ final class GeneralSettingsViewController: SettingsDetailViewController, UITextF
             itemGroup(title: "録画番組の再生中に元の放送時刻を表示する", field: makeSwitchRow(
                 text: "オンにすると、録画番組の再生中に現在時刻ではなく、元の放送時刻を再生位置に合わせて表示します。デフォルトはオフです。元の放送時刻が表示されているときは、タイムシフト再生中であることを示すアイコンが時刻の左側に表示されます。",
                 toggle: originalTimeSwitch)),
+            itemGroup(title: "再生画面の時計を表示する範囲", field: clockScopeButton),
             makeDivider(),
             itemGroup(title: "ビデオをみるときにデフォルトで表示されるパネルのタブ", field: panelTabButton),
             itemGroup(title: "パネルのタブの表示", field: panelTabVisibilityField),
@@ -225,6 +229,30 @@ final class GeneralSettingsViewController: SettingsDetailViewController, UITextF
         updateHashtagPositionButton(selected: synced.tweetHashtagPosition)
         channelTabSwitch.isOn = store.panelShowChannelTab
         commentTabSwitch.isOn = store.panelShowCommentTab
+        updateClockScopeButton()
+    }
+
+    /// 時計の表示範囲の選択ボタンの表示とメニューを、保存値に
+    /// 合わせて作り直す。
+    private func updateClockScopeButton() {
+        let selected = SettingsStore.shared.playerClockScope
+        clockScopeButton.setTitle(Self.clockScopeTitle(selected), for: .normal)
+        clockScopeButton.menu = UIMenu(children: SettingsStore.PlayerClockScope.allCases.map { scope in
+            UIAction(title: Self.clockScopeTitle(scope),
+                     state: scope == selected ? .on : .off) { [weak self] _ in
+                SettingsStore.shared.playerClockScope = scope
+                self?.reloadValues()
+            }
+        })
+    }
+
+    private static func clockScopeTitle(_ scope: SettingsStore.PlayerClockScope) -> String {
+        switch scope {
+        case .both: return "両方"
+        case .liveOnly: return "生放送のみ"
+        case .recordedOnly: return "録画のみ"
+        case .none: return "表示しない"
+        }
     }
 
     @objc private func channelTabChanged() {

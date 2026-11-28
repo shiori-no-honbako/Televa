@@ -247,6 +247,9 @@ final class SettingsStore {
         static let panelShowChannelTab = "viewer_panel_show_channel_tab"
         static let panelShowCommentTab = "viewer_panel_show_comment_tab"
         static let panelShowTwitterTab = "viewer_panel_show_twitter_tab"
+        // 再生画面の操作の帯に出す時計の表示範囲。端末ごとに持つ
+        // 設定で、デバイス間同期の対象にはしない。既定は両方。
+        static let playerClockScope = "viewer_player_clock_scope"
         // Twitter タブで最後に選んだ連携アカウントのスクリーンネーム。
         // 端末ごとに持つ控えで、デバイス間同期の対象にはしない。
         static let twitterPanelScreenName = "viewer_twitter_panel_screen_name"
@@ -1140,6 +1143,24 @@ final class SettingsStore {
             return defaults.bool(forKey: Key.panelShowChannelTab)
         }
         set { defaults.set(newValue, forKey: Key.panelShowChannelTab) }
+    }
+
+    /// 再生画面の操作の帯に出す時計の表示範囲。
+    enum PlayerClockScope: String, CaseIterable {
+        case both
+        case liveOnly
+        case recordedOnly
+        case none
+    }
+
+    /// 時計の表示範囲。キーが無いときは既定の「両方」で受ける。
+    var playerClockScope: PlayerClockScope {
+        get {
+            guard let raw = defaults.string(forKey: Key.playerClockScope),
+                  let scope = PlayerClockScope(rawValue: raw) else { return .both }
+            return scope
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.playerClockScope) }
     }
 
     /// コメントタブ (録画再生・生放送の両方) を出すか。

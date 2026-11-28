@@ -58,15 +58,13 @@ final class LivePlayerViewController: UIViewController {
     /// 全画面のときだけ出す。
     private let fsTopGradient = GradientView(direction: .top)
     private let fsTopBar = UIStackView()
-    /// 映像の右上の時計 (本家 Web の再生画面でヘッダーの右端に出る
-    /// もの)。操作帯と一緒に透明度で出し入れする。生放送では
+    /// 操作の帯の右端に出す時計 (時:分:秒のみ)。出す範囲は端末の
+    /// 設定「再生画面の時計を表示する範囲」で決まる。生放送では
     /// 放送時の時刻と現在時刻が同じため、常に現在時刻を出す
     /// (同期設定の「元の放送時刻を再生位置に合わせて表示」は
     /// 録画側だけに効く)。
     private let clockLabel = UILabel()
     private var clockTimer: Timer?
-    /// 全画面の上部帯の右端の決まり。時計の幅に合わせて引く。
-    private var fsTopBarTrailingConstraint: NSLayoutConstraint?
     private let fsNameLabel = UILabel()
     private let fsExitButton = RippleButton()
     /// 映像の右下に重ねる全画面ボタン (Web 版と同じ置き場所のアイコン)。
@@ -635,12 +633,16 @@ final class LivePlayerViewController: UIViewController {
             captureNoticeLabel.leadingAnchor.constraint(equalTo: captureNoticeView.leadingAnchor, constant: 12),
             captureNoticeLabel.trailingAnchor.constraint(equalTo: captureNoticeView.trailingAnchor, constant: -12),
         ])
-        let controlsRow = UIStackView(arrangedSubviews: [liveTimeLabel, UIView(), restartButton, captureButton, captionButton, commentButton, settingsButton, fullscreenEnterButton])
+        let controlsRow = UIStackView(arrangedSubviews: [liveTimeLabel, UIView(), restartButton, captureButton, captionButton, commentButton, settingsButton, fullscreenEnterButton, clockLabel])
         controlsRow.axis = .horizontal
         // 本家はボタンの箱 (40pt) がそのまま並んで間隔を決める
         // ため、並び自体の間隔は置かない。
         controlsRow.spacing = 0
         controlsRow.alignment = .center
+        // 帯の右端の時計。全画面でも操作の帯と一緒に出る。
+        controlsRow.setCustomSpacing(10, after: fullscreenEnterButton)
+        clockLabel.font = .scaledMonospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        clockLabel.textColor = AppPalette.text
         controlsRow.translatesAutoresizingMaskIntoConstraints = false
 
         bottomGradient.translatesAutoresizingMaskIntoConstraints = false
@@ -709,9 +711,6 @@ final class LivePlayerViewController: UIViewController {
         fsTopBar.translatesAutoresizingMaskIntoConstraints = false
         fsTopBar.isHidden = true
         videoArea.addSubview(fsTopBar)
-        let fsTopBarTrailing = fsTopBar.trailingAnchor.constraint(
-            equalTo: videoArea.safeAreaLayoutGuide.trailingAnchor, constant: -12)
-        fsTopBarTrailingConstraint = fsTopBarTrailing
         NSLayoutConstraint.activate([
             fsTopGradient.topAnchor.constraint(equalTo: videoArea.topAnchor),
             fsTopGradient.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
@@ -719,27 +718,11 @@ final class LivePlayerViewController: UIViewController {
             fsTopGradient.heightAnchor.constraint(equalToConstant: 66),
             fsTopBar.topAnchor.constraint(equalTo: videoArea.safeAreaLayoutGuide.topAnchor, constant: 8),
             fsTopBar.leadingAnchor.constraint(equalTo: videoArea.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            fsTopBarTrailing,
+            fsTopBar.trailingAnchor.constraint(equalTo: videoArea.safeAreaLayoutGuide.trailingAnchor, constant: -12),
         ])
 
-        // 映像の右上の時計。置き場所は全画面の上部帯の右端にそろえる。
-        // 書式は本家 Web に合わせ、縦向きは年月日+時刻、横向きは時:分:秒。
-        clockLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
-        clockLabel.textColor = .white
-        clockLabel.layer.shadowColor = UIColor.black.cgColor
-        clockLabel.layer.shadowOpacity = 0.55
-        clockLabel.layer.shadowRadius = 2.5
-        clockLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
-        clockLabel.textAlignment = .right
-        clockLabel.translatesAutoresizingMaskIntoConstraints = false
-        videoArea.addSubview(clockLabel)
-        NSLayoutConstraint.activate([
-            clockLabel.topAnchor.constraint(
-                equalTo: videoArea.safeAreaLayoutGuide.topAnchor, constant: 8),
-            clockLabel.trailingAnchor.constraint(
-                equalTo: videoArea.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            clockLabel.heightAnchor.constraint(equalToConstant: 44),
-        ])
+        // 操作の帯の右端の時計 (並びへの組み込みは操作帯の組み立て
+        // 側)。1秒ごとに表示を合わせる。
         updateClockLabel()
         clockTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.updateClockLabel()
@@ -2050,22 +2033,16 @@ final class LivePlayerViewController: UIViewController {
     }
 
     /// 時計の表示を今の状態に合わせる (1秒ごとにタイマーから呼ぶ)。
-    /// 生放送では放送時の時刻と現在時刻が同じため、常に現在時刻。
-    /// 書式は本家 Web と同じく、横向きは時:分:秒、縦向きは
-    /// 年月日+時刻。全画面では上部帯の局名が時計の下に入らないよう、
-    /// 帯の右端を時計の幅の分だけ手前に止める。
+    /// 表示範囲の設定が生放送を含まないときは隠す。生放送では
+    /// 放送時の時刻と現在時刻が同じため、常に現在時刻。
+    /// 書式は時:分:秒のみ (年月日は出さない)。
     private func updateClockLabel() {
+        let scope = SettingsStore.shared.playerClockScope
+        clockLabel.isHidden = !(scope == .both || scope == .liveOnly)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = view.bounds.width > view.bounds.height
-            ? "HH:mm:ss" : "yyyy/MM/dd HH:mm"
+        formatter.dateFormat = "HH:mm:ss"
         clockLabel.text = TimeFormat.apply28HourClock(formatter.string(from: Date()))
-        if isFullscreen {
-            fsTopBarTrailingConstraint?.constant =
-                -(12 + clockLabel.intrinsicContentSize.width + 12)
-        } else {
-            fsTopBarTrailingConstraint?.constant = -12
-        }
     }
 
     private func setControlsVisible(_ visible: Bool) {
@@ -2080,8 +2057,6 @@ final class LivePlayerViewController: UIViewController {
             // (全画面でないときは隠したままなので、透明度は効かない)。
             self.fsTopGradient.alpha = visible ? 1 : 0
             self.fsTopBar.alpha = visible ? 1 : 0
-            // 右上の時計も、操作帯と一緒に透明度で出し入れする。
-            self.clockLabel.alpha = visible ? 1 : 0
             // 全画面の間は、リモコンの浮きボタンも操作類と一緒に
             // 出し入れする (通常画面では常に出したまま)。
             if self.isFullscreen {
