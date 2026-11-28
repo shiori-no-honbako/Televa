@@ -69,9 +69,10 @@ enum LivePlayerFactory {
 /// 映像の下の番組情報とチャンネル/コメント/Twitter のパネルは、
 /// 従来の再生画面 (VLCKit) と同じ形で持つ。字幕は、録画の
 /// fMP4 経路と同じく、再生部品の受け取り口 (メタデータ) から
-/// 受けて映像の上に重ねて出す。操作帯は
+/// 受けて映像の上に重ねて出す。データ放送も、従来の画面と同じ
+/// 材料の口・同じリモコンで出す。操作帯は
 /// AVPlayerViewController 自前のものを使うため、従来の画面にある
-/// 独自の操作帯・全画面・再生中の設定パネル・データ放送は
+/// 独自の操作帯・全画面・再生中の設定パネルは
 /// この画面には無い (違いは報告書に明記)。
 /// 読み込みに失敗したときは、従来の再生画面へ自動で切り替える。
 final class LiveHLSPlayerViewController: UIViewController {
@@ -221,6 +222,56 @@ final class LiveHLSPlayerViewController: UIViewController {
     /// 字幕の表示を再生位置に追随させるための、進み具合の見張り。
     private var captionTimeObserver: Any?
 
+    // MARK: - データ放送 (重ね合わせ)
+
+    /// リモコンの浮きボタン (情報欄の右下に浮かせ、押すとリモコンの
+    /// パネルが出る。従来の画面と同じ置き場所)。
+    /// 設定でデータ放送機能がオフのときは出さない。
+    private let remoteFloatingButton = RippleButton()
+    private var dataBroadcastOverlay: DataBroadcastOverlay?
+    private var isDataBroadcastActive = false
+    /// 知らせ欄にデータ放送の状態を出しているかどうか。
+    private var showingDataBroadcastStatus = false
+    /// 「データ」を押して開始したとき、常駐文書が開けたところで
+    /// データボタンの合図 (20) を送るための控え。
+    private var pendingDataKey = false
+    /// 常駐文書まで開けたかどうか (読み込み中かどうかの判定に使う)。
+    private var dataBroadcastLoaded = false
+    /// 開始が失敗したままかどうか。失敗のままなら、次の「データ」で
+    /// 作り直して開始し直す。
+    private var dataBroadcastStartFailed = false
+    /// リモコンのパネル (従来の画面と同じ顔ぶれ) と、その後ろの幕。
+    /// 置き場所は出すたびに決める (縦向きでは映像の下、横向きでは
+    /// 右端) ため、置き場所の決まりは控えに分けて付け替える。
+    private var remoteBackdrop: UIView?
+    private var remotePanel: UIView?
+    private var remotePlacementConstraints: [NSLayoutConstraint] = []
+    /// リモコンのパネルをドラッグで動かした量 (置き場所の決まりからの
+    /// ずらし)。置き場所の種類が替わるか、回転で既定へ戻す。
+    private var remotePanelDragOffset = CGPoint.zero
+    /// ずらしが属する置き場所の種類 (ドラッグの控え)。
+    private var remotePanelDragMode: RemotePanelMode?
+    /// ドラッグを始めた時点のずらし (移動量を足すための控え)。
+    private var remotePanelDragStartOffset = CGPoint.zero
+    /// ドラッグの指が触れ始めた場所 (パネルの中での位置の控え)。
+    /// ボタンの上で始まった指をドラッグにしないための判定に使う。
+    private var remotePanelDragTouchStart: CGPoint?
+    /// リモコンのパネルのドラッグのしぐさ。
+    private var remotePanelPanGesture: UIPanGestureRecognizer?
+    /// 前回の配置時点の画面の大きさ (回転の検出用)。
+    private var remotePanelLayoutSize = CGSize.zero
+    private var remoteSpinner: UIActivityIndicatorView?
+    /// 双方向の通信中かどうか (つなぎからの知らせで切り替わる)。
+    /// リモコンの読み込み中のぐるぐるの判定に使う。
+    private var dataBroadcastNetworkBusy = false
+    /// 「データ」以外のデータ放送キー (十字・戻る・色・数字) の置き場。
+    /// 始まっていない間と読み込み中は薄くして押せなくする
+    /// (従来の画面と同じ見せ方)。
+    private var remoteDimmableViews: [UIView] = []
+    /// 重ね合わせを映像の領域へ固定する決まり (制約) の控え。
+    /// 止めるときに外すために持つ (置き場所自体は変えない)。
+    private var bmlConstraints: [NSLayoutConstraint] = []
+
     init(channel: LiveChannel) {
         self.channel = channel
         // 画質と回線の区分の決め方は、従来の再生画面と同じ。
@@ -253,6 +304,8 @@ final class LiveHLSPlayerViewController: UIViewController {
         navigationController?.setNavigationBarHidden(true, animated: animated)
         // 字幕の出し分けを、設定の変更に追いつかせる。
         applyCaptionDisplayState()
+        // データ放送の入り口の出し分けを、設定の変更に追いつかせる。
+        refreshDataBroadcastAvailability()
         // パネルのカードの出し分けを、設定の変更に追いつかせる。
         let selectedBeforeRefresh = selectedPanelTab
         refreshPanelCards()
@@ -288,7 +341,10 @@ final class LiveHLSPlayerViewController: UIViewController {
         super.viewDidDisappear(animated)
         // この画面を離れるときだけ止める (別の画面を上に重ねた
         // ときは止めない)。コメントの接続も一緒に止める。
+        // データ放送も、離れるときに止める (従来の画面と同じ)。
         if isMovingFromParent || isBeingDismissed {
+            hideRemotePanelImmediately()
+            stopDataBroadcast()
             stopPlayback()
             commentSession?.stop()
             commentSession = nil
@@ -311,6 +367,14 @@ final class LiveHLSPlayerViewController: UIViewController {
             let target = max(120, min(ideal, available))
             if abs(heightConstraint.constant - target) > 0.5 {
                 heightConstraint.constant = target
+            }
+        }
+        // 画面の大きさが変わったら (回転)、リモコンのパネルの
+        // ドラッグのずらしは既定へ戻す (従来の画面と同じ)。
+        if view.bounds.size != remotePanelLayoutSize {
+            remotePanelLayoutSize = view.bounds.size
+            if remotePanelDragOffset != .zero {
+                resetRemotePanelDragOffset()
             }
         }
     }
@@ -597,6 +661,43 @@ final class LiveHLSPlayerViewController: UIViewController {
         infoStack.addArrangedSubview(twitterCard)
         infoStack.setCustomSpacing(16, after: channelCard)
         infoStack.setCustomSpacing(16, after: commentCard)
+
+        // MARK: データ放送の入り口 (リモコンの浮きボタンとパネル)
+        // 浮きボタンは情報欄の右下に浮かせる (従来の画面と同じ:
+        // 48x48 の円、地は panel、余白 16、置き場所は安全領域の
+        // 下端から 66 上)。押すとリモコンのパネルが出る。データ放送の
+        // 開始はパネルの「データ」ボタンから行う (テレビで dボタンを
+        // 押して開くのと同じ入り口)。パネル本体は buildRemotePanel()
+        // で作る。設定でデータ放送機能がオフのときは、入り口自体を
+        // 出さない。
+        remoteFloatingButton.setImage(
+            UIImage(systemName: "appletvremote.gen4.fill",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 25))
+                ?? UIImage(systemName: "tv", withConfiguration: UIImage.SymbolConfiguration(pointSize: 25)),
+            for: .normal
+        )
+        remoteFloatingButton.tintColor = AppPalette.text
+        remoteFloatingButton.backgroundColor = AppPalette.panel
+        remoteFloatingButton.layer.cornerRadius = 24
+        remoteFloatingButton.layer.shadowColor = UIColor.black.cgColor
+        remoteFloatingButton.layer.shadowOpacity = 0.3
+        remoteFloatingButton.layer.shadowRadius = 6
+        remoteFloatingButton.layer.shadowOffset = CGSize(width: 0, height: 3)
+        remoteFloatingButton.accessibilityLabel = "リモコン"
+        remoteFloatingButton.addTarget(self, action: #selector(showRemotePanel), for: .touchUpInside)
+        remoteFloatingButton.translatesAutoresizingMaskIntoConstraints = false
+        remoteFloatingButton.isHidden = !SettingsStore.shared.dataBroadcastingEnabled
+        view.addSubview(remoteFloatingButton)
+        NSLayoutConstraint.activate([
+            remoteFloatingButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            remoteFloatingButton.bottomAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -66),
+            remoteFloatingButton.widthAnchor.constraint(equalToConstant: 48),
+            remoteFloatingButton.heightAnchor.constraint(equalToConstant: 48),
+        ])
+
+        // リモコンのパネルと幕は、開いたときに一番上へ来るよう最後に足す。
+        buildRemotePanel()
     }
 
     private func loadChannelLogo() {
@@ -789,6 +890,7 @@ final class LiveHLSPlayerViewController: UIViewController {
         }
         panelContainer.isHidden = false
         scrollView.isHidden = true
+        updateRemoteButtonVisibility()
         if tab == .twitter {
             twitterPanel.setActive(true)
         }
@@ -809,6 +911,7 @@ final class LiveHLSPlayerViewController: UIViewController {
         panelContainer.clearContent()
         panelContainer.isHidden = true
         scrollView.isHidden = false
+        updateRemoteButtonVisibility()
     }
 
     // MARK: - チャンネルパネル
@@ -1651,6 +1754,669 @@ final class LiveHLSPlayerViewController: UIViewController {
     private func showMessage(_ text: String) {
         messageLabel.text = text
     }
+
+    // MARK: - データ放送
+
+    /// リモコンの浮きボタンの出し分け。従来の画面と同じく、番組情報か
+    /// チャンネルのパネルを開いているときだけ出す (コメントと
+    /// Twitter のパネルを開いている間は出さない)。データ放送機能が
+    /// オフのときは常に出さない。
+    private func updateRemoteButtonVisibility() {
+        let showsPanel = openPanel == nil || openPanel == .channel
+        remoteFloatingButton.isHidden =
+            !(SettingsStore.shared.dataBroadcastingEnabled && showsPanel)
+    }
+
+    /// 設定 (設定 → データ放送) の「データ放送機能を利用する」に
+    /// 合わせて、入り口の出し分けと実行中の重ね合わせを切り替える。
+    /// 画面に戻ってくるたびに確かめる (従来の画面と同じ)。
+    private func refreshDataBroadcastAvailability() {
+        let enabled = SettingsStore.shared.dataBroadcastingEnabled
+        updateRemoteButtonVisibility()
+        if !enabled {
+            hideRemotePanelImmediately()
+            if isDataBroadcastActive {
+                stopDataBroadcast()
+            }
+        }
+    }
+
+    @objc private func hideRemotePanel() {
+        guard let backdrop = remoteBackdrop, let panel = remotePanel, !panel.isHidden else { return }
+        UIView.animate(withDuration: 0.2, animations: {
+            backdrop.alpha = 0
+            panel.alpha = 0
+        }, completion: { _ in
+            backdrop.isHidden = true
+            panel.isHidden = true
+        })
+    }
+
+    /// リモコンのパネルを、動きなしで隠す。
+    private func hideRemotePanelImmediately() {
+        guard let backdrop = remoteBackdrop, let panel = remotePanel else { return }
+        backdrop.layer.removeAllAnimations()
+        panel.layer.removeAllAnimations()
+        backdrop.isHidden = true
+        panel.isHidden = true
+    }
+
+    /// パネルの状態の見せ方を今の状態に合わせる。
+    /// 始まっていて常駐文書まで開けていればキーをそのまま、
+    /// それ以外は「データ」以外のキーを薄くして押せなくし、
+    /// 読み込み中はぐるぐるを出す (従来の画面と同じ)。
+    private func updateRemotePanelState() {
+        let running = isDataBroadcastActive && dataBroadcastLoaded && !dataBroadcastStartFailed
+        let loading = isDataBroadcastActive && !dataBroadcastLoaded && !dataBroadcastStartFailed
+        for target in remoteDimmableViews {
+            target.alpha = running ? 1 : 0.4
+            target.isUserInteractionEnabled = running
+        }
+        // 読み込み中と、双方向の通信中はぐるぐるを出す (従来の画面は
+        // 通信中もリモコンの読み込み表示にしている)。
+        if loading || dataBroadcastNetworkBusy {
+            remoteSpinner?.startAnimating()
+        } else {
+            remoteSpinner?.stopAnimating()
+        }
+    }
+
+    /// 「データ」ボタン。まだ始まっていなければ材料の受け取りから
+    /// 始めて、常駐文書が開けたところでデータボタンの合図 (20) を
+    /// 送って中身の画面を開く。すでに開いているときの再押しは、
+    /// 合図を送るだけにして文書側の作法に任せる (従来の画面と同じ)。
+    @objc private func remoteDataKeyPressed() {
+        if isDataBroadcastActive && dataBroadcastLoaded {
+            dataBroadcastOverlay?.sendKey(20)
+        } else if isDataBroadcastActive && !dataBroadcastStartFailed {
+            // 読み込み中にもう一度押されたら、開けたところで送り直す。
+            pendingDataKey = true
+        } else {
+            // まだ始まっていないか、開始が失敗したままのときは、
+            // 作り直して開始する。
+            if dataBroadcastOverlay != nil {
+                stopDataBroadcast()
+            }
+            pendingDataKey = true
+            startDataBroadcast()
+        }
+    }
+
+    /// データ放送の重ね合わせを始める。透明な WebView を映像の真上に置き、
+    /// 中のデータ放送ブラウザへ、材料の口 (アプリ内の中継経由) を渡す。
+    /// 材料の口は、従来の画面が使うのと同じサーバー側の口
+    /// (/api/streams/live/{channel}/{quality}/psi-archived-data) で、
+    /// HLS の視聴で動いている同じ LiveStream のセッションから
+    /// PSI/SI アーカイブデータが流れ続ける (本番で、HLS の
+    /// セッション中にデータが届くことを確認済み)。そのため
+    /// サーバー側の変更は要らない。
+    private func startDataBroadcast() {
+        guard let originURL = APIClient.shared.psiArchivedDataURL(
+            displayChannelID: channel.display_channel_id,
+            quality: quality,
+            profile: profile
+        ) else {
+            messageLabel.text = "接続先が設定されていません。"
+            pendingDataKey = false
+            return
+        }
+        guard let videoView = playerViewController?.view else { return }
+        let overlay = DataBroadcastOverlay()
+        // 知らせが、どの重ね合わせからのものか照合してから扱う。
+        // 止めて間を置かずに始め直した場合、古い方の遅れた知らせが
+        // 新しい方に効いてしまわないようにするため。
+        overlay.onStatus = { [weak self, weak overlay] status in
+            guard let self, self.dataBroadcastOverlay === overlay else { return }
+            self.handleDataBroadcastStatus(status)
+        }
+        overlay.onVideoRect = { [weak self, weak overlay] rect in
+            guard let self, self.dataBroadcastOverlay === overlay else { return }
+            self.applyDataBroadcastVideoRect(rect)
+        }
+        dataBroadcastOverlay = overlay
+        let webView = overlay.prepareWebView()
+        videoArea.insertSubview(webView, aboveSubview: videoView)
+        bmlConstraints = [
+            webView.topAnchor.constraint(equalTo: videoArea.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+        ]
+        NSLayoutConstraint.activate(bmlConstraints)
+        isDataBroadcastActive = true
+        dataBroadcastLoaded = false
+        dataBroadcastStartFailed = false
+        // 開始の用意を待つ間も、リモコンの読み込み中の表示を出す。
+        updateRemotePanelState()
+        // 材料の口は映像と同じくアプリ内の中継を通す (外回線の合言葉が付く)。
+        // 中継の URL の解決は非同期に行い、画面を止めずに待つ
+        // (用意ができたら材料の受け取りを始める)。
+        // 中継が使えないときは元の URL に落ちる (映像と同じ扱い)。
+        StreamRelayServer.shared.relayURL(for: originURL) { [weak self, weak overlay] relayedURL in
+            // 止める・始め直すが先に起きていたら、この開始は古いもの
+            // として扱い、何もしない。
+            guard let self, let overlay, self.dataBroadcastOverlay === overlay else { return }
+            let psiURL = relayedURL ?? originURL
+            // 双方向の通信先は、中継の向き先 (サーバー本体ではなく中継) を
+            // 渡す。中継が使えず元の URL に落ちた場合は向き先を渡さない
+            // (その場合は通信は失敗の形になる)。
+            var proxyBase: String? = nil
+            if psiURL != originURL,
+               let components = URLComponents(url: psiURL, resolvingAgainstBaseURL: false),
+               let host = components.host, let port = components.port {
+                proxyBase = "\(components.scheme ?? "http")://\(host):\(port)"
+            }
+            let store = SettingsStore.shared
+            let config = DataBroadcastOverlay.StartConfig(
+                internetEnabled: store.dataBroadcastingInternetEnabled,
+                zipCode: store.dataBroadcastingZipCode,
+                prefecture: store.dataBroadcastingPrefecture,
+                proxyBase: proxyBase,
+                nvram: store.dataBroadcastingNvram
+            )
+            overlay.start(psiURL: psiURL, serviceID: self.channel.service_id, config: config)
+            self.updateRemotePanelState()
+        }
+    }
+
+    /// データ放送を止める。止めるのは、チャンネルを離れるときと、
+    /// データ放送が無い局と分かったときだけ (「戻る」や「データ」の
+    /// 再押しでは止めない。文書側の作法に任せる)。
+    /// clearStatusMessage が false のときは、知らせ欄の文面を残す
+    /// (「データ放送はありません」を消さないため)。
+    private func stopDataBroadcast(clearStatusMessage: Bool = true) {
+        guard isDataBroadcastActive || dataBroadcastOverlay != nil else { return }
+        isDataBroadcastActive = false
+        pendingDataKey = false
+        dataBroadcastLoaded = false
+        dataBroadcastStartFailed = false
+        dataBroadcastNetworkBusy = false
+        if clearStatusMessage, showingDataBroadcastStatus {
+            messageLabel.text = nil
+            showingDataBroadcastStatus = false
+        }
+        NSLayoutConstraint.deactivate(bmlConstraints)
+        bmlConstraints = []
+        dataBroadcastOverlay?.teardown()
+        dataBroadcastOverlay = nil
+        // データ放送を閉じたら、字幕は映像全体の表示に戻す。
+        captionOverlayView.displayRectFractions = nil
+        updateRemotePanelState()
+    }
+
+    /// データ放送の文書が映像用に開けている穴に、字幕の重ね物を
+    /// 合わせる。rect は映像の枠に対する割合の四角 (ページ側から
+    /// 届く)。字幕と文字スーパーは穴の中だけに出し、データ放送の
+    /// 画面の上には重ならないようにする。nil は指定なし
+    /// (映像全体に戻す)。ほぼ全体を覆う穴も、全体表示と同じ
+    /// として扱う (従来の画面と同じ)。
+    private func applyDataBroadcastVideoRect(_ rect: CGRect?) {
+        guard isDataBroadcastActive else { return }
+        guard let rect, rect.width > 0.01, rect.height > 0.01 else {
+            captionOverlayView.displayRectFractions = nil
+            return
+        }
+        if rect.minX <= 0.005, rect.minY <= 0.005, rect.width >= 0.995, rect.height >= 0.995 {
+            captionOverlayView.displayRectFractions = nil
+            return
+        }
+        captionOverlayView.displayRectFractions = rect
+    }
+
+    /// リモコンのボタン。ボタンの tag に ARIB のキーコードが入っている。
+    @objc private func dataBroadcastRemoteKey(_ sender: UIButton) {
+        dataBroadcastOverlay?.sendKey(sender.tag)
+    }
+
+    /// ページ側から届く状態を、知らせ欄の文面に直す (従来の画面と同じ)。
+    private func handleDataBroadcastStatus(_ status: String) {
+        guard isDataBroadcastActive else { return }
+        switch status {
+        case "loading":
+            messageLabel.text = "データ放送を読み込んでいます…"
+            showingDataBroadcastStatus = true
+        case "loaded":
+            dataBroadcastLoaded = true
+            dataBroadcastStartFailed = false
+            // 「データ」を押して開始したときは、常駐文書が開けた
+            // ところでデータボタンの合図を送り、中身の画面を開く。
+            if pendingDataKey {
+                pendingDataKey = false
+                dataBroadcastOverlay?.sendKey(20)
+            }
+            if showingDataBroadcastStatus {
+                messageLabel.text = nil
+                showingDataBroadcastStatus = false
+            }
+        case "available":
+            if showingDataBroadcastStatus {
+                messageLabel.text = nil
+                showingDataBroadcastStatus = false
+            }
+        case "unavailable":
+            messageLabel.text = "このチャンネルにデータ放送はありません。"
+            showingDataBroadcastStatus = true
+            pendingDataKey = false
+            // データ放送が無い局と分かったら、重ね合わせは止める
+            // (知らせの文面は残す)。
+            stopDataBroadcast(clearStatusMessage: false)
+        case "netbusy":
+            // 双方向の通信が始まった (ぐるぐるの表示だけに効く)。
+            dataBroadcastNetworkBusy = true
+        case "netidle":
+            dataBroadcastNetworkBusy = false
+        case "error":
+            if dataBroadcastLoaded {
+                // 読み込みが終わったあとに届いたエラーは、開始の失敗
+                // ではない (材料の受け取りが途中で切れた場合や、文書側
+                // から知らされる場合がある)。開始できているのに
+                // 「開始できませんでした」とは出さず、別の文面にする。
+                messageLabel.text = "データ放送でエラーが発生しました。"
+                showingDataBroadcastStatus = true
+            } else {
+                messageLabel.text = "データ放送を開始できませんでした。"
+                showingDataBroadcastStatus = true
+                pendingDataKey = false
+                dataBroadcastStartFailed = true
+            }
+        default:
+            break
+        }
+        updateRemotePanelState()
+    }
+
+    /// リモコンのパネルを作る (従来の画面と全く同じ顔ぶれ・寸法)。
+    /// 十字キーは円形、操作キーと数字キーの送る合図 (ARIB のキーコード)
+    /// も従来の画面と同一。パネルと幕の置き場所は、作る時点では仮置きし、
+    /// 出すたびに applyRemotePanelPlacement で決め直す (縦向きでは
+    /// 映像の下、横向きでは右端)。
+    /// 「データ」ボタンがデータ放送の入り口で、それ以外のキーは
+    /// dataBroadcastRemoteKey がそのまま合図を送る。
+    private func buildRemotePanel() {
+        // パネルのボタン1つを作る (tag に ARIB のキーコードを入れる)。
+        func makePanelButton(_ title: String, _ keyCode: Int, fontSize: CGFloat) -> RippleButton {
+            let button = RippleButton()
+            button.setTitle(title, for: .normal)
+            button.setTitleColor(AppPalette.text, for: .normal)
+            button.titleLabel?.font = .scaledSystemFont(ofSize: fontSize, weight: .bold)
+            button.backgroundColor = AppPalette.panel
+            button.layer.cornerRadius = 5
+            button.tag = keyCode
+            button.addTarget(self, action: #selector(dataBroadcastRemoteKey(_:)), for: .touchUpInside)
+            return button
+        }
+        // 色ボタンは従来の画面と同じ色 (Web 版の色に寄せたもの)。
+        func makeColorButton(_ title: String, _ keyCode: Int, _ color: UIColor) -> RippleButton {
+            let button = makePanelButton(title, keyCode, fontSize: 15)
+            button.backgroundColor = color
+            button.setTitleColor(.white, for: .normal)
+            return button
+        }
+        // 横1列の並びを作る (中身は同じ幅で広がる)。
+        func makePanelRow(_ buttons: [UIView], height: CGFloat) -> UIStackView {
+            let row = UIStackView(arrangedSubviews: buttons)
+            row.axis = .horizontal
+            row.spacing = 8
+            row.distribution = .fillEqually
+            row.translatesAutoresizingMaskIntoConstraints = false
+            row.heightAnchor.constraint(equalToConstant: height).isActive = true
+            return row
+        }
+
+        // 十字キー: 160x160 の円形の台に、矢印4つと中央の「決定」 (90x90)。
+        let dPad = UIView()
+        dPad.backgroundColor = AppPalette.panel
+        dPad.layer.cornerRadius = 80
+        dPad.clipsToBounds = true
+        dPad.translatesAutoresizingMaskIntoConstraints = false
+        func makeArrowButton(_ symbol: String, _ keyCode: Int) -> RippleButton {
+            let button = RippleButton()
+            button.setImage(
+                UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .bold)),
+                for: .normal
+            )
+            button.tintColor = AppPalette.text
+            button.tag = keyCode
+            button.addTarget(self, action: #selector(dataBroadcastRemoteKey(_:)), for: .touchUpInside)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            return button
+        }
+        let upButton = makeArrowButton("chevron.up", 1)
+        let downButton = makeArrowButton("chevron.down", 2)
+        let leftButton = makeArrowButton("chevron.left", 3)
+        let rightButton = makeArrowButton("chevron.right", 4)
+        let selectButton = RippleButton()
+        selectButton.setTitle("決定", for: .normal)
+        selectButton.setTitleColor(AppPalette.text, for: .normal)
+        selectButton.titleLabel?.font = .scaledSystemFont(ofSize: 14, weight: .bold)
+        selectButton.backgroundColor = AppPalette.background
+        selectButton.layer.cornerRadius = 45
+        selectButton.tag = 18
+        selectButton.addTarget(self, action: #selector(dataBroadcastRemoteKey(_:)), for: .touchUpInside)
+        selectButton.translatesAutoresizingMaskIntoConstraints = false
+        for button in [upButton, downButton, leftButton, rightButton, selectButton] {
+            dPad.addSubview(button)
+        }
+        NSLayoutConstraint.activate([
+            dPad.widthAnchor.constraint(equalToConstant: 160),
+            dPad.heightAnchor.constraint(equalToConstant: 160),
+            upButton.topAnchor.constraint(equalTo: dPad.topAnchor),
+            upButton.centerXAnchor.constraint(equalTo: dPad.centerXAnchor),
+            upButton.widthAnchor.constraint(equalToConstant: 90),
+            upButton.heightAnchor.constraint(equalToConstant: 35),
+            downButton.bottomAnchor.constraint(equalTo: dPad.bottomAnchor),
+            downButton.centerXAnchor.constraint(equalTo: dPad.centerXAnchor),
+            downButton.widthAnchor.constraint(equalToConstant: 90),
+            downButton.heightAnchor.constraint(equalToConstant: 35),
+            leftButton.leadingAnchor.constraint(equalTo: dPad.leadingAnchor),
+            leftButton.centerYAnchor.constraint(equalTo: dPad.centerYAnchor),
+            leftButton.widthAnchor.constraint(equalToConstant: 35),
+            leftButton.heightAnchor.constraint(equalToConstant: 90),
+            rightButton.trailingAnchor.constraint(equalTo: dPad.trailingAnchor),
+            rightButton.centerYAnchor.constraint(equalTo: dPad.centerYAnchor),
+            rightButton.widthAnchor.constraint(equalToConstant: 35),
+            rightButton.heightAnchor.constraint(equalToConstant: 90),
+            selectButton.centerXAnchor.constraint(equalTo: dPad.centerXAnchor),
+            selectButton.centerYAnchor.constraint(equalTo: dPad.centerYAnchor),
+            selectButton.widthAnchor.constraint(equalToConstant: 90),
+            selectButton.heightAnchor.constraint(equalToConstant: 90),
+        ])
+
+        // 「データ」ボタン: 従来の画面と同じ「d」のロゴを左に置く。
+        let dataButton = RippleButton()
+        dataButton.setTitle("データ", for: .normal)
+        dataButton.setTitleColor(AppPalette.text, for: .normal)
+        dataButton.titleLabel?.font = .scaledSystemFont(ofSize: 15, weight: .bold)
+        dataButton.backgroundColor = AppPalette.panel
+        dataButton.layer.cornerRadius = 5
+        dataButton.tintColor = AppPalette.text
+        dataButton.setImage(UIImage(named: "data_broadcast_d_logo"), for: .normal)
+        dataButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: -4)
+        dataButton.addTarget(self, action: #selector(remoteDataKeyPressed), for: .touchUpInside)
+        // 「戻る」ボタン: 従来の画面と同じく、小さい矢印+文字。
+        let backButton = RippleButton()
+        backButton.setTitle("戻る", for: .normal)
+        backButton.setTitleColor(AppPalette.text, for: .normal)
+        backButton.titleLabel?.font = .scaledSystemFont(ofSize: 15, weight: .bold)
+        backButton.backgroundColor = AppPalette.panel
+        backButton.layer.cornerRadius = 5
+        backButton.tintColor = AppPalette.text
+        backButton.setImage(
+            UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)),
+            for: .normal
+        )
+        backButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: -4)
+        backButton.tag = 19
+        backButton.addTarget(self, action: #selector(dataBroadcastRemoteKey(_:)), for: .touchUpInside)
+
+        let controlRow1 = makePanelRow([dataButton, backButton], height: 35)
+        let controlRow2 = makePanelRow([
+            makeColorButton("青", 21, UIColor(red: 0x15 / 255, green: 0x65 / 255, blue: 0xC0 / 255, alpha: 1)),
+            makeColorButton("赤", 22, UIColor(red: 0xC6 / 255, green: 0x28 / 255, blue: 0x28 / 255, alpha: 1)),
+            makeColorButton("緑", 23, UIColor(red: 0x2E / 255, green: 0x7D / 255, blue: 0x32 / 255, alpha: 1)),
+            makeColorButton("黄", 24, UIColor(red: 0xF9 / 255, green: 0xA8 / 255, blue: 0x25 / 255, alpha: 1)),
+        ], height: 35)
+        for row in [controlRow1, controlRow2] {
+            row.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        }
+
+        // 数字キー (1〜12 を3列に並べる。送る合図は 6〜17)。
+        let numberStack = UIStackView()
+        numberStack.axis = .vertical
+        numberStack.spacing = 8
+        numberStack.translatesAutoresizingMaskIntoConstraints = false
+        let numberTitles = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]
+        for startIndex in stride(from: 0, to: numberTitles.count, by: 3) {
+            let rowButtons = (0 ..< 3).map { offset in
+                makePanelButton(numberTitles[startIndex + offset], 6 + startIndex + offset, fontSize: 26)
+            }
+            numberStack.addArrangedSubview(makePanelRow(rowButtons, height: 44))
+        }
+        numberStack.widthAnchor.constraint(equalToConstant: 200).isActive = true
+
+        // データ放送の部分 (十字+操作キー)。読み込み中のぐるぐるは
+        // この部分の真ん中に重ねる (従来の画面と同じ置き場所)。
+        let broadcastSection = UIStackView(arrangedSubviews: [dPad, controlRow1, controlRow2])
+        broadcastSection.axis = .vertical
+        broadcastSection.alignment = .center
+        broadcastSection.setCustomSpacing(12, after: dPad)
+        broadcastSection.setCustomSpacing(8, after: controlRow1)
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.color = AppPalette.secondaryText
+        spinner.hidesWhenStopped = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        broadcastSection.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: broadcastSection.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: broadcastSection.centerYAnchor),
+        ])
+        remoteSpinner = spinner
+        // 「データ」以外のキーは、始まっていない間と読み込み中は
+        // 薄くして押せなくする。
+        remoteDimmableViews = [dPad, backButton, controlRow2, numberStack]
+
+        // パネルの中身 (縦の並び)。画面が低いときはパネルの中で滑らせる。
+        let contentStack = UIStackView(arrangedSubviews: [broadcastSection, numberStack])
+        contentStack.axis = .vertical
+        contentStack.alignment = .center
+        contentStack.setCustomSpacing(16, after: broadcastSection)
+        contentStack.isLayoutMarginsRelativeArrangement = true
+        contentStack.layoutMargins = UIEdgeInsets(top: 24, left: 16, bottom: 24, right: 16)
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let panelScroll = UIScrollView()
+        panelScroll.backgroundColor = .clear
+        panelScroll.showsVerticalScrollIndicator = false
+        panelScroll.translatesAutoresizingMaskIntoConstraints = false
+        panelScroll.addSubview(contentStack)
+
+        let panel = UIView()
+        panel.backgroundColor = AppPalette.background
+        panel.layer.cornerRadius = 8
+        panel.layer.shadowColor = UIColor.black.cgColor
+        panel.layer.shadowOpacity = 0.35
+        panel.layer.shadowRadius = 12
+        panel.layer.shadowOffset = CGSize(width: 0, height: 6)
+        panel.isHidden = true
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(panelScroll)
+
+        // 閉じるボタン (パネルの右上、従来の画面と同じ)。
+        let closeButton = RippleButton()
+        closeButton.setImage(
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)),
+            for: .normal
+        )
+        closeButton.tintColor = AppPalette.text
+        closeButton.layer.cornerRadius = 18
+        closeButton.addTarget(self, action: #selector(hideRemotePanel), for: .touchUpInside)
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(closeButton)
+
+        // 幕: 従来の画面と同じく、押すとパネルを閉じる。
+        let backdrop = UIView()
+        backdrop.backgroundColor = UIColor(red: 0x1E / 255, green: 0x13 / 255, blue: 0x10 / 255, alpha: 0.5)
+        backdrop.isHidden = true
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        backdrop.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(hideRemotePanel)))
+
+        view.addSubview(backdrop)
+        view.addSubview(panel)
+        // パネルの高さは従来の画面と同じ 514pt を目安にし、置き場所側の
+        // 上限 (画面に収まる高さ) で縮む場合は中身を滑らせて見せる。
+        // 幅は置き場所によらず 234pt で固定する。
+        let panelHeight = panel.heightAnchor.constraint(equalToConstant: 514)
+        panelHeight.priority = .defaultHigh
+        panelHeight.isActive = true
+        panel.widthAnchor.constraint(equalToConstant: 234).isActive = true
+        NSLayoutConstraint.activate([
+            panelScroll.topAnchor.constraint(equalTo: panel.topAnchor),
+            panelScroll.bottomAnchor.constraint(equalTo: panel.bottomAnchor),
+            panelScroll.leadingAnchor.constraint(equalTo: panel.leadingAnchor),
+            panelScroll.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
+            contentStack.topAnchor.constraint(equalTo: panelScroll.contentLayoutGuide.topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: panelScroll.contentLayoutGuide.bottomAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: panelScroll.contentLayoutGuide.leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: panelScroll.contentLayoutGuide.trailingAnchor),
+            contentStack.widthAnchor.constraint(equalTo: panelScroll.frameLayoutGuide.widthAnchor),
+            closeButton.topAnchor.constraint(equalTo: panel.topAnchor, constant: 10),
+            closeButton.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -10),
+            closeButton.widthAnchor.constraint(equalToConstant: 36),
+            closeButton.heightAnchor.constraint(equalToConstant: 36),
+        ])
+        remoteBackdrop = backdrop
+        remotePanel = panel
+        // パネルはドラッグで動かせるようにする。しぐさはパネルに付け、
+        // 中身の滑らせはこのしぐさが不成立になるまで待つ (従来の画面と
+        // 同じ作り)。ボタンの上で始まった指はドラッグにしない
+        // (判定は gestureRecognizerShouldBegin 側)。
+        let panelPan = UIPanGestureRecognizer(target: self, action: #selector(handleRemotePanelPan(_:)))
+        panelPan.delegate = self
+        panelPan.maximumNumberOfTouches = 1
+        panel.addGestureRecognizer(panelPan)
+        panelScroll.panGestureRecognizer.require(toFail: panelPan)
+        remotePanelPanGesture = panelPan
+        // 仮置き (縦向きの置き場所)。出すたびに決め直す。
+        applyRemotePanelPlacement(host: view, mode: .belowVideo)
+        updateRemotePanelState()
+    }
+
+    /// リモコンのパネルの置き場所の種類 (従来の画面と同じ)。
+    /// - belowVideo: 縦向き。幕は映像の下の領域だけに敷き、
+    ///   パネルは画面の下端に寄せる (映像には被せない)。
+    /// - rightEdge: 横向き。幕は曇らせない (透明) で、
+    ///   パネルは画面の右端に寄せる。
+    private enum RemotePanelMode {
+        case belowVideo
+        case rightEdge
+    }
+
+    /// リモコンのパネルと幕の置き場所を決める。今までの置き場所の
+    /// 決まりは外し、置き先のビューへ移してから新しい決まりを付ける。
+    private func applyRemotePanelPlacement(host: UIView, mode: RemotePanelMode) {
+        guard let backdrop = remoteBackdrop, let panel = remotePanel else { return }
+        // 置き場所の種類が替わったら、ドラッグのずらしは既定へ戻す
+        // (回転を挟んで出し直すときはこちらに来る)。
+        // 同じ種類のまま閉じて開き直したときは、ずらしを保つ。
+        if remotePanelDragMode != mode {
+            remotePanelDragMode = mode
+            remotePanelDragOffset = .zero
+        }
+        panel.transform = CGAffineTransform(
+            translationX: remotePanelDragOffset.x,
+            y: remotePanelDragOffset.y)
+        NSLayoutConstraint.deactivate(remotePlacementConstraints)
+        remotePlacementConstraints = []
+        if backdrop.superview !== host {
+            backdrop.removeFromSuperview()
+            host.addSubview(backdrop)
+        }
+        if panel.superview !== host {
+            panel.removeFromSuperview()
+            host.addSubview(panel)
+        }
+        switch mode {
+        case .belowVideo:
+            backdrop.backgroundColor = UIColor(red: 0x1E / 255, green: 0x13 / 255, blue: 0x10 / 255, alpha: 0.5)
+            remotePlacementConstraints = [
+                backdrop.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
+                backdrop.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                backdrop.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                backdrop.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+                panel.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+                panel.bottomAnchor.constraint(equalTo: host.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+                panel.topAnchor.constraint(greaterThanOrEqualTo: videoArea.bottomAnchor, constant: 12),
+            ]
+        case .rightEdge:
+            backdrop.backgroundColor = .clear
+            remotePlacementConstraints = [
+                backdrop.topAnchor.constraint(equalTo: host.topAnchor),
+                backdrop.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                backdrop.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                backdrop.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+                panel.trailingAnchor.constraint(equalTo: host.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+                panel.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+                panel.topAnchor.constraint(greaterThanOrEqualTo: host.safeAreaLayoutGuide.topAnchor, constant: 12),
+                panel.bottomAnchor.constraint(lessThanOrEqualTo: host.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            ]
+        }
+        NSLayoutConstraint.activate(remotePlacementConstraints)
+    }
+
+    /// リモコンのパネルのドラッグのずらしを既定へ戻す。
+    private func resetRemotePanelDragOffset() {
+        remotePanelDragOffset = .zero
+        remotePanelDragMode = nil
+        if let panel = remotePanel {
+            panel.transform = .identity
+        }
+    }
+
+    /// リモコンのパネルのドラッグ。置き場所の決まりはそのままに、
+    /// 変形でずらして動かす (決め直しのときに変形も合わせて掛け直す
+    /// ため、置き直しと競合しない)。パネル全体が画面の安全領域に
+    /// 収まる範囲でだけ動かす (従来の画面と同じ)。
+    @objc private func handleRemotePanelPan(_ gesture: UIPanGestureRecognizer) {
+        guard let panel = remotePanel, let host = panel.superview else { return }
+        switch gesture.state {
+        case .began:
+            remotePanelDragStartOffset = remotePanelDragOffset
+        case .changed:
+            let translation = gesture.translation(in: host)
+            let candidate = CGPoint(
+                x: remotePanelDragStartOffset.x + translation.x,
+                y: remotePanelDragStartOffset.y + translation.y)
+            remotePanelDragOffset = clampedRemotePanelDragOffset(candidate, panel: panel, host: host)
+            panel.transform = CGAffineTransform(
+                translationX: remotePanelDragOffset.x,
+                y: remotePanelDragOffset.y)
+        default:
+            break
+        }
+    }
+
+    /// ドラッグのずらしを、パネル全体が画面の安全領域に収まる範囲へ
+    /// 丸める。パネルの中心と大きさは変形に依らないため、そこから
+    /// ずらしを足した先の枠を出して収める。
+    private func clampedRemotePanelDragOffset(_ offset: CGPoint, panel: UIView, host: UIView) -> CGPoint {
+        let size = panel.bounds.size
+        guard size.width > 0, size.height > 0 else { return offset }
+        let area = host.safeAreaLayoutGuide.layoutFrame
+        let centerX = panel.center.x + offset.x
+        let centerY = panel.center.y + offset.y
+        let minCenterX = area.minX + size.width / 2
+        let maxCenterX = area.maxX - size.width / 2
+        let minCenterY = area.minY + size.height / 2
+        let maxCenterY = area.maxY - size.height / 2
+        let clampedCenterX = minCenterX <= maxCenterX
+            ? min(max(centerX, minCenterX), maxCenterX) : area.midX
+        let clampedCenterY = minCenterY <= maxCenterY
+            ? min(max(centerY, minCenterY), maxCenterY) : area.midY
+        return CGPoint(x: clampedCenterX - panel.center.x, y: clampedCenterY - panel.center.y)
+    }
+
+    /// リモコンのパネルを出す。データ放送が始まっていなくても出せる
+    /// (開始はパネルの「データ」ボタンから行うため)。
+    /// 縦向きなら映像の下に、横向きなら右端に出す (従来の画面と同じ)。
+    @objc private func showRemotePanel() {
+        let landscape = view.bounds.width > view.bounds.height
+        presentRemotePanel(mode: landscape ? .rightEdge : .belowVideo)
+    }
+
+    /// 指定の置き場所でリモコンのパネルを出す。
+    private func presentRemotePanel(mode: RemotePanelMode) {
+        guard let backdrop = remoteBackdrop, let panel = remotePanel else { return }
+        applyRemotePanelPlacement(host: view, mode: mode)
+        updateRemotePanelState()
+        backdrop.isHidden = false
+        panel.isHidden = false
+        backdrop.alpha = 0
+        panel.alpha = 0
+        UIView.animate(withDuration: 0.2) {
+            backdrop.alpha = 1
+            panel.alpha = 1
+        }
+    }
 }
 
 // MARK: - パネルの一覧 (チャンネル/コメント)
@@ -1715,10 +2481,33 @@ extension LiveHLSPlayerViewController: UITableViewDataSource, UITableViewDelegat
 }
 
 extension LiveHLSPlayerViewController: UIGestureRecognizerDelegate {
+    /// リモコンのパネルのドラッグのため、指が触れ始めた場所を控える。
+    /// 他のしぐさについては、今までどおり受け付ける (従来の画面と同じ)。
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === remotePanelPanGesture, let panel = remotePanel {
+            remotePanelDragTouchStart = touch.location(in: panel)
+        }
+        return true
+    }
+
     /// チャンネルパネルの左右スワイプのしぐさが成立するかどうか。
     /// 横方向の動きのときだけ成立させ、縦スクロールを遅らせない
     /// (従来の画面と同じ判定の仕方)。
+    /// リモコンのパネルのドラッグについては、ボタンの上で始まった指は
+    /// 成立させない (ボタンと、パネルの中身の滑らせに任せる)。
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer,
+           pan === remotePanelPanGesture {
+            guard let panel = remotePanel,
+                  let start = remotePanelDragTouchStart,
+                  let hit = panel.hitTest(start, with: nil) else { return true }
+            var view: UIView? = hit
+            while let current = view, current !== panel {
+                if current is UIControl { return false }
+                view = current.superview
+            }
+            return true
+        }
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
               pan === channelGroupSwipePan else { return true }
         guard selectedPanelTab == .channel, channelGroups.count > 1 else { return false }
