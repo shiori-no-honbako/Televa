@@ -31,6 +31,11 @@ final class PlayerPanelSheetViewController: UIViewController {
             sheet.prefersGrabberVisible = true
             sheet.preferredCornerRadius = 20
             sheet.delegate = self
+            // 後ろは暗くしない (YouTube のシートと同じ: 覆いは
+            // 無く、映像はそのままの明るさで、シートは不透明な
+            // 面として下から出てくる)。覆いを出さない指定のため、
+            // シートに覆われていない部分は操作もそのままできる。
+            sheet.largestUndimmedDetentIdentifier = .large
         }
     }
 
