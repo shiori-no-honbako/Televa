@@ -335,37 +335,6 @@ class RippleSurfaceView: UIView {
     }
 }
 
-// MARK: - 番組表の操作帯のボタンの形
-
-extension UIButton {
-    /// 番組表の操作帯の文字ボタン (種別・日付・時刻) の形。
-    /// Web 版のスマホ用コントロールの実測: 高さ 36px、角丸 6px、
-    /// 地は background-lighten-1。枠線は呼び出し側で色だけ決める
-    /// (選択欄は on-surface の 38%、日付ボタンは 26%)。
-    func styleAsTimeTableBarTextButton(borderColor: UIColor) {
-        backgroundColor = AppPalette.panel
-        layer.cornerRadius = 6
-        layer.borderWidth = 1
-        layer.borderColor = borderColor.cgColor
-        titleLabel?.font = .scaledSystemFont(ofSize: 14)
-        setTitleColor(AppPalette.text, for: .normal)
-        tintColor = AppPalette.text
-        heightAnchor.constraint(equalToConstant: UIScale.value(36)).isActive = true
-    }
-
-    /// 番組表の操作帯の絵のボタン (現在時刻・表示設定) の形。
-    /// Web 版のスマホ用コントロールの実測: 34x34px、角丸 6px、
-    /// 地は background-lighten-2、枠線なし、絵は 18px。
-    func styleAsTimeTableBarIconButton() {
-        backgroundColor = AppPalette.pressed
-        layer.cornerRadius = 6
-        layer.borderWidth = 0
-        tintColor = AppPalette.text
-        widthAnchor.constraint(equalToConstant: UIScale.value(34)).isActive = true
-        heightAnchor.constraint(equalToConstant: UIScale.value(34)).isActive = true
-    }
-}
-
 // MARK: - 再生中の設定パネル
 
 /// 再生画面の中で開く設定パネル (録画・生放送共通)。

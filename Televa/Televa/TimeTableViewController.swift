@@ -135,19 +135,13 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
 
     private let headerView = SPHeaderView()
     private let controlsBar = UIView()
-    private let channelTypeButton = RippleButton()
-    private let dateButton = RippleButton()
-    private let timeButton = RippleButton()
-    private let nowButton = RippleButton()
-    private let settingsButton = RippleButton()
+    private let channelTypeButton = UIButton(type: .system)
+    private let dateButton = UIButton(type: .system)
+    private let timeButton = UIButton(type: .system)
+    private let nowButton = UIButton(type: .system)
+    private let settingsButton = UIButton(type: .system)
     /// 重ねて開かれた場合だけ出す「閉じる」ボタン。
-    private let closeButton = RippleButton()
-    /// 種別・時刻の選択ボタンの中の文字 (Web 版の選択欄と同じく、文字は
-    /// 左寄せで ∨ は右端に置くため、ボタンの題名ではなく中の部品で持つ)。
-    private let channelTypeTitleLabel = UILabel()
-    private let timeTitleLabel = UILabel()
-    private var channelTypeButtonWidth: NSLayoutConstraint?
-    private var timeButtonWidth: NSLayoutConstraint?
+    private let closeButton = UIButton(type: .system)
 
     private let cornerView = UIView()
     private let headerScrollView = UIScrollView()
@@ -341,16 +335,13 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         builtTimeScaleWidth = timeScaleWidth
     }
 
-    /// 上の操作の帯。Web 版のスマホ用の並び (種別・日付・時刻・現在時刻・
-    /// 表示設定) を写す。種別と時刻は押すとメニューが開くボタン、日付は
-    /// 押すと日付を選ぶ画面が開くボタン、現在時刻は時計の絵のボタン、
+    /// 上の操作の帯。並びは 種別・日付・時刻・現在時刻・表示設定 で
+    /// 機能は従来どおり。ボタンは標準の UIButton で、形は
+    /// UIButton.Configuration で持たせる (本家 Web と同じ見た目に
+    /// そろえる必要はないため、Televa の顔に合う標準の並びにした)。
+    /// 種別と時刻は押すとメニューが開くボタン、日付は押すと日付を
+    /// 選ぶ画面が開くボタン、現在時刻は時計の絵のボタン、
     /// 表示設定は歯車の絵のボタン。
-    /// 帯とボタンの形は Web 版のスマホ用コントロールバーの実測どおり:
-    /// 帯の地は background-lighten-1 で下端に background-lighten-2 の
-    /// 1px の線、内側の余白は 上 10px・下 12px・左右 10px、ボタン同士の
-    /// 間隔は 6px。文字のボタンは高さ 36px・角丸 6px・地は
-    /// background-lighten-1、絵のボタンは 34x34px・角丸 6px・地は
-    /// background-lighten-2 で枠線なし (形の共通部品は WebControls)。
     private func setupControlsBar() {
         controlsBar.backgroundColor = AppPalette.panel
         controlsBar.translatesAutoresizingMaskIntoConstraints = false
@@ -377,52 +368,38 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             bottomBorder.heightAnchor.constraint(equalToConstant: 1),
         ])
 
-        // 種別と時刻は選択欄 (Web 版の v-select) なので、枠線は
-        // on-surface の 38% の濃さ。文字は左寄せ (左の余白 12px) で、
-        // ∨ は右端に置く (Web 版の選択欄の実物の並び)。
-        let selectButtons: [(UIButton, UILabel, CGFloat)] = [
-            (channelTypeButton, channelTypeTitleLabel, 88),
-            (timeButton, timeTitleLabel, 64),
-        ]
-        for (button, label, minWidth) in selectButtons {
-            button.styleAsTimeTableBarTextButton(borderColor: AppPalette.outlineBorder)
+        // 種別と時刻は、題名と右端の ∨ を持つメニュー開きのボタン。
+        // 幅は中身に合わせて伸び、下限だけ決めておく。
+        for (button, minWidth) in [(channelTypeButton, CGFloat(88)), (timeButton, CGFloat(64))] {
+            button.configuration = Self.barMenuButtonConfiguration(title: "")
             button.showsMenuAsPrimaryAction = true
-            setupSelectButtonContent(button, label: label)
-            let width = button.widthAnchor.constraint(equalToConstant: minWidth)
-            width.isActive = true
-            if button === channelTypeButton {
-                channelTypeButtonWidth = width
-            } else {
-                timeButtonWidth = width
-            }
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: minWidth).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 36).isActive = true
         }
-        // 日付ボタンは Web 版では平たいボタンで、枠は内側の影で
-        // on-surface の 26% の濃さ。文字は中央。
-        dateButton.styleAsTimeTableBarTextButton(borderColor: AppPalette.outlineBorderSoft)
-        dateButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-        dateButton.showsMenuAsPrimaryAction = false
+        // 日付ボタン (文字は中央)。
+        dateButton.configuration = Self.barTextButtonConfiguration(title: "")
+        dateButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
         dateButton.addTarget(self, action: #selector(dateButtonTapped), for: .touchUpInside)
 
-        let clock = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
-        nowButton.setImage(UIImage(systemName: "clock", withConfiguration: clock), for: .normal)
-        nowButton.styleAsTimeTableBarIconButton()
+        nowButton.configuration = Self.barIconButtonConfiguration(systemName: "clock", pointSize: 18)
+        nowButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        nowButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
         nowButton.accessibilityLabel = "現在時刻に移動"
         nowButton.addTarget(self, action: #selector(nowButtonTapped), for: .touchUpInside)
 
-        // 表示設定のボタン (Web 版のスマホ用コントロールバーの右端、
-        // fluent:settings-20-regular 18px)。見た目は現在時刻ボタンと揃える。
-        let gear = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
-        settingsButton.setImage(UIImage(systemName: "gearshape", withConfiguration: gear), for: .normal)
-        settingsButton.styleAsTimeTableBarIconButton()
+        // 表示設定のボタン。見た目は現在時刻ボタンと揃える。
+        settingsButton.configuration = Self.barIconButtonConfiguration(systemName: "gearshape", pointSize: 18)
+        settingsButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        settingsButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
         settingsButton.accessibilityLabel = "番組表の表示設定"
         settingsButton.addTarget(self, action: #selector(settingsButtonTapped), for: .touchUpInside)
 
         // 重ねて開かれた場合だけ、帯の先頭に「閉じる」ボタンを置く
         // (戻る導線)。形は他の絵のボタンと揃える。
         if onCloseRequested != nil {
-            let close = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
-            closeButton.setImage(UIImage(systemName: "xmark", withConfiguration: close), for: .normal)
-            closeButton.styleAsTimeTableBarIconButton()
+            closeButton.configuration = Self.barIconButtonConfiguration(systemName: "xmark", pointSize: 16)
+            closeButton.widthAnchor.constraint(equalToConstant: 34).isActive = true
+            closeButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
             closeButton.accessibilityLabel = "番組表を閉じる"
             closeButton.addTarget(self, action: #selector(closeButtonTapped), for: .touchUpInside)
             stack.addArrangedSubview(closeButton)
@@ -436,48 +413,62 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         updateControls()
     }
 
-    /// 選択ボタン (種別・時刻) の中身を組み立てる。文字は左に寄せて
-    /// (左の余白 12px)、∨ は右端に置く (右の余白 8px)。
-    /// 中の部品はタップを受けず、ボタン自身が受ける (ジャンル色の
-    /// 選択ボタンと同じ組み方)。
-    private func setupSelectButtonContent(_ button: UIButton, label: UILabel) {
-        label.font = .scaledSystemFont(ofSize: 14)
-        label.textColor = AppPalette.text
-        label.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(label)
-        let chevron = UIImageView(image: UIImage(
+    /// 操作の帯のメニュー開きボタン (種別・時刻) の形。
+    /// 題名は左寄せ、∨ は右端 (Configuration の image を後ろに置く)。
+    private static func barMenuButtonConfiguration(title: String) -> UIButton.Configuration {
+        var config = barTextButtonConfiguration(title: title)
+        config.image = UIImage(
             systemName: "chevron.down",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))?
-            .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal))
-        chevron.contentMode = .scaleAspectFit
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(chevron)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 12),
-            label.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -4),
-            chevron.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -8),
-            chevron.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            chevron.widthAnchor.constraint(equalToConstant: 12),
-            chevron.heightAnchor.constraint(equalToConstant: 12),
-        ])
-        label.isUserInteractionEnabled = false
-        chevron.isUserInteractionEnabled = false
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
+        config.imagePlacement = .trailing
+        config.imagePadding = 4
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 8)
+        return config
     }
 
-    /// 選択ボタンの幅を、中の文字に合わせて決め直す。
-    /// 幅 = 左の余白 12 + 文字 + ∨ との間 4 + ∨ 12 + 右の余白 8 で、
-    /// Web 版の固定幅 (種別 88px、時刻 64px) を下限にする。
-    private func updateSelectButtonWidth(
-        _ constraint: NSLayoutConstraint?, label: UILabel, minWidth: CGFloat) {
-        let textWidth = ceil(label.intrinsicContentSize.width)
-        constraint?.constant = max(minWidth, 12 + textWidth + 4 + 12 + 8)
+    /// 操作の帯の文字ボタン (日付) の形。
+    private static func barTextButtonConfiguration(title: String) -> UIButton.Configuration {
+        var config = UIButton.Configuration.bordered()
+        config.title = title
+        config.cornerStyle = .small
+        config.baseForegroundColor = AppPalette.text
+        config.baseBackgroundColor = AppPalette.panel
+        config.background.strokeColor = AppPalette.outlineBorder
+        config.background.strokeWidth = 1
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var attributes = attributes
+            attributes.font = .scaledSystemFont(ofSize: 14)
+            return attributes
+        }
+        return config
+    }
+
+    /// 操作の帯の絵のボタン (現在時刻・表示設定・閉じる) の形。
+    private static func barIconButtonConfiguration(systemName: String, pointSize: CGFloat) -> UIButton.Configuration {
+        var config = UIButton.Configuration.bordered()
+        config.image = UIImage(
+            systemName: systemName,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular))
+        config.cornerStyle = .small
+        config.baseForegroundColor = AppPalette.text
+        config.baseBackgroundColor = AppPalette.pressed
+        config.background.strokeColor = .clear
+        config.background.strokeWidth = 0
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+        return config
+    }
+
+    /// 帯のボタンの題名だけを差し替える。
+    private func setBarButtonTitle(_ button: UIButton, _ title: String) {
+        guard var config = button.configuration else { return }
+        config.title = title
+        button.configuration = config
     }
 
     /// 操作の帯の表示 (種別の名前、日付、時刻のメニュー) を現在の状態に合わせる。
     private func updateControls() {
-        channelTypeTitleLabel.text = Self.prettyTypeName(selectedType)
-        updateSelectButtonWidth(channelTypeButtonWidth, label: channelTypeTitleLabel, minWidth: 88)
+        setBarButtonTitle(channelTypeButton, Self.prettyTypeName(selectedType))
         channelTypeButton.menu = UIMenu(children: availableTypes.map { type in
             UIAction(
                 title: Self.prettyTypeName(type),
@@ -490,7 +481,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
                 self.load(scrollToNowAfter: Self.isToday(self.selectedDayStart))
             }
         })
-        dateButton.setTitle(Self.dateLabel(for: selectedDayStart), for: .normal)
+        setBarButtonTitle(dateButton, Self.dateLabel(for: selectedDayStart))
         setTimeButtonTitle(timeSlotLabel(for: gridScrollView.contentOffset.y))
         timeButton.menu = UIMenu(children: [4, 8, 12, 16, 20, 24].map { hour in
             UIAction(title: String(format: "%02d時", hour)) { [weak self] _ in
@@ -501,8 +492,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
 
     /// 時刻の選択ボタンの文字と幅を合わせ直す。
     private func setTimeButtonTitle(_ title: String) {
-        timeTitleLabel.text = title
-        updateSelectButtonWidth(timeButtonWidth, label: timeTitleLabel, minWidth: 64)
+        setBarButtonTitle(timeButton, title)
     }
 
     /// 端末の明暗が切り替わったら、升目の色 (混ぜて作った色は
@@ -1241,7 +1231,9 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         pickerController.view.backgroundColor = AppPalette.background
         let picker = UIDatePicker()
         picker.datePickerMode = .date
-        picker.preferredDatePickerStyle = .wheels
+        // 月表示の格子から日をタップして選ぶ形 (本家 Web の
+        // カレンダーと同じ選び方)。ホイールの大きなシートはやめる。
+        picker.preferredDatePickerStyle = .inline
         picker.locale = Locale(identifier: "ja_JP")
         picker.calendar = Calendar(identifier: .gregorian)
         picker.date = selectedDayStart
@@ -1269,12 +1261,14 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         doneButton.translatesAutoresizingMaskIntoConstraints = false
         pickerController.view.addSubview(doneButton)
         NSLayoutConstraint.activate([
-            picker.centerXAnchor.constraint(equalTo: pickerController.view.centerXAnchor),
-            picker.topAnchor.constraint(equalTo: pickerController.view.topAnchor, constant: 24),
             cancelButton.leadingAnchor.constraint(equalTo: pickerController.view.leadingAnchor, constant: 20),
             cancelButton.topAnchor.constraint(equalTo: pickerController.view.topAnchor, constant: 16),
             doneButton.trailingAnchor.constraint(equalTo: pickerController.view.trailingAnchor, constant: -20),
             doneButton.topAnchor.constraint(equalTo: pickerController.view.topAnchor, constant: 16),
+            // カレンダーはボタンの段の下に置く (カレンダー自体の
+            // 上部に月の見出しがあるため、重ねない)。
+            picker.centerXAnchor.constraint(equalTo: pickerController.view.centerXAnchor),
+            picker.topAnchor.constraint(equalTo: doneButton.bottomAnchor, constant: 8),
         ])
         cancelButton.addAction(UIAction { [weak self] _ in
             self?.dismiss(animated: true)
@@ -1296,7 +1290,14 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             self.dismiss(animated: true)
         }, for: .touchUpInside)
         if let sheet = pickerController.sheetPresentationController {
-            sheet.detents = [.medium()]
+            // カレンダーとボタンの段が収まる、小さめの段にする。
+            sheet.detents = [.custom(identifier: UISheetPresentationController.Detent.Identifier("calendar")) { _ in 440 }]
+            sheet.prefersGrabberVisible = true
+            if #available(iOS 26.1, *) {
+                // 地をべた色に固定する (再生画面のシートと同じ対策。
+                // 指定しないと iOS 26 では半透明の浮いた窓になる)。
+                sheet.backgroundEffect = UIColorEffect()
+            }
         }
         present(pickerController, animated: true)
     }
