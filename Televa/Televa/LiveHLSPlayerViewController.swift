@@ -67,9 +67,11 @@ enum LivePlayerFactory {
 /// 生放送を HLS で再生する画面。
 /// AVPlayer で再生するため、PiP が標準の仕組みで効く。
 /// 映像の下の番組情報とチャンネル/コメント/Twitter のパネルは、
-/// 従来の再生画面 (VLCKit) と同じ形で持つ。操作帯は
+/// 従来の再生画面 (VLCKit) と同じ形で持つ。字幕は、録画の
+/// fMP4 経路と同じく、再生部品の受け取り口 (メタデータ) から
+/// 受けて映像の上に重ねて出す。操作帯は
 /// AVPlayerViewController 自前のものを使うため、従来の画面にある
-/// 独自の操作帯・全画面・再生中の設定パネル・字幕・データ放送は
+/// 独自の操作帯・全画面・再生中の設定パネル・データ放送は
 /// この画面には無い (違いは報告書に明記)。
 /// 読み込みに失敗したときは、従来の再生画面へ自動で切り替える。
 final class LiveHLSPlayerViewController: UIViewController {
@@ -204,6 +206,21 @@ final class LiveHLSPlayerViewController: UIViewController {
     /// 合い具合は実機の感じで調整する前提の見積もり。
     private var liveCommentDelaySeconds: Double = 15
 
+    // MARK: - 字幕
+
+    /// 字幕の本体 (録画の再生画面と共用)。サーバー側は生放送 HLS
+    /// でも、録画の fMP4 経路と同じ変換で字幕のデータを映像と
+    /// 一緒に載せて送ってくる (fMP4 では emsg、TS では timed_id3
+    /// の流れ。本番のセグメントで中身を確認済み)。この画面では
+    /// 録画と同じく、再生部品の受け取り口から受けて重ねて出す。
+    private let captionEngine = CaptionDisplayEngine()
+    /// 字幕の重ね物 (映像の上、流れるコメントの下)。
+    private let captionOverlayView = CaptionOverlayView()
+    /// 字幕データの受け取り口 (再生項目ごとに付け替える)。
+    private var captionMetadataOutput: AVPlayerItemMetadataOutput?
+    /// 字幕の表示を再生位置に追随させるための、進み具合の見張り。
+    private var captionTimeObserver: Any?
+
     init(channel: LiveChannel) {
         self.channel = channel
         // 画質と回線の区分の決め方は、従来の再生画面と同じ。
@@ -234,6 +251,8 @@ final class LiveHLSPlayerViewController: UIViewController {
         // 出ているため重複になる。戻る・小さくする手段は、映像の
         // 左上の「⌄」にそろえる。
         navigationController?.setNavigationBarHidden(true, animated: animated)
+        // 字幕の出し分けを、設定の変更に追いつかせる。
+        applyCaptionDisplayState()
         // パネルのカードの出し分けを、設定の変更に追いつかせる。
         let selectedBeforeRefresh = selectedPanelTab
         refreshPanelCards()
@@ -355,6 +374,21 @@ final class LiveHLSPlayerViewController: UIViewController {
         ])
         playerViewController.didMove(toParent: self)
         self.playerViewController = playerViewController
+
+        // 字幕の重ね物 (映像の上、流れるコメントの下に重ねる。
+        // 操作は受けない)。出し分けは設定の字幕表示に従う。
+        captionOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        captionOverlayView.isAccessibilityElement = true
+        captionOverlayView.accessibilityIdentifier = "player.captionOverlay"
+        captionOverlayView.accessibilityLabel = "字幕表示"
+        videoArea.addSubview(captionOverlayView)
+        NSLayoutConstraint.activate([
+            captionOverlayView.topAnchor.constraint(equalTo: videoArea.topAnchor),
+            captionOverlayView.bottomAnchor.constraint(equalTo: videoArea.bottomAnchor),
+            captionOverlayView.leadingAnchor.constraint(equalTo: videoArea.leadingAnchor),
+            captionOverlayView.trailingAnchor.constraint(equalTo: videoArea.trailingAnchor),
+        ])
+        applyCaptionDisplayState()
 
         // 実況コメントの流れる表示の重ね物 (映像の上に重ねる。
         // 操作は受けない)。
@@ -1493,6 +1527,8 @@ final class LiveHLSPlayerViewController: UIViewController {
 
     private func play(url: URL) {
         let item = AVPlayerItem(url: url)
+        // 字幕データの受け取り口を、この再生項目へ付ける (録画と同じ)。
+        attachCaptionMetadataOutput(to: item)
         // 読み込みに失敗したら、黒い画面のままにせず従来の
         // 再生画面へ切り替える。
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -1505,6 +1541,13 @@ final class LiveHLSPlayerViewController: UIViewController {
         // 届いた分から再生を始める (録画の AVPlayer 再生と同じ)。
         player.automaticallyWaitsToMinimizeStalling = false
         self.player = player
+        // 字幕の表示を再生位置に追随させる (録画と同じ 0.5 秒ごと)。
+        captionTimeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshCaptions()
+        }
         // 再生・一時停止の変化を、小さい窓のボタンの絵と実況
         // コメントの時計へ伝える。
         timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -1558,9 +1601,51 @@ final class LiveHLSPlayerViewController: UIViewController {
         itemStatusObservation = nil
         timeControlObservation?.invalidate()
         timeControlObservation = nil
+        if let player, let captionTimeObserver {
+            player.removeTimeObserver(captionTimeObserver)
+        }
+        captionTimeObserver = nil
+        // 字幕データの受け取り口も外す (蓄えは次の再生の開始で空にする)。
+        captionMetadataOutput = nil
         player?.pause()
         player = nil
         playerViewController?.player = nil
+    }
+
+    // MARK: - 字幕
+
+    /// 字幕データの受け取り口を、AVPlayer の再生項目へ付ける。
+    /// 届いた包みはファイル末尾の受け取り側で字幕の本体へ渡す。
+    /// 再生を作り直すたびに、字幕の蓄えも空にし直す (録画と同じ)。
+    private func attachCaptionMetadataOutput(to item: AVPlayerItem) {
+        captionEngine.resetForNewPlayback()
+        let output = AVPlayerItemMetadataOutput(identifiers: nil)
+        output.setDelegate(self, queue: .main)
+        item.add(output)
+        captionMetadataOutput = output
+    }
+
+    /// 字幕を出すかどうかを、重ね物へ反映する (録画と同じく、
+    /// 設定の字幕表示に従う)。
+    private func applyCaptionDisplayState() {
+        captionOverlayView.isHidden = !SettingsStore.shared.showCaptions
+        if !captionOverlayView.isHidden {
+            refreshCaptions()
+        }
+    }
+
+    /// 字幕の絵を、いまの再生位置に合わせて更新する。
+    /// 包みの位置も再生位置も、再生項目の時間軸の上でそろう
+    /// (サーバー側の変換が、区切りの開始位置を emsg の時刻へ
+    /// 足し込んでいるため)。時刻合わせの補正値は 0 (録画・従来の
+    /// 生放送画面で確定済みの扱いに合わせる)。
+    private func refreshCaptions() {
+        guard !captionOverlayView.isHidden else { return }
+        let seconds = player?.currentTime().seconds ?? 0
+        let position = seconds.isFinite ? seconds : 0
+        if captionEngine.update(position: position) {
+            captionOverlayView.setImage(captionEngine.currentImage)
+        }
     }
 
     private func showMessage(_ text: String) {
@@ -1704,5 +1789,74 @@ extension LiveHLSPlayerViewController: MiniPlayerPlayable {
         }
         refreshMinimizeOverlayButton()
         updateClockLabel()
+    }
+}
+
+// MARK: - 字幕データの受け取り
+
+extension LiveHLSPlayerViewController: AVPlayerItemMetadataOutputPushDelegate {
+    /// AVPlayer から時刻つきデータが届いたときに呼ばれる (メイン側で受ける)。
+    /// 字幕データは ID3 の PRIV フレームで届き、再生部品が渡す値は
+    /// 宛先名を含まない「字幕の中身」そのもの (識別子は id3/PRIV)
+    /// という届き方は、録画の fMP4 経路で実機確認済み (2026-11-23)。
+    /// 生放送でも届き方は同じ想定で、包みの位置は届いた組の
+    /// 開始時刻をそのまま使う (録画と同じ扱い)。
+    /// 取り出した包みは字幕の本体へ渡し、その場で表示にも反映する。
+    func metadataOutput(_ output: AVPlayerItemMetadataOutput,
+                        didOutputTimedMetadataGroups groups: [AVTimedMetadataGroup],
+                        from track: AVPlayerItemTrack?) {
+        guard captionMetadataOutput != nil, !groups.isEmpty else { return }
+        var ingested = false
+        for group in groups {
+            let start = group.timeRange.start.seconds
+            let position = start.isFinite ? start : (player?.currentTime().seconds ?? 0)
+            for item in group.items {
+                if let payload = captionPayload(from: item) {
+                    captionEngine.ingest(position: position, payload: payload)
+                    ingested = true
+                }
+            }
+        }
+        if ingested {
+            refreshCaptions()
+        }
+    }
+
+    /// 受け取った項目から、字幕の中身を取り出す (録画と同じ)。
+    /// 値は中身そのものが入っている形が実機で確定しているが、
+    /// 宛先名が付いた形で届く場合に備え、先頭の宛先名は取り除く。
+    /// 中身の形 (先頭 0x80/0x81 + 0xFF 0xF0) に合わないものは、
+    /// 字幕ではないとして捨てる。
+    private func captionPayload(from item: AVMetadataItem) -> Data? {
+        guard let bytes = metadataItemBytes(item) else { return nil }
+        var payload = bytes
+        var ownerPrefix = Data()
+        ownerPrefix.append(contentsOf: "aribb24.js".utf8)
+        ownerPrefix.append(0)
+        if payload.starts(with: ownerPrefix) {
+            payload = Data(payload.dropFirst(ownerPrefix.count))
+        }
+        guard payload.count >= 3 else { return nil }
+        let head = [UInt8](payload.prefix(3))
+        guard (head[0] == 0x80 || head[0] == 0x81), head[1] == 0xFF, head[2] == 0xF0 else {
+            return nil
+        }
+        return payload
+    }
+
+    /// 受け取った項目からバイト列を取り出す (録画と同じ)。
+    /// データ値があればそれを、無ければ値そのもの (データとして入っている
+    /// 場合) や文字列値を使う。
+    private func metadataItemBytes(_ item: AVMetadataItem) -> Data? {
+        if let dataValue = item.dataValue {
+            return dataValue
+        }
+        if let valueData = item.value as? NSData {
+            return valueData as Data
+        }
+        if let stringValue = item.stringValue {
+            return stringValue.data(using: .utf8)
+        }
+        return nil
     }
 }
