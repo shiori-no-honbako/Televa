@@ -280,8 +280,8 @@ final class TimeTableSettingsViewController: UIViewController {
         config.cornerStyle = .small
         config.baseForegroundColor = AppPalette.text
         config.baseBackgroundColor = AppPalette.background
-        config.strokeColor = AppPalette.outlineBorder
-        config.strokeWidth = 1
+        config.background.strokeColor = AppPalette.outlineBorder
+        config.background.strokeWidth = 1
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
             var attributes = attributes
             attributes.font = .scaledSystemFont(ofSize: 13)
