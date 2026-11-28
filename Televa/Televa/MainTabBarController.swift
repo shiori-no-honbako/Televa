@@ -256,13 +256,15 @@ final class MainTabBarController: UIViewController {
         // 機器本来の下端分は自分の加算分を差し引いて求める。
         if usesGlassBar {
             // 浮いたガラスバーでは、高さは中身だけにし、画面の下端
-            // からは機器の下端分 + 4pt 浮かせる。角丸は高さの半分
-            // (カプセル形) に追随させる。
+            // から少しだけ浮かせる。浮きの量は、当初の「機器の下端分
+            // + 4pt」だと浮きすぎるとの実機の指摘で、その半分にした
+            // (ホームインジケーターには重ならない範囲)。角丸は高さ
+            // の半分 (カプセル形) に追随させる。
             let height = Self.barContentHeight
             if let constraint = barHeightConstraint, abs(constraint.constant - height) > 0.5 {
                 constraint.constant = height
             }
-            let bottom = -(systemBottomSafeAreaInset + 4)
+            let bottom = -(systemBottomSafeAreaInset + 4) / 2
             if let constraint = barBottomConstraint, abs(constraint.constant - bottom) > 0.5 {
                 constraint.constant = bottom
             }
