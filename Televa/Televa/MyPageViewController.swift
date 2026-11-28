@@ -307,7 +307,10 @@ final class MyPageViewController: UIViewController {
         // 容量の行 (録画一覧の上の容量表示を移した)。ライブラリの
         // 並びの末尾に置き、明細に使用量と空きを出す。取得できない
         // ときは行自体を出さない (refreshStorageRow)。
-        let storageButton = makeEntryButton(
+        // 中身の一覧ではなく情報の表示だけなので、他の行のような
+        // 大きな表紙は付けず、情報だけの行にする (表紙があると
+        // 何か入っているように見えるため)。
+        let storageButton = makeInfoRow(
             iconName: "ic_fluent_database_24_regular", fallbackSystemName: "cylinder",
             title: "容量")
         storageButton.isEnabled = false
@@ -645,17 +648,34 @@ final class MyPageViewController: UIViewController {
         openRecordedPlayer(PlayerViewController(program: program))
     }
 
-    /// 入口ボタン1つ分 (YouTube のライブラリの行の形: 左に大きな
-    /// 表紙、右に題名。高さは表紙に合わせて 88px)。
-    /// アイコンは Web 版と同じ素材 (Fluent 公式 / Iconify の ic) を
-    /// Assets.xcassets に取り込んだもので、表紙が空のときに
-    /// 表紙の地の上に置く。
-    private func makeEntryButton(iconName: String, fallbackSystemName: String, title: String) -> EntryButtonView {
-        let image = (UIImage(named: iconName)
+    /// 行のアイコン。Web 版と同じ素材 (Fluent 公式 / Iconify の
+    /// ic) を Assets.xcassets に取り込んだもの。無ければ
+    /// システムの絵で代用する。
+    private func entryIcon(named iconName: String, fallbackSystemName: String) -> UIImage? {
+        (UIImage(named: iconName)
             ?? UIImage(systemName: fallbackSystemName))?
             .withRenderingMode(.alwaysTemplate)
-        let button = EntryButtonView(icon: image, title: title)
+    }
+
+    /// 入口ボタン1つ分 (YouTube のライブラリの行の形: 左に大きな
+    /// 表紙、右に題名。高さは表紙に合わせて 88px)。
+    /// アイコンは表紙が空のときに表紙の地の上に置く。
+    private func makeEntryButton(iconName: String, fallbackSystemName: String, title: String) -> EntryButtonView {
+        let button = EntryButtonView(
+            icon: entryIcon(named: iconName, fallbackSystemName: fallbackSystemName),
+            title: title)
         button.heightAnchor.constraint(equalToConstant: 88).isActive = true
+        return button
+    }
+
+    /// 情報だけの行1つ分 (容量の行用)。大きな表紙は付けず、
+    /// 小さな絵と文字だけにする。高さは題名と明細の2行に
+    /// 余白を足した 60px。
+    private func makeInfoRow(iconName: String, fallbackSystemName: String, title: String) -> EntryButtonView {
+        let button = EntryButtonView(
+            icon: entryIcon(named: iconName, fallbackSystemName: fallbackSystemName),
+            title: title, style: .info)
+        button.heightAnchor.constraint(equalToConstant: 60).isActive = true
         return button
     }
 
@@ -829,7 +849,17 @@ final class MyPageViewController: UIViewController {
 /// 実機で崩れて見えたためやめた (2026-11-28 のユーザー判断)。
 /// 表紙は1枚だけ: 物があれば最新の中身のサムネイル、無ければ
 /// アイコンのカード。
+/// 容量の行だけは形が違う (Style.info): 表紙を持たず、小さな
+/// 絵と文字だけの、情報の表示だけの行にする。
 final class EntryButtonView: UIControl {
+    /// 行の形。cover は入口の行 (大きな表紙つき)、info は
+    /// 情報の表示だけの行 (表紙なし)。
+    enum Style {
+        case cover
+        case info
+    }
+
+    private let style: Style
     private let backgroundView = UIView()
     /// 表紙の入れ物 (表紙はこの中の1枚だけ)。
     private let coverContainer = UIView()
@@ -842,7 +872,8 @@ final class EntryButtonView: UIControl {
     /// 容量の行の使用量と空きなど)。設定した行だけに出す。
     private let detailLabel = UILabel()
 
-    init(icon: UIImage?, title: String) {
+    init(icon: UIImage?, title: String, style: Style = .cover) {
+        self.style = style
         super.init(frame: .zero)
         backgroundView.backgroundColor = AppPalette.panel
         backgroundView.layer.cornerRadius = 12
@@ -850,9 +881,12 @@ final class EntryButtonView: UIControl {
         backgroundView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(backgroundView)
 
-        // 表紙 (16:9 の大きめの面、1枚だけ)。
+        // 表紙 (16:9 の大きめの面、1枚だけ)。情報だけの行
+        // (Style.info) では表紙の面は出さず、入れ物の中に
+        // 小さな絵だけを置く。
         coverContainer.isUserInteractionEnabled = false
         coverContainer.translatesAutoresizingMaskIntoConstraints = false
+        coverImageView.isHidden = style == .info
         coverImageView.contentMode = .scaleAspectFill
         coverImageView.clipsToBounds = true
         coverImageView.layer.cornerRadius = 8
@@ -885,24 +919,30 @@ final class EntryButtonView: UIControl {
 
         backgroundView.addSubview(coverContainer)
         backgroundView.addSubview(textStack)
+        // 情報だけの行では、表紙の入れ物を小さな絵の大きさ
+        // (24px 四方) に縮める。表紙の面自体は出さない。
+        let coverWidth: CGFloat = style == .info ? 24 : 118
+        let coverHeight: CGFloat = style == .info ? 24 : 66
+        let coverInset: CGFloat = style == .info ? 16 : 12
+        let textSpacing: CGFloat = style == .info ? 12 : 14
         NSLayoutConstraint.activate([
             backgroundView.topAnchor.constraint(equalTo: topAnchor),
             backgroundView.leadingAnchor.constraint(equalTo: leadingAnchor),
             backgroundView.trailingAnchor.constraint(equalTo: trailingAnchor),
             backgroundView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            coverContainer.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 12),
+            coverContainer.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: coverInset),
             coverContainer.centerYAnchor.constraint(equalTo: backgroundView.centerYAnchor),
-            coverContainer.widthAnchor.constraint(equalToConstant: 118),
-            coverContainer.heightAnchor.constraint(equalToConstant: 66),
+            coverContainer.widthAnchor.constraint(equalToConstant: coverWidth),
+            coverContainer.heightAnchor.constraint(equalToConstant: coverHeight),
             coverImageView.leadingAnchor.constraint(equalTo: coverContainer.leadingAnchor),
             coverImageView.topAnchor.constraint(equalTo: coverContainer.topAnchor),
             coverImageView.widthAnchor.constraint(equalToConstant: 118),
             coverImageView.heightAnchor.constraint(equalToConstant: 66),
             iconView.leadingAnchor.constraint(equalTo: coverContainer.leadingAnchor),
             iconView.topAnchor.constraint(equalTo: coverContainer.topAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 118),
-            iconView.heightAnchor.constraint(equalToConstant: 66),
-            textStack.leadingAnchor.constraint(equalTo: coverContainer.trailingAnchor, constant: 14),
+            iconView.widthAnchor.constraint(equalToConstant: coverWidth),
+            iconView.heightAnchor.constraint(equalToConstant: coverHeight),
+            textStack.leadingAnchor.constraint(equalTo: coverContainer.trailingAnchor, constant: textSpacing),
             textStack.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor, constant: -16),
             textStack.centerYAnchor.constraint(equalTo: backgroundView.centerYAnchor),
         ])
@@ -912,6 +952,8 @@ final class EntryButtonView: UIControl {
     /// 表紙の地の上にアイコンを置く表示に戻す (中身が空の行は
     /// アイコンの表紙になる)。
     func updateCover(_ image: UIImage?) {
+        // 情報だけの行には表紙が無いため、何もしない。
+        guard style == .cover else { return }
         coverImageView.image = image
         iconView.isHidden = image != nil
     }
