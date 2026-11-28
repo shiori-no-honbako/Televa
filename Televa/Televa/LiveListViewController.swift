@@ -88,6 +88,11 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         var step: Int
         /// ドラッグ開始時点でロゴ帯が隠れていた量 (0〜ロゴ帯の高さ)。
         var startHeaderHidden: CGFloat
+        /// ドラッグ開始時点の印の枠と、隣の項目での印の枠。
+        /// ドラッグ中はこの間を進み具合で滑らせる (帯は動かない
+        /// ため、開始時点で測ったもので足りる)。
+        var pillFromFrame: CGRect?
+        var pillToFrame: CGRect?
     }
     private var pageDrag: PageDrag?
 
@@ -515,10 +520,16 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         neighborGridView = neighbor
         pageDrag = PageDrag(
             targetIndex: target, step: step, startHeaderHidden: currentHeaderHidden())
+        // 印もページと一緒に滑らせる (パッと飛ばさない)。
+        let pillTarget = categoryPillFrame(forButtonAt: target)
         UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut], animations: {
             self.currentGridView.frame.origin.x = -CGFloat(step) * width
             neighbor.frame.origin.x = 0
             self.highlightLeadingConstraint?.constant = CGFloat(target) * 90
+            if let pill = self.categoryPill, let pillTarget {
+                pill.frame = pillTarget
+                pill.layer.cornerRadius = pillTarget.height / 2
+            }
             // 新しいページは先頭から出るため、ロゴ帯も先頭の位置に戻す。
             self.headerTopConstraint?.constant = 0
             self.view.layoutIfNeeded()
@@ -582,6 +593,7 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         currentGridView.isScrollEnabled = false
         var drag = PageDrag(
             targetIndex: nil, step: step, startHeaderHidden: currentHeaderHidden())
+        drag.pillFromFrame = categoryPillFrame(forButtonAt: selectedGroupIndex)
         if groups.indices.contains(target) {
             let width = pagerContainer.bounds.width
             let neighbor = makeGridView(groupIndex: target)
@@ -592,6 +604,7 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             pagerContainer.addSubview(neighbor)
             neighborGridView = neighbor
             drag.targetIndex = target
+            drag.pillToFrame = categoryPillFrame(forButtonAt: target)
         }
         pageDrag = drag
     }
@@ -618,6 +631,16 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             // 下線は今の項目と隣の項目の間を、進み具合に応じて滑る。
             highlightLeadingConstraint?.constant =
                 (CGFloat(selectedGroupIndex) + CGFloat(drag.step) * progress) * 90
+            // 印も同じ進み具合で、今の項目と隣の項目の間を滑る。
+            if let pill = categoryPill, !pill.isHidden,
+               let from = drag.pillFromFrame, let to = drag.pillToFrame {
+                pill.frame = CGRect(
+                    x: from.origin.x + (to.origin.x - from.origin.x) * progress,
+                    y: from.origin.y + (to.origin.y - from.origin.y) * progress,
+                    width: from.width + (to.width - from.width) * progress,
+                    height: from.height + (to.height - from.height) * progress)
+                pill.layer.cornerRadius = pill.frame.height / 2
+            }
             // 隣のページは先頭 (ロゴ帯が見える状態) から来るため、
             // ロゴ帯の隠れ具合も進み具合に合わせて戻していく。
             headerTopConstraint?.constant = -(drag.startHeaderHidden * (1 - progress))
@@ -653,6 +676,11 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
                 self.currentGridView.frame.origin.x = -CGFloat(drag.step) * width
                 neighbor.frame.origin.x = 0
                 self.highlightLeadingConstraint?.constant = CGFloat(target) * 90
+                // 印は隣の項目の位置まで滑らせ切る。
+                if let pill = self.categoryPill, let to = drag.pillToFrame {
+                    pill.frame = to
+                    pill.layer.cornerRadius = to.height / 2
+                }
                 self.headerTopConstraint?.constant = 0
             } else {
                 self.currentGridView.frame.origin.x = 0
@@ -660,6 +688,11 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
                     neighbor.frame.origin.x = CGFloat(drag.step) * width
                 }
                 self.highlightLeadingConstraint?.constant = CGFloat(self.selectedGroupIndex) * 90
+                // 戻る場合は、印も今の項目の位置へ滑らせて戻す。
+                if let pill = self.categoryPill, let from = drag.pillFromFrame {
+                    pill.frame = from
+                    pill.layer.cornerRadius = from.height / 2
+                }
                 self.headerTopConstraint?.constant = -(drag.startHeaderHidden)
             }
             self.view.layoutIfNeeded()
