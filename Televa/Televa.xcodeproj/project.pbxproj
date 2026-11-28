@@ -16,6 +16,7 @@
 		200000000000000000000036 /* PlayerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000016 /* PlayerViewController.swift */; };
 		200000000000000000000037 /* LiveListViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000017 /* LiveListViewController.swift */; };
 		200000000000000000000038 /* LivePlayerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000018 /* LivePlayerViewController.swift */; };
+		200000000000000000000202 /* LiveHLSPlayerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000201 /* LiveHLSPlayerViewController.swift */; };
 		200000000000000000000039 /* SettingsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000019 /* SettingsViewController.swift */; };
 		200000000000000000000043 /* CMSectionBandView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000025 /* CMSectionBandView.swift */; };
 		200000000000000000000045 /* NowPlayingManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000027 /* NowPlayingManager.swift */; };
@@ -107,6 +108,7 @@
 		200000000000000000000016 /* PlayerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewController.swift; sourceTree = "<group>"; };
 		200000000000000000000017 /* LiveListViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveListViewController.swift; sourceTree = "<group>"; };
 		200000000000000000000018 /* LivePlayerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LivePlayerViewController.swift; sourceTree = "<group>"; };
+		200000000000000000000201 /* LiveHLSPlayerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveHLSPlayerViewController.swift; sourceTree = "<group>"; };
 		200000000000000000000019 /* SettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewController.swift; sourceTree = "<group>"; };
 		200000000000000000000025 /* CMSectionBandView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CMSectionBandView.swift; sourceTree = "<group>"; };
 		200000000000000000000027 /* NowPlayingManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingManager.swift; sourceTree = "<group>"; };
@@ -268,6 +270,7 @@
 				200000000000000000000016 /* PlayerViewController.swift */,
 				200000000000000000000017 /* LiveListViewController.swift */,
 				200000000000000000000018 /* LivePlayerViewController.swift */,
+				200000000000000000000201 /* LiveHLSPlayerViewController.swift */,
 				200000000000000000000019 /* SettingsViewController.swift */,
 				200000000000000000000025 /* CMSectionBandView.swift */,
 				200000000000000000000027 /* NowPlayingManager.swift */,
@@ -455,6 +458,7 @@
 				200000000000000000000036 /* PlayerViewController.swift in Sources */,
 				200000000000000000000037 /* LiveListViewController.swift in Sources */,
 				200000000000000000000038 /* LivePlayerViewController.swift in Sources */,
+				200000000000000000000202 /* LiveHLSPlayerViewController.swift in Sources */,
 				200000000000000000000039 /* SettingsViewController.swift in Sources */,
 				200000000000000000000043 /* CMSectionBandView.swift in Sources */,
 				200000000000000000000045 /* NowPlayingManager.swift in Sources */,

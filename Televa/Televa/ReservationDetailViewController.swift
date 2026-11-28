@@ -677,7 +677,7 @@ final class ReservationDetailViewController: UIViewController {
         if let onWatchRequested {
             onWatchRequested(liveChannel)
         } else {
-            let player = LivePlayerViewController(channel: liveChannel)
+            let player = LivePlayerFactory.makePlayer(channel: liveChannel)
             navigationController?.pushViewController(player, animated: true)
         }
     }

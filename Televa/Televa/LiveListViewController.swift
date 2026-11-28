@@ -702,6 +702,11 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
                 // (Web 版がチャンネル情報の更新時に行う掃除と同じ)。
                 self.removeStalePins(using: response)
                 self.rebuildGroups()
+                // 生放送 HLS 対応の確認 (試作)。結果は次に生放送を
+                // 開くときから効く。
+                if let anyChannel = self.groups.lazy.flatMap(\.channels).first {
+                    LiveHLSSupportStore.shared.probeIfNeeded(channel: anyChannel)
+                }
             } catch {
                 if self.lastResponse == nil {
                     self.statusLabel.text = "読み込めませんでした。\n接続先とネットワークを確認してください。\n(\(error.localizedDescription))"
@@ -948,7 +953,7 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             showNotice("チューナーに空きがないため、このチャンネルは視聴できません。録画中のチャンネルは視聴できます。")
             return
         }
-        let player = LivePlayerViewController(channel: channel)
+        let player = LivePlayerFactory.makePlayer(channel: channel)
         navigationController?.pushViewController(player, animated: true)
     }
 }

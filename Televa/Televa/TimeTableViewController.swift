@@ -1045,7 +1045,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         guard let main = mainTabBarController else { return }
         navigationController?.popToRootViewController(animated: false)
         main.selectedIndex = 0
-        let player = LivePlayerViewController(channel: channel)
+        let player = LivePlayerFactory.makePlayer(channel: channel)
         main.selectedTabViewController?.pushViewController(player, animated: true)
     }
 

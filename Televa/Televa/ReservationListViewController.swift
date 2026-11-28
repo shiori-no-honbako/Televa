@@ -389,7 +389,7 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         // 再生画面を積む (戻ると詳細に戻る)。
         detail.onWatchRequested = { [weak self] channel in
             guard let self else { return }
-            let player = LivePlayerViewController(channel: channel)
+            let player = LivePlayerFactory.makePlayer(channel: channel)
             self.navigationController?.pushViewController(player, animated: true)
         }
         navigationController?.pushViewController(detail, animated: true)

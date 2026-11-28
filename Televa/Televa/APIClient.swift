@@ -1303,6 +1303,55 @@ final class APIClient {
         return url(forPath: "/api/streams/live/\(Self.escapedURLComponent(displayChannelID))/\(apiQuality)/psi-archived-data")
     }
 
+    // MARK: - 生放送 (HLS、試作)
+
+    /// 生放送 HLS のプレイリスト URL (試作)。
+    /// 生放送を HLS で出せるサーバーでのみ使える。それ以外のサーバーでは
+    /// 従来の MPEG-TS (liveStreamURL) を使う。
+    func liveHLSPlaylistURL(displayChannelID: String, quality: String, profile: PlaybackProfile, sessionID: String) -> URL? {
+        let apiQuality = SettingsStore.shared.apiQuality(base: quality, media: .tv, profile: profile)
+        return url(forPath: "/api/streams/live/\(Self.escapedURLComponent(displayChannelID))/\(apiQuality)/playlist?session_id=\(Self.escapedURLComponent(sessionID))")
+    }
+
+    /// 生放送 HLS のセッション維持 (試作)。再生を止めている間も
+    /// プレイリストを取り続けないとサーバー側が止まってしまうため、
+    /// 再生画面が開いている間は定期的に呼ぶ。
+    func liveHLSKeepAlive(displayChannelID: String, quality: String, profile: PlaybackProfile, sessionID: String) async -> Bool {
+        let apiQuality = SettingsStore.shared.apiQuality(base: quality, media: .tv, profile: profile)
+        guard let request = try? request(
+            forPath: "/api/streams/live/\(Self.escapedURLComponent(displayChannelID))/\(apiQuality)/keep-alive?session_id=\(Self.escapedURLComponent(sessionID))",
+            method: "PUT"
+        ) else { return false }
+        guard let (_, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse else { return false }
+        return (200..<300).contains(http.statusCode)
+    }
+
+    /// 接続先のサーバーが生放送 HLS の口を持っているかを確かめる (試作)。
+    /// プレイリストの経路へ OPTIONS を送り、経路自体があるかだけを見る。
+    /// 再生もエンコードも始まらないため、視聴の邪魔にはならない。
+    /// 返り値: true = 口がある (対応)、false = 口がない (未対応)、
+    /// nil = 通信できず不明。
+    func probeLiveHLSSupport(displayChannelID: String, quality: String, profile: PlaybackProfile) async -> Bool? {
+        let apiQuality = SettingsStore.shared.apiQuality(base: quality, media: .tv, profile: profile)
+        guard var request = try? request(
+            forPath: "/api/streams/live/\(Self.escapedURLComponent(displayChannelID))/\(apiQuality)/playlist",
+            method: "OPTIONS"
+        ) else { return nil }
+        // 確認は短い制限時間で打ち切る (結果は次回から効くため、
+        // ここで長く待つ理由がない)。
+        request.timeoutInterval = 3
+        guard let (_, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse else { return nil }
+        if http.statusCode == 404 {
+            return false
+        }
+        if (200..<300).contains(http.statusCode) || http.statusCode == 405 {
+            return true
+        }
+        return nil
+    }
+
     // MARK: - AVPlayer 用
 
     /// AVPlayer の材料 (AVURLAsset) は、再生画面が直接作る。
