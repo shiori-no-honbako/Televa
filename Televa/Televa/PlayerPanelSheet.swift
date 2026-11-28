@@ -14,14 +14,29 @@ import UIKit
 /// 頭に題名と×を持ち、×で閉じると番組情報に戻る (戻す処理はホスト側が
 /// onClose で持つ)。中身はホストが渡したビューをそのまま敷くだけで、
 /// 出し分けや状態の管理はホスト側が持つ。
+/// 閉じ方は×のほかに、下スワイプでも閉じられる (YouTube のパネルと
+/// 同じ)。中身のスクロールとの競合を避けるため、閉じるのは
+/// 「見出しの部分の下スワイプ」と「中身の一覧が先頭にあるときの
+/// 下スワイプ」だけ。一覧の途中からの下スワイプは、通常の
+/// スクロールとして扱い、閉じない。
 final class PlayerPanelContainerView: UIView {
     private let titleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
     private var contentView: UIView?
 
     /// ×が押されたときの知らせ。閉じる処理 (番組情報へ戻す・入れ物を
-    /// 隠す) はホスト側が行う。
+    /// 隠す) はホスト側が行う。下スワイプで閉じるときも同じ知らせ。
     var onClose: (() -> Void)?
+
+    /// 見出しの部分の高さ (閉じるボタンの下端 + 中身との間)。
+    /// ここから始まる下スワイプは、常時「閉じる」に使う。
+    private let headerHeight: CGFloat = 56
+    /// 下スワイプで閉じる操作。
+    private let closePanGesture = UIPanGestureRecognizer()
+    /// 引っ張りの最中に止めている、中身のスクロール。
+    private weak var dragLockedScrollView: UIScrollView?
+    /// 閉じる動きの最中かどうか (二重に閉じないため)。
+    private var isCloseAnimating = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -56,6 +71,10 @@ final class PlayerPanelContainerView: UIView {
             titleLabel.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -12),
             titleLabel.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
         ])
+
+        closePanGesture.addTarget(self, action: #selector(handleClosePan(_:)))
+        closePanGesture.delegate = self
+        addGestureRecognizer(closePanGesture)
     }
 
     @available(*, unavailable)
@@ -63,6 +82,9 @@ final class PlayerPanelContainerView: UIView {
 
     /// 題名と中身を差し替える。中身のビューはここへ移る。
     func showContent(title: String, contentView: UIView) {
+        // 前のパネルの閉じる動きや引っ張りのずらしが残っていたら戻す。
+        isCloseAnimating = false
+        transform = .identity
         titleLabel.text = title
         clearContent()
         self.contentView = contentView
@@ -89,5 +111,120 @@ final class PlayerPanelContainerView: UIView {
 
     @objc private func closeTapped() {
         onClose?()
+    }
+
+    // MARK: - 下スワイプで閉じる
+
+    @objc private func handleClosePan(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            // 中身のスクロールと同時に始まっているため、こちらが
+            // 引き受けた時点でスクロールを止める (一覧が一緒に
+            // びよんと伸びないように)。
+            if let scrollView = dragLockedScrollView ?? scrollViewUnderTouch(of: gesture) {
+                scrollView.isScrollEnabled = false
+                dragLockedScrollView = scrollView
+            }
+        case .changed:
+            let translation = gesture.translation(in: self)
+            // 下へだけ付いてくる (上へは動かさない)。
+            transform = CGAffineTransform(translationX: 0, y: max(0, translation.y))
+        case .ended, .cancelled:
+            let translation = gesture.translation(in: self)
+            let velocity = gesture.velocity(in: self)
+            releaseDragLockedScrollView()
+            if translation.y > 90 || velocity.y > 500 {
+                closeBySwipe()
+            } else {
+                // 閉じるほどではないので、元の位置へ滑らかに戻す。
+                UIView.animate(
+                    withDuration: 0.3, delay: 0,
+                    usingSpringWithDamping: 1.0, initialSpringVelocity: 0,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    self.transform = .identity
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    /// 下スワイプで閉じる。下へ滑らせてから、×と同じ知らせを出す。
+    private func closeBySwipe() {
+        guard !isCloseAnimating else { return }
+        isCloseAnimating = true
+        UIView.animate(withDuration: 0.25, delay: 0,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.transform = CGAffineTransform(
+                translationX: 0, y: max(self.bounds.height, 1))
+        } completion: { [weak self] _ in
+            guard let self else { return }
+            self.transform = .identity
+            self.isCloseAnimating = false
+            self.onClose?()
+        }
+    }
+
+    private func releaseDragLockedScrollView() {
+        dragLockedScrollView?.isScrollEnabled = true
+        dragLockedScrollView = nil
+    }
+
+    /// いまの触り始めの場所の下にある、中身のスクロール
+    /// (一番深いもの)。一覧の先頭判定と、引っ張りの最中の
+    /// スクロール止めに使う。
+    private func scrollViewUnderTouch(of gesture: UIPanGestureRecognizer) -> UIScrollView? {
+        guard let contentView else { return nil }
+        let point = gesture.location(in: self)
+        var best: UIScrollView?
+        var bestDepth = -1
+        func visit(_ view: UIView, depth: Int) {
+            if let scrollView = view as? UIScrollView {
+                let frame = scrollView.convert(scrollView.bounds, to: self)
+                if frame.contains(point), depth > bestDepth {
+                    best = scrollView
+                    bestDepth = depth
+                }
+            }
+            for subview in view.subviews {
+                visit(subview, depth: depth + 1)
+            }
+        }
+        visit(contentView, depth: 0)
+        return best
+    }
+}
+
+// MARK: - 下スワイプの受け付け判定
+
+extension PlayerPanelContainerView: UIGestureRecognizerDelegate {
+    /// 閉じる引っ張りを始めてよいかどうか。下向きの動きであること
+    /// が前提で、始まる場所で決める:
+    /// - 見出しの部分: 常時よい。
+    /// - 中身の上: その場所の一覧が先頭にあるときだけ (一覧の途中
+    ///   からの下スワイプはスクロールに譲る)。スクロールする物が
+    ///   無い場所 (投稿欄など) は、常時よい。
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === closePanGesture, !isCloseAnimating,
+              contentView != nil else { return false }
+        let velocity = closePanGesture.velocity(in: self)
+        guard velocity.y > 30, velocity.y > abs(velocity.x) * 1.2 else { return false }
+        let point = closePanGesture.location(in: self)
+        if point.y < headerHeight { return true }
+        guard let scrollView = scrollViewUnderTouch(of: closePanGesture) else { return true }
+        let topOffset = -scrollView.adjustedContentInset.top
+        return scrollView.contentOffset.y <= topOffset + 1
+    }
+
+    /// 中身のスクロールとは同時に受ける (先頭での下スワイプを
+    /// こちらが拾えるようにするため)。引き受けたら、スクロール側は
+    /// handleClosePan の側で止める。
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        gestureRecognizer === closePanGesture
+            && otherGestureRecognizer.view is UIScrollView
     }
 }
