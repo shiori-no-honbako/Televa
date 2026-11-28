@@ -58,8 +58,9 @@ enum AppPalette {
 /// 並びは Web 版と同じく、1枚の面の中に平らな行が並び、
 /// 行と行の間は内側の下線で区切る形。
 /// フィルタと並び替えは Web 版のスマホ縦の形に合わせ、「フィルタ」
-/// ボタンから開くメニューで切り替える。ボタンの置き場所は、ゴミ箱の
-/// 入口が出るときは見出し行の下の行の右端、出ないときは見出し行の右端。
+/// ボタンから開くメニューで切り替える。ボタンは見出し行の右端に、
+/// 「選択する」のピルと並べて置く。ゴミ箱・録画結果・容量の入口は
+/// この画面の上からは外し、マイページと録画予約タブへ移した。
 /// 検索は Web 版のヘッダーと同じく、ロゴ帯の右端の虫眼鏡から開く欄で
 /// 題名とシリーズ名をその場で絞り込む (絞り込みの扱いはフィルタと同じ)。
 final class VideoListViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate {
@@ -74,27 +75,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// テーブルの先頭に付けて、一覧と一緒にスクロールして流れる形にする
     /// (Web 版のスマホ縦でページ全体がスクロールするのと同じ)。
     private let headContainerView = UIView()
-    /// 容量行 (「録画 ○ GB / ○ TB（空き ○ TB）」)。Web 版の StorageStatusText に相当。
-    /// 容量が取得できたときだけ出し、取得できないときは行自体を消す (Web 版と同じ)。
-    private let storageRowView = UIView()
-    private let storageIconView = UIImageView()
-    private let storageLabel = UILabel()
-    /// 録画結果への入口 (Web 版の「ビデオをみる」先頭の左側のボタンに
-    /// 相当)。容量行の左端に置く。録画結果一覧のトグルがオンのとき
-    /// だけに出すため、容量情報が取れていないときでもオンなら
-    /// 容量行自体を出す。
-    private let recordingResultsButton = RippleButton()
-    /// 容量行を出すかどうか。容量が取れたとき、または録画結果一覧の
-    /// トグルがオン (録画結果の入口を出すため) のとき。
-    private var showsStorageRow: Bool { storageStatus != nil || AppEdition.recordingResultsEnabled }
-    /// 取得できた容量情報。nil の間は容量行を出さない。
-    private var storageStatus: StorageStatus?
-    /// 容量情報の定期取得 (Web 版と同じ30秒間隔) 用。
-    private var storageTimer: Timer?
-    /// ゴミ箱への入口だけの行 (見出し行の上、右寄せ)。Web 版の
-    /// 録画番組一覧では「ゴミ箱を開く」は見出しより上の独立した
-    /// 行に右寄せで出るため、アプリでも専用の行に分ける。
-    private let trashRowView = UIView()
     /// 見出し行 (「録画番組一覧 ○件」と、右端のフィルタのボタン)。
     private let listHeaderView = UIView()
     private let listTitleLabel = UILabel()
@@ -112,10 +92,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 録画ホームの検索から入ったかどうか。開いた直後に検索欄を
     /// 開いた状態にする (一度開いたら false に戻す)。
     private var opensSearchOnAppear: Bool
-    /// 見出し行の下の行。左端に複数選択の入り口のピルだけを置く
-    /// (フィルタのボタンは Web 版と同じく常に見出し行の右端)。
-    /// ピルが出ないときは、行自体をなくす。
-    private let selectFilterRowView = UIView()
     private let filterButton = RippleButton()
     /// フィルタボタン右上の、ON になっているフィルタの件数の印。
     private let filterBadgeLabel = UILabel()
@@ -139,22 +115,14 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 検索中に画面左端から右へなぞると検索を閉じるための受け口。
     /// 一覧の縦スクロールとはぶつからない形 (画面端からの横の動き)。
     private let searchEdgePanGesture = UIScreenEdgePanGestureRecognizer()
-    /// ゴミ箱への入口 (Web 版の録画番組一覧にある「ゴミ箱を開く」の
-    /// リンクに相当)。見出し行の上の専用の行に右寄せで置く。
-    /// 拡張版かつ管理者でログインしているときだけ出す。
-    private let trashLinkButton = RippleButton()
-    /// ログイン中の利用者が管理者かどうか。ゴミ箱の入口と、カードの
+    /// ログイン中の利用者が管理者かどうか。カードの
     /// 「⋮」ボタンのメニューの「ゴミ箱に移動する」の出し分けに使う
     /// (Web 版と同じく、ゴミ箱まわりは管理者だけに出す)。
     private var isAdminUser = false
-    /// ゴミ箱の入口を出すかどうか。
-    private var showsTrashLink: Bool { AppEdition.trashEnabled && isAdminUser }
-    /// 選択とフィルタの行の高さ。
-    private static let selectFilterRowHeight: CGFloat = 38
     /// 見出し行の高さ。Web 版の見出し (文字 22px、上の余白 8px・下の
     /// 余白 16px) の合計に合わせた値。
     private static let listHeaderHeight: CGFloat = 54
-    /// 複数選択の入り口のピル (見出し行の下の行の左端。
+    /// 複数選択の入り口のピル (見出し行の右側、フィルタの左隣。
     /// ゴミ箱の「選択する」のピルと同じ見た目)。
     private let selectButton = RippleButton()
     /// 「選択する」のピルを出すかどうか。複数選択で使える操作が
@@ -166,14 +134,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             || ((AppEdition.protectionEnabled || (AppEdition.trashEnabled && isAdminUser))
                 && !programs.isEmpty)
     }
-    /// 見出し行の下の行を出すかどうか。選択のピルが出るときだけ出す
-    /// (フィルタは見出し行に置くため、この行の出し分けには関わらない)。
-    private var showsSelectFilterRow: Bool { showsSelectButton }
     /// ロゴ帯の下の余白 (Web 版の入れ物の padding-top、スマホ縦は 8px)。
     private static let headTopPadding: CGFloat = 8
-    /// ゴミ箱の行の高さ (文字の行 20 + 下の余白 4。Web 版の
-    /// 「ゴミ箱を開く」の行とその margin-bottom に合わせた値)。
-    private static let trashRowHeight: CGFloat = 24
     /// 選択中の下部に固定で出す操作帯とその中身 (ゴミ箱と同じ作り)。
     private let bulkBar = UIView()
     private let bulkCountLabel = UILabel()
@@ -379,55 +341,22 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         super.viewDidLoad()
         view.backgroundColor = AppPalette.background
 
-        // 先頭まわり (ロゴ帯・容量行・見出し行・上のページ送り) は、Web 版の
+        // 先頭まわり (ロゴ帯・見出し行・上のページ送り) は、Web 版の
         // スマホ縦と同じくページの先頭にあるだけで固定はされず、一覧と一緒に
         // スクロールして流れていく。そのため一式をテーブルの先頭に付ける
-        // (下の installHeadContainer)。並びは Web 版と同じ
-        // ロゴ帯 → 容量行 → 見出し行 → ページ送り → 一覧。
+        // (下の installHeadContainer)。並びは
+        // ロゴ帯 → 見出し行 → ページ送り → 一覧。
         // ロゴのタップでは Web 版のリンク先 (/tv/) に合わせて生放送タブへ移る。
         headerView.onLogoTap = { [weak self] in
             self?.mainTabBarController?.selectedIndex = 0
         }
 
-        // 容量行。Web 版ではゴミ箱の行の下・見出し行の上に右寄せで出る
-        // (StorageStatusText、文字 13.5px、不透明度 0.75、下に 4px の余白)。
-        // アイコンは Web 版の database (16px) で、字形の近い SF Symbol で近似する。
-        storageIconView.image = UIImage(
-            systemName: "cylinder",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13)
-        )?.withTintColor(AppPalette.text.withAlphaComponent(0.75), renderingMode: .alwaysOriginal)
-        storageIconView.contentMode = .scaleAspectFit
-        storageRowView.addSubview(storageIconView)
-        storageLabel.font = .scaledSystemFont(ofSize: 13.5)
-        storageLabel.textColor = AppPalette.text.withAlphaComponent(0.75)
-        storageLabel.numberOfLines = 1
-        storageLabel.lineBreakMode = .byTruncatingTail
-        storageRowView.addSubview(storageLabel)
-        // 録画結果の入口は容量行の左端に置く (Web 版の並びと同じ:
-        // 左に録画結果、右に容量)。文字は容量行に合わせて 13.5px。
-        // 絵は Web 版のクリップボードの印に近い標準アイコンで近似する。
-        recordingResultsButton.setTitle("録画結果", for: .normal)
-        recordingResultsButton.setTitleColor(AppPalette.text.withAlphaComponent(0.85), for: .normal)
-        recordingResultsButton.titleLabel?.font = .scaledSystemFont(ofSize: 13.5)
-        recordingResultsButton.setImage(
-            UIImage(systemName: "doc.on.clipboard",
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13))?
-                .withTintColor(AppPalette.text.withAlphaComponent(0.85), renderingMode: .alwaysOriginal),
-            for: .normal)
-        recordingResultsButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
-        recordingResultsButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 3, bottom: 0, right: -3)
-        recordingResultsButton.contentEdgeInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
-        recordingResultsButton.addTarget(self, action: #selector(openRecordingResults), for: .touchUpInside)
-        recordingResultsButton.isHidden = !AppEdition.recordingResultsEnabled
-        storageRowView.addSubview(recordingResultsButton)
-
         // 見出し行。Web 版と同じく「録画番組一覧」の右に全件数を出し、
         // 右端にはフィルタのボタンを置く。見出しの横に Web 版にある
         // 戻る印 (＜) は、たつやさんの判断で付けない (録画ホームから
         // 入ったときだけ出す戻る印は別にある)。
-        // その下の行に、左端の選択のピルだけを置く。
+        // 見出し行の右側に、選択のピルとフィルタのボタンを並べる。
         headContainerView.addSubview(listHeaderView)
-        headContainerView.addSubview(selectFilterRowView)
         listTitleLabel.text = "録画番組一覧"
         listTitleLabel.font = .scaledSystemFont(ofSize: 22, weight: .bold)
         listTitleLabel.textColor = AppPalette.text
@@ -464,25 +393,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         filterBadgeLabel.isHidden = true
         filterBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
         listHeaderView.addSubview(filterBadgeLabel)
-        // ゴミ箱への入口。見出し行の上の専用の行に右寄せで置く
-        // 小さなリンクで、アイコン (アーカイブの箱) +「ゴミ箱を開く」、
-        // 文字 14px。
-        trashLinkButton.setTitle("ゴミ箱を開く", for: .normal)
-        trashLinkButton.setTitleColor(AppPalette.text.withAlphaComponent(0.85), for: .normal)
-        trashLinkButton.titleLabel?.font = .scaledSystemFont(ofSize: 14)
-        let trashSymbol = UIImage.SymbolConfiguration(pointSize: 13)
-        trashLinkButton.setImage(
-            UIImage(systemName: "archivebox", withConfiguration: trashSymbol)?
-                .withTintColor(AppPalette.text.withAlphaComponent(0.85), renderingMode: .alwaysOriginal),
-            for: .normal)
-        trashLinkButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
-        trashLinkButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 3, bottom: 0, right: -3)
-        trashLinkButton.contentEdgeInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
-        trashLinkButton.addTarget(self, action: #selector(openTrash), for: .touchUpInside)
-        // 置き場所は refreshHeadContainer で枠 (フレーム) で決める
-        // (ゴミ箱の行の中に右寄せ)。
-        trashLinkButton.isHidden = true
-        trashRowView.addSubview(trashLinkButton)
         // 戻る印。録画ホームから押し込まれたときだけ、見出し行の左端に
         // 出す (視聴履歴・マイリストの見出し帯の戻るボタンと同じ印)。
         // 先頭画面として開かれたときは出さない。
@@ -497,7 +407,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         listBackButton.isHidden = !startsAtFirstPage
         listHeaderView.addSubview(listBackButton)
         // 複数選択の入り口。ゴミ箱の「選択する」のピルと同じ見た目で、
-        // 見出し行の下の行の左端に置く (並びの制約は下の
+        // 見出し行の右側 (フィルタの左隣) に置く (並びの制約は下の
         // NSLayoutConstraint.activate、出し分けは refreshHeadContainer)。
         selectButton.setTitle("選択する", for: .normal)
         selectButton.setTitleColor(AppPalette.text, for: .normal)
@@ -509,7 +419,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         selectButton.addTarget(self, action: #selector(toggleSelectionMode), for: .touchUpInside)
         selectButton.translatesAutoresizingMaskIntoConstraints = false
         selectButton.isHidden = true
-        selectFilterRowView.addSubview(selectButton)
+        listHeaderView.addSubview(selectButton)
         // 前回保存した表示状態 (ページ・並び順・両フィルタ) を復元する。
         restoreViewState()
         if startsAtFirstPage {
@@ -609,8 +519,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             listTitleLabel.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
             countLabel.leadingAnchor.constraint(equalTo: listTitleLabel.trailingAnchor, constant: 12),
             countLabel.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
-            selectButton.leadingAnchor.constraint(equalTo: selectFilterRowView.leadingAnchor, constant: 16),
-            selectButton.centerYAnchor.constraint(equalTo: selectFilterRowView.centerYAnchor),
+            selectButton.trailingAnchor.constraint(equalTo: filterButton.leadingAnchor, constant: -8),
+            selectButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
+            selectButton.leadingAnchor.constraint(greaterThanOrEqualTo: countLabel.trailingAnchor, constant: 8),
             tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -752,14 +663,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
 
     /// 先頭まわり一式の高さ。ロゴ帯の下に 8px の余白、その下に
-    /// ゴミ箱の行 (出すときだけ 24)、容量行 (取得できたときだけ 22、
-    /// 文字の行 18 + 下の余白 4)、見出し行 (listHeaderHeight)、
-    /// 選択の行 (出すときだけ)、上のページ送りの順。
+    /// 見出し行 (listHeaderHeight)、上のページ送りの順。
     private var headContainerHeight: CGFloat {
         SPHeaderView.height + Self.headTopPadding
-            + (showsTrashLink ? Self.trashRowHeight : 0)
-            + (showsStorageRow ? 22 : 0)
-            + Self.listHeaderHeight + (showsSelectFilterRow ? Self.selectFilterRowHeight : 0)
+            + Self.listHeaderHeight
             + PaginationView.preferredHeight
     }
 
@@ -768,73 +675,26 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// スマホ縦と同じく先頭まわりがスクロールで流れていく形になる。
     private func installHeadContainer() {
         headContainerView.addSubview(headerView)
-        headContainerView.addSubview(trashRowView)
-        headContainerView.addSubview(storageRowView)
         refreshHeadContainer()
     }
 
     /// 先頭まわり一式の並びと大きさを決め直して、テーブルへ付け直す。
-    /// 並びは Web 版の録画番組一覧 (スマホ縦) と同じく、ロゴ帯 →
-    /// 8px の余白 → ゴミ箱の行 (右寄せ) → 容量行 (右寄せ) →
-    /// 見出し行 (右端にフィルタ) → 選択の行 → 上のページ送り。
-    /// ゴミ箱の行と選択の行は、出すものが無いときは無くす。
+    /// 並びは、ロゴ帯 → 8px の余白 → 見出し行 (右端に選択とフィルタ)
+    /// → 上のページ送り。
     private func refreshHeadContainer() {
         let width = tableView.bounds.width
-        let storageHeight: CGFloat = showsStorageRow ? 22 : 0
-        let trashHeight: CGFloat = showsTrashLink ? Self.trashRowHeight : 0
         headerView.frame = CGRect(x: 0, y: 0, width: width, height: SPHeaderView.height)
-        // ゴミ箱の行。ボタンは右寄せで、右端は入れ物の余白 (8px) に
-        // 合わせる (容量行の右端と同じ)。行の高さのうち下の 4px が
-        // Web 版の margin-bottom にあたる。
-        trashRowView.frame = CGRect(
-            x: 0, y: SPHeaderView.height + Self.headTopPadding,
-            width: width, height: trashHeight)
-        trashRowView.isHidden = !showsTrashLink
-        trashLinkButton.sizeToFit()
-        trashLinkButton.frame = CGRect(
-            x: width - 8 - trashLinkButton.frame.width, y: 0,
-            width: trashLinkButton.frame.width, height: 20)
-        storageRowView.frame = CGRect(
-            x: 0, y: SPHeaderView.height + Self.headTopPadding + trashHeight,
-            width: width, height: storageHeight)
-        // 録画結果の入口は容量行の左端 (左に 8px)。容量の表示は右寄せで、
-        // 容量が取れていないときは容量側だけ隠す。
-        if AppEdition.recordingResultsEnabled {
-            recordingResultsButton.sizeToFit()
-            let buttonWidth = recordingResultsButton.frame.width
-            recordingResultsButton.frame = CGRect(
-                x: 8, y: 0, width: buttonWidth, height: storageHeight)
-        }
-        storageIconView.isHidden = storageStatus == nil
-        storageLabel.isHidden = storageStatus == nil
-        // ゴミ箱の入口は、上の専用の行に出すときだけ見せる
-        // (置き場所は上の行の組み立てで決める)。
-        trashLinkButton.isHidden = !showsTrashLink
         // フィルタのボタンは Web 版と同じく常に見出し行の右端。
         // ON 件数の印も一緒に付ける。
         NSLayoutConstraint.deactivate(
             filterInHeaderConstraints + filterBadgeConstraints)
         NSLayoutConstraint.activate(filterBadgeConstraints)
         NSLayoutConstraint.activate(filterInHeaderConstraints)
-        // 容量行の中身は右寄せ (Web 版と同じ)。右端はカードの余白 (8px) に合わせ、
-        // アイコン (16px) と文字の間は 6px。
-        storageLabel.sizeToFit()
-        let labelWidth = min(storageLabel.frame.width, max(0, width - 8 - 16 - 6 - 8))
-        storageLabel.frame = CGRect(x: width - 8 - labelWidth, y: 0, width: labelWidth, height: 18)
-        storageIconView.frame = CGRect(x: width - 8 - labelWidth - 6 - 16, y: 1, width: 16, height: 16)
-        storageRowView.isHidden = !showsStorageRow
-        let listHeaderY = SPHeaderView.height + Self.headTopPadding + trashHeight + storageHeight
+        let listHeaderY = SPHeaderView.height + Self.headTopPadding
         listHeaderView.frame = CGRect(x: 0, y: listHeaderY, width: width, height: Self.listHeaderHeight)
-        // 見出し行の下の行。左に複数選択のピルだけを置く。
-        // ピルが出ないときは、行自体をなくす。
-        let selectFilterRowY = listHeaderY + Self.listHeaderHeight
-        let selectFilterRowHeight: CGFloat = showsSelectFilterRow ? Self.selectFilterRowHeight : 0
-        selectFilterRowView.frame = CGRect(
-            x: 0, y: selectFilterRowY, width: width, height: selectFilterRowHeight)
-        selectFilterRowView.isHidden = !showsSelectFilterRow
         selectButton.isHidden = !showsSelectButton
         topPaginationView.frame = CGRect(
-            x: 0, y: selectFilterRowY + selectFilterRowHeight,
+            x: 0, y: listHeaderY + Self.listHeaderHeight,
             width: width, height: PaginationView.preferredHeight)
         // 検索の入り口はロゴ帯の右端 (Web 版のヘッダーと同じ位置)。
         // 縦位置はロゴの中央 (上端から 31px) に合わせる。
@@ -877,42 +737,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         }
     }
 
-    /// ゴミ箱の画面を開く。
-    @objc private func openTrash() {
-        navigationController?.pushViewController(TrashViewController(), animated: true)
-    }
-
-    /// 録画結果一覧の画面を開く (拡張版だけ)。
-    @objc private func openRecordingResults() {
-        navigationController?.pushViewController(RecordingResultsViewController(), animated: true)
-    }
-
-    /// 容量情報を取り直して容量行に反映する。取得できないときは Web 版と同じく
-    /// 容量行自体を出さない。
-    private func refreshStorageStatus() {
-        guard SettingsStore.shared.isConfigured else {
-            applyStorageStatus(nil)
-            return
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            let status = await APIClient.shared.fetchStorageStatus()
-            self.applyStorageStatus(status)
-        }
-    }
-
-    private func applyStorageStatus(_ status: StorageStatus?) {
-        storageStatus = status
-        if let status {
-            storageLabel.text = "録画 \(Self.formatBytes(status.recordings_bytes)) / "
-                + "\(Self.formatBytes(status.total_bytes))（空き \(Self.formatBytes(status.free_bytes))）"
-        }
-        refreshHeadContainer()
-    }
-
     /// バイト数を人が読みやすい単位にする (Web 版の formatBytes と同じ:
     /// 1TB 以上は TB、1GB 以上は GB、1MB 以上は MB、いずれも小数1桁)。
-    private static func formatBytes(_ bytes: Int64) -> String {
+    /// マイページの容量の行でも使うため、クラス外から呼べる形にする。
+    static func formatBytes(_ bytes: Int64) -> String {
         let value = Double(bytes)
         let tb = 1024.0 * 1024 * 1024 * 1024
         let gb = 1024.0 * 1024 * 1024
@@ -1011,12 +839,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         WatchedHistoryProgressStore.shared.refreshIfNeeded()
         // ゴミ箱まわりの出し分けのため、管理者かどうかも開くたびに取り直す。
         refreshAdminState()
-        // 容量情報は開くたびに取り直し、開いている間は Web 版と同じ30秒間隔で更新する。
-        refreshStorageStatus()
-        storageTimer?.invalidate()
-        storageTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            self?.refreshStorageStatus()
-        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -1041,8 +863,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // 検索欄を開いたまま離れたら、キーボードだけは閉じる
         // (検索欄と絞り込みは戻ってきたときのために残す)。
         searchField.resignFirstResponder()
-        storageTimer?.invalidate()
-        storageTimer = nil
         // なぞり選択中の自動スクロールの刻みが残らないよう、離れるときに
         // 止める (指を離さずに画面遷移が重なった場合の守り)。
         if dragScrollLink != nil {
