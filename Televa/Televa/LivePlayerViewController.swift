@@ -189,9 +189,12 @@ final class LivePlayerViewController: UIViewController {
     private let channelCard = UIView()
     private let commentCard = UIView()
     private let twitterCard = UIView()
-    /// シートで開いているパネル (nil は番組情報だけの状態)。
+    /// 入れ物で開いているパネル (nil は番組情報だけの状態)。
     private var openPanel: PanelTab?
-    private var openPanelSheet: PlayerPanelSheetViewController?
+    /// パネルの入れ物 (映像の下の領域に、番組情報と切り替えて出す)。
+    /// シートとしての提示はやめた (PlayerPanelContainerView の頭書き
+    /// 参照)。普段は隠れている。
+    private let panelContainer = PlayerPanelContainerView()
     /// 引き継いだパネルのシートを初回だけ自動で開くための印
     /// (録画側と同じ扱い)。
     private var didOpenInitialPanel = false
@@ -350,7 +353,7 @@ final class LivePlayerViewController: UIViewController {
         buildLayout()
         applyCaptionDisplayState()
         // 出し分けで隠れているパネルが引き継がれていたら、番組情報に
-        // 倒す。引き継いだパネルのシートは、画面が出た直後に初回だけ
+        // 倒す。引き継いだパネルは、画面が出た直後に初回だけ
         // 開く (viewDidAppear)。
         refreshPanelCards()
         // 実況コメントの流れる表示の用意 (録画と同じ描き手・同じ設定)。
@@ -733,6 +736,18 @@ final class LivePlayerViewController: UIViewController {
         scrollView.backgroundColor = AppPalette.background
         view.addSubview(scrollView)
 
+        // パネルの入れ物。情報欄と全く同じ場所に重ね、パネルを
+        // 開いたときだけ情報欄と切り替える (映像は上に残る)。
+        panelContainer.translatesAutoresizingMaskIntoConstraints = false
+        panelContainer.isHidden = true
+        view.addSubview(panelContainer)
+        NSLayoutConstraint.activate([
+            panelContainer.topAnchor.constraint(equalTo: scrollView.topAnchor),
+            panelContainer.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
+            panelContainer.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
+            panelContainer.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
+        ])
+
         messageLabel.textColor = .systemYellow
         messageLabel.font = .scaledSystemFont(ofSize: 12.5)
         messageLabel.numberOfLines = 0
@@ -1088,7 +1103,7 @@ final class LivePlayerViewController: UIViewController {
         return "\(TimeFormat.dateTime(start)) ～ \(TimeFormat.hourMinute(end))"
     }
 
-    // MARK: - パネルのカードとシート (チャンネル/コメント/Twitter)
+    // MARK: - パネルのカードと入れ物 (チャンネル/コメント/Twitter)
 
     /// 番組情報の下に並べるカードを作る (録画側のカードと同じ形:
     /// 地は panel、角丸 12、題名 15pt + 右端の ›、下に補助の行)。
@@ -1165,9 +1180,9 @@ final class LivePlayerViewController: UIViewController {
     }
 
     /// パネルを切り替える。切り替えの状態は利用者設定に保存し、
-    /// 次に開いたとき (と Web 版) に引き継ぐ。番組情報以外はシートで
-    /// 開き、シートが閉じられたら番組情報に戻る
-    /// (panelSheetDidDismiss)。
+    /// 次に開いたとき (と Web 版) に引き継ぐ。番組情報以外は、映像の
+    /// 下の領域をパネルの入れ物に切り替えて出し、閉じたら番組情報に
+    /// 戻る。
     private func applyPanelTab(_ tab: PanelTab, save: Bool = true) {
         selectedPanelTab = tab
         if save {
@@ -1179,89 +1194,68 @@ final class LivePlayerViewController: UIViewController {
         }
         switch tab {
         case .program:
-            closePanelSheetIfNeeded()
+            closePanelIfNeeded()
         case .channel:
             loadChannelPanelIfNeeded()
-            presentPanelSheet(for: .channel)
+            presentPanel(for: .channel)
         case .comment:
             commentFollow = true
             commentJumpButton.isHidden = true
-            presentPanelSheet(for: .comment)
+            presentPanel(for: .comment)
         case .twitter:
-            presentPanelSheet(for: .twitter)
+            presentPanel(for: .twitter)
         }
         updateRemoteButtonVisibility()
     }
 
-    /// パネルのシートを作る。開くたびに新しいシートを作り、
-    /// 出し方は PlayerPanelSheetViewController の決まった形に
-    /// 統一する (録画側と同じ: 下端からせり上がる幅いっぱい、
-    /// 最初は中ほどまで、映像は暗くしない、シート自体は不透明)。
-    /// 中身のパネルはここでシートへ移る。
-    private func makePanelSheet(for tab: PanelTab) -> PlayerPanelSheetViewController? {
+    /// パネルの題名と中身 (タブごと)。中身のパネルは入れ物へ移る。
+    private func panelContent(for tab: PanelTab) -> (title: String, view: UIView)? {
         switch tab {
         case .program:
             return nil
         case .channel:
-            let sheet = PlayerPanelSheetViewController(
-                title: "チャンネル", contentView: channelPanel)
-            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .channel) }
-            return sheet
+            return ("チャンネル", channelPanel)
         case .comment:
-            let sheet = PlayerPanelSheetViewController(
-                title: "コメント", contentView: commentPanel)
-            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .comment) }
-            sheet.onDidAppear = { [weak self] in
-                guard let self, self.openPanel == .comment else { return }
-                self.scrollCommentListToBottom(animated: false)
-            }
-            return sheet
+            return ("コメント", commentPanel)
         case .twitter:
-            let sheet = PlayerPanelSheetViewController(
-                title: "Twitter", contentView: twitterPanel)
-            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .twitter) }
-            return sheet
+            return ("Twitter", twitterPanel)
         }
     }
 
-    /// パネルのシートを開く。全画面の間と、別の表示が重なっている
-    /// ときは開かない。
-    private func presentPanelSheet(for tab: PanelTab) {
-        guard openPanel != tab, let sheet = makePanelSheet(for: tab) else { return }
+    /// パネルを、映像の下の領域を切り替えて開く。全画面の間と、
+    /// 別の表示が重なっているときは開かない。
+    private func presentPanel(for tab: PanelTab) {
+        guard openPanel != tab, let content = panelContent(for: tab) else { return }
         guard !isFullscreen, presentedViewController == nil else { return }
         openPanel = tab
-        openPanelSheet = sheet
+        panelContainer.onClose = { [weak self] in
+            guard let self, self.openPanel == tab else { return }
+            self.applyPanelTab(.program)
+        }
+        panelContainer.showContent(title: content.title, contentView: content.view)
+        panelContainer.isHidden = false
+        scrollView.isHidden = true
         if tab == .twitter {
             twitterPanel.setActive(true)
         }
-        present(sheet, animated: true)
-    }
-
-    /// 開いているパネルのシートを閉じる (番組情報へ戻すとき)。
-    private func closePanelSheetIfNeeded() {
-        guard let panel = openPanel else { return }
-        openPanel = nil
-        if panel == .twitter {
-            twitterPanel.setActive(false)
+        if tab == .comment {
+            // 配置が確定してから、コメント一覧を末尾へ寄せる。
+            view.layoutIfNeeded()
+            scrollCommentListToBottom(animated: false)
         }
-        openPanelSheet?.dismiss(animated: true)
-        openPanelSheet = nil
         updateRemoteButtonVisibility()
     }
 
-    /// シートが利用者の操作 (×・下スワイプ) で閉じられたとき。
-    /// 選択中のパネルを番組情報へ戻す (保存も従来のタブ切り替えと
-    /// 同じ扱いにする)。
-    private func panelSheetDidDismiss(for tab: PanelTab) {
-        guard openPanel == tab else { return }
-        openPanel = nil
-        openPanelSheet = nil
-        if tab == .twitter {
+    /// 開いているパネルを閉じ、番組情報に戻す。何も開いていない
+    /// ときに呼ばれても、入れ物を畳んで情報欄を出すだけ (害はない)。
+    private func closePanelIfNeeded() {
+        if openPanel == .twitter {
             twitterPanel.setActive(false)
         }
-        if selectedPanelTab == tab {
-            applyPanelTab(.program)
-        }
+        openPanel = nil
+        panelContainer.clearContent()
+        panelContainer.isHidden = true
+        scrollView.isHidden = false
         updateRemoteButtonVisibility()
     }
 
@@ -1838,17 +1832,14 @@ final class LivePlayerViewController: UIViewController {
     }
 
     /// キーボードの出し入れに合わせて、投稿欄の位置を持ち上げる。
-    /// コメントがシートの中に出るようになったため、キーボードが
-    /// 出たらシートを広げた段まで引き上げ、投稿欄はパネルの中で
-    /// キーボードの上へ持ち上げる (重なり分の計算は従来と同じ)。
+    /// 投稿欄はパネルの中でキーボードの上へ持ち上げる (重なり分の
+    /// 計算は従来と同じ)。パネル自体の置き場所はキーボードでは
+    /// 変えない。
     @objc private func keyboardWillChangeFrame(_ note: Notification) {
         guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
               let constraint = commentFormBottomConstraint else { return }
         let overlap = max(
             0, view.bounds.height - frame.origin.y - view.safeAreaInsets.bottom)
-        if overlap > 0, openPanel == .comment {
-            openPanelSheet?.sheetPresentationController?.selectedDetentIdentifier = .large
-        }
         constraint.constant = -overlap
         UIView.animate(withDuration: 0.25) { self.commentPanel.layoutIfNeeded() }
     }
@@ -3666,8 +3657,8 @@ final class LivePlayerViewController: UIViewController {
         hideRemotePanelImmediately()
         resetRemotePanelDragOffset()
         navigationController?.setNavigationBarHidden(true, animated: true)
-        // 開いているパネルのシートは閉じる (全画面では土台だけにする)。
-        closePanelSheetIfNeeded()
+        // 開いているパネルは閉じる (全画面では土台だけにする)。
+        closePanelIfNeeded()
         scrollView.isHidden = true
         videoAreaTopConstraint?.isActive = false
         videoHeightConstraint?.isActive = false
@@ -3708,8 +3699,8 @@ final class LivePlayerViewController: UIViewController {
         hideRemotePanelImmediately()
         resetRemotePanelDragOffset()
         navigationController?.setNavigationBarHidden(false, animated: true)
-        // 土台の番組情報は常に出す (パネルのシートは全画面へ入る
-        // ときに閉じてある)。
+        // 土台の番組情報は常に出す (パネルは全画面へ入るときに
+        // 閉じてある)。
         scrollView.isHidden = false
         NSLayoutConstraint.deactivate(videoAreaFullscreenConstraints)
         videoAreaTopConstraint?.isActive = true

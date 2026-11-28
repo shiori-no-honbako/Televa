@@ -707,7 +707,7 @@ final class PlayerViewController: UIViewController {
     /// 操作のカプセル行 (横スクロール)。中身は従来の操作ボタン一式。
     private let actionScrollView = UIScrollView()
     private let actionButtonStack = UIStackView()
-    /// コメントカード (件数と先頭のコメントを出し、押すとシートで
+    /// コメントカード (件数と先頭のコメントを出し、押すとパネルで
     /// 一覧を開く)。シリーズと Twitter も同じ形のカードにする。
     private let commentCard = UIView()
     private let commentCardCountLabel = UILabel()
@@ -715,10 +715,13 @@ final class PlayerViewController: UIViewController {
     private let seriesCard = UIView()
     private let seriesCardSubLabel = UILabel()
     private let twitterCard = UIView()
-    /// 開いているパネルのシート。シートは開くたびに作り直し、
-    /// 閉じたら手放す (使い回すと、前回の開き方 (高さや覆いの
-    /// 状態) が残って、開くたびに見た目が変わってしまったため)。
-    private var openPanelSheet: PlayerPanelSheetViewController?
+    /// パネルの入れ物 (映像の下の領域に、番組情報と切り替えて出す)。
+    /// シートとしての提示はやめた (PlayerPanelContainerView の頭書き
+    /// 参照)。普段は隠れている。
+    private let panelContainer = PlayerPanelContainerView()
+    /// 説明のパネルが入れ物に出ているかどうか (タブのパネルとは
+    /// 別に数える)。
+    private var descriptionPanelOpen = false
     /// コメント一覧の表。コメントのシートの中に敷く。
     private let commentTableView = UITableView(frame: .zero, style: .plain)
     private let commentEmptyLabel = UILabel()
@@ -1872,8 +1875,22 @@ final class PlayerViewController: UIViewController {
         scrollView.backgroundColor = AppPalette.background
         view.addSubview(scrollView)
 
-        // コメント一覧の表。コメントカードから開くシートの中に敷く
-        // (シートの組み立ては makePanelSheet(for:) が担う)。
+        // パネルの入れ物。情報欄と全く同じ場所に重ね、パネルを
+        // 開いたときだけ情報欄と切り替える (映像は上に残る)。
+        // 上端は情報欄の上端に付けるため、設定パネルの置き方で
+        // 情報欄が下がるときは入れ物も一緒に下がる。
+        panelContainer.translatesAutoresizingMaskIntoConstraints = false
+        panelContainer.isHidden = true
+        view.addSubview(panelContainer)
+        NSLayoutConstraint.activate([
+            panelContainer.topAnchor.constraint(equalTo: scrollView.topAnchor),
+            panelContainer.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
+            panelContainer.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
+            panelContainer.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
+        ])
+
+        // コメント一覧の表。コメントカードから開くパネルの中に敷く
+        // (パネルの組み立ては panelContent(for:) が担う)。
         // 行は本文 (13pt) + 右端に時刻 (Web 版コメント一覧の並び)。
         commentTableView.backgroundColor = AppPalette.background
         commentTableView.separatorColor = AppPalette.pressed
@@ -2345,7 +2362,7 @@ final class PlayerViewController: UIViewController {
             // 情報欄は、映像 (固定の出し方では開いた設定パネル) の
             // 下から画面の下端までの間を使う。上端の決まりは置き方に
             // 合わせて入れ替えるため、ここには入れない。
-            // パネルの中身 (コメント・シリーズ・Twitter) はシートの
+            // パネルの中身 (コメント・シリーズ・Twitter) は入れ物の
             // 中に敷くため、ここには出てこない。
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -2749,7 +2766,7 @@ final class PlayerViewController: UIViewController {
         }
     }
 
-    // MARK: - 情報欄のパネル (カードとシート)
+    // MARK: - 情報欄のパネル (カードと入れ物)
 
     /// パネルを設定の出し分けで出すかどうか。番組情報は土台として
     /// 常に出す。追加パネル (シリーズ・Twitter) は、段階的な公開の
@@ -2774,7 +2791,7 @@ final class PlayerViewController: UIViewController {
         twitterCard.isHidden = !isInfoTabVisible(.twitter)
         if !availableInfoTabs.contains(selectedInfoTab) || !isInfoTabVisible(selectedInfoTab) {
             if openPanel == selectedInfoTab {
-                closePanelSheetIfNeeded()
+                closePanelIfNeeded()
             }
             selectedInfoTab = .info
         }
@@ -2893,7 +2910,7 @@ final class PlayerViewController: UIViewController {
             }
         }
         if openPanel == .comment {
-            openPanelSheet?.updateTitle(commentCount.map { "コメント \($0)" } ?? "コメント")
+            panelContainer.updateTitle(commentCount.map { "コメント \($0)" } ?? "コメント")
         }
     }
 
@@ -2905,10 +2922,10 @@ final class PlayerViewController: UIViewController {
 
     /// パネルを切り替える。切り替えの状態は利用者設定に保存し、
     /// 次に開いたとき (と Web 版) に引き継ぐ (生放送側と同じ扱い)。
-    /// 番組情報以外はシートで開き、シートが閉じられたら番組情報に
-    /// 戻る (panelSheetDidDismiss)。コメントを開いたときは、シートが
-    /// 出終わった時点で、その時点の再生位置のコメントが見えるよう
-    /// 追随し直す (シート側の onDidAppear)。
+    /// 番組情報以外は、映像の下の領域をパネルの入れ物に切り替えて
+    /// 出し、閉じたら番組情報に戻る。コメントを開いたときは、配置が
+    /// 確定した時点で、その時点の再生位置のコメントが見えるよう
+    /// 追随し直す。
     private func applyInfoTab(_ tab: InfoTab, save: Bool = true) {
         selectedInfoTab = tab
         if save {
@@ -2920,102 +2937,87 @@ final class PlayerViewController: UIViewController {
         }
         switch tab {
         case .info:
-            closePanelSheetIfNeeded()
+            closePanelIfNeeded()
         case .series:
             loadSeriesIfNeeded()
-            presentPanelSheet(for: .series)
+            presentPanel(for: .series)
         case .comment:
             commentFollowIndex = -1
             commentListManualScrollAt = nil
-            presentPanelSheet(for: .comment)
+            presentPanel(for: .comment)
         case .twitter:
-            presentPanelSheet(for: .twitter)
+            presentPanel(for: .twitter)
         }
     }
 
-    /// パネルのシートを作る。開くたびに新しいシートを作り、
-    /// 出し方は PlayerPanelSheetViewController の決まった形に
-    /// 統一する (使い回すと、前回の高さや覆いの状態が残って
-    /// 開くたびに見た目が変わってしまったため)。中身のビューは
-    /// ここでシートへ移る。
-    private func makePanelSheet(for tab: InfoTab) -> PlayerPanelSheetViewController? {
+    /// パネルの題名と中身 (タブごと)。中身のビューは入れ物へ移る。
+    private func panelContent(for tab: InfoTab) -> (title: String, view: UIView)? {
         switch tab {
         case .info:
             return nil
         case .comment:
-            let sheet = PlayerPanelSheetViewController(
-                title: commentCount.map { "コメント \($0)" } ?? "コメント",
-                contentView: commentTableView)
-            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .comment) }
-            sheet.onDidAppear = { [weak self] in
-                guard let self, self.openPanel == .comment else { return }
-                self.updateCommentListFollow(current: self.currentPosition(), force: true)
-            }
-            return sheet
+            return (commentCount.map { "コメント \($0)" } ?? "コメント", commentTableView)
         case .series:
-            let sheet = PlayerPanelSheetViewController(
-                title: seriesTabSeriesTitle ?? "シリーズ",
-                contentView: seriesContainer)
-            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .series) }
-            return sheet
+            return (seriesTabSeriesTitle ?? "シリーズ", seriesContainer)
         case .twitter:
-            let sheet = PlayerPanelSheetViewController(
-                title: "Twitter", contentView: twitterPanel)
-            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .twitter) }
-            return sheet
+            return ("Twitter", twitterPanel)
         }
     }
 
-    /// パネルのシートを開く。全画面・小さい窓の間と、別の表示が
-    /// 重なっているときは開かない (開いたまま小窓化するような
-    /// 破綻を避けるため)。
-    private func presentPanelSheet(for tab: InfoTab) {
-        guard openPanel != tab, let sheet = makePanelSheet(for: tab) else { return }
+    /// パネルを、映像の下の領域を切り替えて開く。全画面・小さい窓の
+    /// 間と、別の表示が重なっているときは開かない (開いたまま
+    /// 小窓化するような破綻を避けるため)。
+    private func presentPanel(for tab: InfoTab) {
+        guard openPanel != tab, let content = panelContent(for: tab) else { return }
         guard !isFullscreen, !miniPlayerIsMiniAppearance,
               presentedViewController == nil else { return }
         openPanel = tab
-        openPanelSheet = sheet
+        descriptionPanelOpen = false
+        panelContainer.onClose = { [weak self] in
+            guard let self, self.openPanel == tab else { return }
+            self.applyInfoTab(.info)
+        }
+        panelContainer.showContent(title: content.title, contentView: content.view)
+        panelContainer.isHidden = false
+        scrollView.isHidden = true
         if tab == .twitter {
             twitterPanel.setActive(true)
         }
-        present(sheet, animated: true)
+        if tab == .comment {
+            // 配置が確定してから、その時点の再生位置のコメントが
+            // 見えるよう追随し直す。
+            view.layoutIfNeeded()
+            updateCommentListFollow(current: currentPosition(), force: true)
+        }
     }
 
-    /// 開いているパネルのシートを閉じる (番組情報へ戻すとき)。
-    private func closePanelSheetIfNeeded() {
-        guard let panel = openPanel else { return }
-        openPanel = nil
-        if panel == .twitter {
+    /// 開いているパネル (と説明) を閉じ、番組情報に戻す。
+    /// 何も開いていないときに呼ばれても、入れ物を畳んで情報欄を
+    /// 出すだけ (害はない)。
+    private func closePanelIfNeeded() {
+        if openPanel == .twitter {
             twitterPanel.setActive(false)
         }
-        openPanelSheet?.dismiss(animated: true)
-        openPanelSheet = nil
-    }
-
-    /// シートが利用者の操作 (×・下スワイプ) で閉じられたとき。
-    /// 選択中のパネルを番組情報へ戻す (保存も従来のタブ切り替えと
-    /// 同じ扱いにする)。
-    private func panelSheetDidDismiss(for tab: InfoTab) {
-        guard openPanel == tab else { return }
         openPanel = nil
-        openPanelSheet = nil
-        if tab == .twitter {
-            twitterPanel.setActive(false)
-        }
-        if selectedInfoTab == tab {
-            applyInfoTab(.info)
-        }
+        descriptionPanelOpen = false
+        panelContainer.clearContent()
+        panelContainer.isHidden = true
+        scrollView.isHidden = false
     }
 
-    /// 説明のシートを開く。番組名・説明の全文・詳細の節を、中の
-    /// スクロールに並べる。
+    /// 説明のパネルを開く。番組名・説明の全文・詳細の節を、中の
+    /// スクロールに並べる。出し方は他のパネルと同じく、映像の下の
+    /// 領域の切り替え。
     @objc private func openDescriptionSheet() {
         guard !isFullscreen, !miniPlayerIsMiniAppearance,
               presentedViewController == nil else { return }
-        // パネルのシートと同じく、開くたびに作り直して同じ形で出す。
-        let sheet = PlayerPanelSheetViewController(
+        guard openPanel == nil, !descriptionPanelOpen else { return }
+        descriptionPanelOpen = true
+        panelContainer.onClose = { [weak self] in self?.closePanelIfNeeded() }
+        panelContainer.showContent(
             title: "説明", contentView: makeDescriptionSheetContent())
-        present(sheet, animated: true)
+        panelContainer.isHidden = false
+        scrollView.isHidden = true
     }
 
     /// 説明のシートの中身 (番組名 → 説明の全文 → 詳細の節)。
@@ -3129,10 +3131,10 @@ final class PlayerViewController: UIViewController {
             self.seriesLoadState = .loaded
             self.seriesTableView.reloadData()
             self.updateSeriesStatus()
-            // カードの補助の行とシートの題名にも題名を反映する。
+            // カードの補助の行とパネルの題名にも題名を反映する。
             self.seriesCardSubLabel.text = series.title
             if self.openPanel == .series {
-                self.openPanelSheet?.updateTitle(series.title)
+                self.panelContainer.updateTitle(series.title)
             }
         }
     }
@@ -6389,10 +6391,10 @@ final class PlayerViewController: UIViewController {
         isFullscreen = true
         // ナビゲーションバーは、この画面の間は常時隠している
         // (viewWillAppear / viewWillDisappear で出し入れする)。
-        // パネルのシートが開いていたら閉じる (全画面では情報欄は
-        // 出さない。パネル類はシートの中にあるため、隠す対象は
-        // 情報欄のスクロールだけ)。
-        closePanelSheetIfNeeded()
+        // パネルが開いていたら閉じる (全画面では情報欄は出さない。
+        // パネル類は入れ物の中にあるため、隠す対象は情報欄の
+        // スクロールだけ)。
+        closePanelIfNeeded()
         scrollView.isHidden = true
         videoContainerTopConstraint?.isActive = false
         videoHeightConstraint?.isActive = false
@@ -7064,20 +7066,15 @@ extension PlayerViewController {
             playerNoticeDismissWork?.cancel()
             playerNoticeDismissWork = nil
             playerNoticeView.alpha = 0
-            // パネルや説明のシートが開いたまま小さい窓になると、シートが
+            // パネルや説明が開いたまま小さい窓になると、入れ物が
             // 小さい窓の上に残って破綻するため、先に閉じる。選択中の
             // パネルは番組情報へ戻す (保存はしない。小窓化のたびに
             // 既定が書き換わらないように)。
-            if presentedViewController is PlayerPanelSheetViewController {
-                if openPanel == .twitter {
-                    twitterPanel.setActive(false)
-                }
-                openPanel = nil
-                openPanelSheet = nil
+            if openPanel != nil || descriptionPanelOpen {
                 selectedInfoTab = .info
-                presentedViewController?.dismiss(animated: false)
+                closePanelIfNeeded()
             }
-            // 情報欄は丸ごと隠す (パネル類はシートの中にあるため、
+            // 情報欄は丸ごと隠す (パネル類は入れ物の中にあるため、
             // 隠す対象は情報欄のスクロールだけ)。
             miniPlayerOverlayHiddenStates = [
                 reelBadgeView, autoplayCard, scrollView,
