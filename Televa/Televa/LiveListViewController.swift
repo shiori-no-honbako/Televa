@@ -32,10 +32,15 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
     private let categoryStack = UIStackView()
     private let categoryLine = UIView()
     private let categoryHighlight = UIView()
-    /// カテゴリ切り替えの溝 (標準のセグメント切り替えの地)。
-    /// ボタン群の後ろに敷き、選ばれているボタンだけがつまみの
-    /// 地を持つ形にする。
+    /// カテゴリ切り替えの溝。ボタン群の後ろに敷く。
+    /// iOS 26 以上では下部バーと同じ Liquid Glass のカプセルにし、
+    /// 選択中は色ではなくガラス面の明暗 (categoryPill) で示す。
+    /// それ未満では、薄いグレーの溝＋選ばれている分節のつまみの地。
     private let categoryTrackView = UIView()
+    /// iOS 26 以上で溝の中に敷くガラスの地。
+    private var categoryTrackGlass: UIVisualEffectView?
+    /// iOS 26 以上で、選択中のボタンの後ろに出すガラスの印。
+    private var categoryPill: UIVisualEffectView?
     private var categoryButtons: [UIButton] = []
     private var highlightLeadingConstraint: NSLayoutConstraint?
     /// ページ (カテゴリごとの一覧) を並べる受け枠。中身は横に滑るため切り抜く。
@@ -334,6 +339,7 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        layoutCategoryPill()
         // ページ切り替えの最中は枠をドラッグ／アニメーション側が動かすため触らない。
         guard !isPageTransitioning else { return }
         currentGridView.frame = pagerContainer.bounds
@@ -449,8 +455,35 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         categoryContentView.addSubview(categoryStack)
 
         // 溝はボタン群の後ろに敷く (ボタン群より 2px 広く、高さ 40px)。
-        categoryTrackView.backgroundColor = AppPalette.segmentedTrack
-        categoryTrackView.layer.cornerRadius = 10
+        // iOS 26 以上では下部バーと同じガラスのカプセル (角丸は
+        // 高さの半分) にし、地のベタ塗りはしない。
+        if #available(iOS 26.0, *) {
+            categoryTrackView.backgroundColor = .clear
+            categoryTrackView.layer.cornerRadius = 20
+            let glassView = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+            glassView.clipsToBounds = true
+            glassView.layer.cornerRadius = 20
+            glassView.translatesAutoresizingMaskIntoConstraints = false
+            categoryTrackView.addSubview(glassView)
+            NSLayoutConstraint.activate([
+                glassView.topAnchor.constraint(equalTo: categoryTrackView.topAnchor),
+                glassView.bottomAnchor.constraint(equalTo: categoryTrackView.bottomAnchor),
+                glassView.leadingAnchor.constraint(equalTo: categoryTrackView.leadingAnchor),
+                glassView.trailingAnchor.constraint(equalTo: categoryTrackView.trailingAnchor),
+            ])
+            categoryTrackGlass = glassView
+            // 選択中の印。色は付けず、ガラス面の明暗だけで示す
+            // (下部バーの印と同じ)。位置は updateCategoryHighlight
+            // で選択中のボタンに合わせる。
+            let pill = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+            pill.clipsToBounds = true
+            pill.isHidden = true
+            categoryContentView.insertSubview(pill, belowSubview: categoryStack)
+            categoryPill = pill
+        } else {
+            categoryTrackView.backgroundColor = AppPalette.segmentedTrack
+            categoryTrackView.layer.cornerRadius = 10
+        }
         categoryTrackView.isUserInteractionEnabled = false
         categoryTrackView.translatesAutoresizingMaskIntoConstraints = false
         categoryContentView.insertSubview(categoryTrackView, belowSubview: categoryStack)
@@ -460,6 +493,11 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             categoryTrackView.centerYAnchor.constraint(equalTo: categoryStack.centerYAnchor),
             categoryTrackView.heightAnchor.constraint(equalToConstant: 40),
         ])
+        // 印は溝より上、ボタン群より下に置く (挿入の順番の都合で
+        // ここで並べ直す)。
+        if let pill = categoryPill {
+            categoryContentView.insertSubview(pill, aboveSubview: categoryTrackView)
+        }
 
         // 下線と選択中の帯は、セグメント形への寄せに伴い使わない
         // (隠したまま残し、組み立ての他の部分とは取り合わない)。
@@ -743,18 +781,43 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         }
     }
 
-    /// 選ばれている項目に、セグメントのつまみの地と太字寄りの文字を
-    /// 付ける (下線と帯は使わない)。animated は呼び出し側の都合で
-    /// 受け取るだけで、見た目の切り替えはその場で行う。
+    /// 選ばれている項目を示す (下線と帯は使わない)。
+    /// iOS 26 以上では、選択中のボタンの後ろにガラスの印を置き、
+    /// ボタン自体の地は付けない。それ未満では、セグメントの
+    /// つまみの地を付ける。どちらも文字は太字寄りにする。
+    /// animated は呼び出し側の都合で受け取るだけで、見た目の
+    /// 切り替えはその場で行う。
     private func updateCategoryHighlight(animated: Bool) {
         categoryHighlight.isHidden = true
         categoryTrackView.isHidden = groups.isEmpty
         for (index, button) in categoryButtons.enumerated() {
             let isSelected = index == selectedGroupIndex
-            button.backgroundColor = isSelected ? AppPalette.segmentedThumb : .clear
+            button.backgroundColor = (isSelected && categoryPill == nil)
+                ? AppPalette.segmentedThumb : .clear
             button.titleLabel?.font = .scaledSystemFont(
                 ofSize: 14, weight: isSelected ? .semibold : .medium)
             button.accessibilityTraits = isSelected ? [.button, .selected] : .button
+        }
+        layoutCategoryPill()
+    }
+
+    /// ガラスの印を、選択中のボタンの位置・大きさに合わせる。
+    /// 組み立て直しの直後はボタンの枠がまだ決まっていないことが
+    /// あるため、レイアウトのたびにも合わせ直す。
+    private func layoutCategoryPill() {
+        guard let pill = categoryPill else { return }
+        if !groups.isEmpty, categoryButtons.indices.contains(selectedGroupIndex) {
+            let button = categoryButtons[selectedGroupIndex]
+            let frame = button.convert(button.bounds, to: categoryContentView)
+            guard frame.width > 0 else {
+                pill.isHidden = true
+                return
+            }
+            pill.frame = frame
+            pill.layer.cornerRadius = frame.height / 2
+            pill.isHidden = false
+        } else {
+            pill.isHidden = true
         }
     }
 

@@ -284,11 +284,14 @@ final class WebToggle: UIControl {
 
 // MARK: - 3段階などの切り替え (Web 版のトグルボタン)
 
-/// 横に並んだ選択肢から1つを選ぶ切り替え。見た目は UIKit の標準の
-/// UISegmentedControl に寄せる: 高さ 32px、角丸 8px の薄いグレーの
-/// 溝の中に、選ばれている分節だけ白 (濃い側はグレー) のつまみが
-/// 2px の余白を残して乗り、文字は 13px (選択中は太字寄り)。
-/// 分節の間には薄い区切りが上下に余白を残して入る。
+/// 横に並んだ選択肢から1つを選ぶ切り替え。
+/// iOS 26 以上では下部バーと同じ Liquid Glass のカプセルにし、
+/// 選択中は色ではなくガラス面の明暗で示す。それ未満では UIKit
+/// の標準の UISegmentedControl に寄せる: 高さ 32px、角丸 8px の
+/// 薄いグレーの溝の中に、選ばれている分節だけ白 (濃い側は
+/// グレー) のつまみが 2px の余白を残して乗り、文字は 13px
+/// (選択中は太字寄り)。分節の間には薄い区切りが上下に余白を
+/// 残して入る (ガラスでは区切りは出さない)。
 /// 使い方は UISegmentedControl に寄せてあり、selectedIndex の
 /// 読み書きと .valueChanged で足りる。
 /// クラス名は、呼び出し側が多数あるため従来のまま残してある。
@@ -296,6 +299,9 @@ final class WebSegmentedControl: UIControl {
     private var buttons: [UIButton] = []
     private var dividers: [UIView] = []
     private let stack = UIStackView()
+    /// iOS 26 以上で地に敷くガラスと、選択中の分節の後ろの印。
+    private var glassBackground: UIVisualEffectView?
+    private var selectionPill: UIVisualEffectView?
 
     var selectedIndex: Int = 0 {
         didSet {
@@ -310,8 +316,31 @@ final class WebSegmentedControl: UIControl {
 
     init(items: [String]) {
         super.init(frame: .zero)
-        backgroundColor = AppPalette.segmentedTrack
-        layer.cornerRadius = 8
+        if #available(iOS 26.0, *) {
+            // ガラスのカプセル。角丸はレイアウト時に高さの半分へ。
+            backgroundColor = .clear
+            let glass = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+            glass.clipsToBounds = true
+            glass.isUserInteractionEnabled = false
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(glass)
+            NSLayoutConstraint.activate([
+                glass.topAnchor.constraint(equalTo: topAnchor),
+                glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+                glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+                glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+            ])
+            glassBackground = glass
+            let pill = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+            pill.clipsToBounds = true
+            pill.isUserInteractionEnabled = false
+            pill.isHidden = true
+            addSubview(pill)
+            selectionPill = pill
+        } else {
+            backgroundColor = AppPalette.segmentedTrack
+            layer.cornerRadius = 8
+        }
         clipsToBounds = true
         stack.axis = .horizontal
         stack.distribution = .fillEqually
@@ -349,6 +378,28 @@ final class WebSegmentedControl: UIControl {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard !buttons.isEmpty else { return }
+        if let glass = glassBackground {
+            // カプセル形 (角丸は高さの半分) に追随させる。
+            layer.cornerRadius = bounds.height / 2
+            glass.layer.cornerRadius = bounds.height / 2
+            for divider in dividers {
+                divider.isHidden = true
+            }
+            // 印は選択中の分節の枠に合わせる。
+            if let pill = selectionPill,
+               buttons.indices.contains(selectedIndex) {
+                let button = buttons[selectedIndex]
+                let frame = button.convert(button.bounds, to: self)
+                if frame.width > 0 {
+                    pill.frame = frame
+                    pill.layer.cornerRadius = frame.height / 2
+                    pill.isHidden = false
+                } else {
+                    pill.isHidden = true
+                }
+            }
+            return
+        }
         for (index, divider) in dividers.enumerated() {
             // 分節の境目は、2px の余白を除いた内側の等分位置。
             let x = 2 + (bounds.width - 4) * CGFloat(index + 1) / CGFloat(buttons.count)
@@ -360,12 +411,15 @@ final class WebSegmentedControl: UIControl {
     private func refreshSelection() {
         for (index, button) in buttons.enumerated() {
             let isSelected = index == selectedIndex
-            button.backgroundColor = isSelected ? AppPalette.segmentedThumb : .clear
+            button.backgroundColor = (isSelected && selectionPill == nil)
+                ? AppPalette.segmentedThumb : .clear
             button.setTitleColor(AppPalette.text, for: .normal)
             button.titleLabel?.font = .scaledSystemFont(
                 ofSize: 13, weight: isSelected ? .semibold : .regular)
             button.accessibilityTraits = isSelected ? [.button, .selected] : .button
         }
+        // 印の位置はレイアウト時に合わせ直す。
+        setNeedsLayout()
     }
 
     @objc private func buttonTapped(_ sender: UIButton) {
