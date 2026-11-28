@@ -20,6 +20,7 @@
 		200000000000000000000043 /* CMSectionBandView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000025 /* CMSectionBandView.swift */; };
 		200000000000000000000045 /* NowPlayingManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000027 /* NowPlayingManager.swift */; };
 		200000000000000000000046 /* MainTabBarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000028 /* MainTabBarController.swift */; };
+		2000000000000000000001A2 /* MiniPlayerOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000001A1 /* MiniPlayerOverlay.swift */; };
 		200000000000000000000047 /* SPHeaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000029 /* SPHeaderView.swift */; };
 		200000000000000000000055 /* MyPageViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000053 /* MyPageViewController.swift */; };
 		200000000000000000000061 /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000057 /* NetworkMonitor.swift */; };
@@ -108,6 +109,7 @@
 		200000000000000000000025 /* CMSectionBandView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CMSectionBandView.swift; sourceTree = "<group>"; };
 		200000000000000000000027 /* NowPlayingManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingManager.swift; sourceTree = "<group>"; };
 		200000000000000000000028 /* MainTabBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainTabBarController.swift; sourceTree = "<group>"; };
+		2000000000000000000001A1 /* MiniPlayerOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniPlayerOverlay.swift; sourceTree = "<group>"; };
 		200000000000000000000029 /* SPHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SPHeaderView.swift; sourceTree = "<group>"; };
 		200000000000000000000053 /* MyPageViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MyPageViewController.swift; sourceTree = "<group>"; };
 		200000000000000000000057 /* NetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMonitor.swift; sourceTree = "<group>"; };
@@ -265,6 +267,7 @@
 				200000000000000000000025 /* CMSectionBandView.swift */,
 				200000000000000000000027 /* NowPlayingManager.swift */,
 				200000000000000000000028 /* MainTabBarController.swift */,
+				2000000000000000000001A1 /* MiniPlayerOverlay.swift */,
 				200000000000000000000029 /* SPHeaderView.swift */,
 				200000000000000000000053 /* MyPageViewController.swift */,
 				200000000000000000000057 /* NetworkMonitor.swift */,
@@ -450,6 +453,7 @@
 				200000000000000000000043 /* CMSectionBandView.swift in Sources */,
 				200000000000000000000045 /* NowPlayingManager.swift in Sources */,
 				200000000000000000000046 /* MainTabBarController.swift in Sources */,
+				2000000000000000000001A2 /* MiniPlayerOverlay.swift in Sources */,
 				200000000000000000000047 /* SPHeaderView.swift in Sources */,
 				200000000000000000000055 /* MyPageViewController.swift in Sources */,
 				200000000000000000000061 /* NetworkMonitor.swift in Sources */,

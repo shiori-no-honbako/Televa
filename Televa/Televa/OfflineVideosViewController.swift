@@ -227,7 +227,7 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
         let record = records[indexPath.row]
         let player = PlayerViewController(
             program: record.makeProgram(), offlineRecord: record)
-        navigationController?.pushViewController(player, animated: true)
+        openRecordedPlayer(player)
     }
 
     /// ダウンロード済みの行の横滑りで削除を出す。

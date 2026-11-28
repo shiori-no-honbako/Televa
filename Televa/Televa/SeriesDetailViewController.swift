@@ -280,13 +280,11 @@ final class SeriesDetailViewController: UIViewController, UITableViewDataSource,
         let program = sections[indexPath.section].programs[indexPath.row]
         // ダウンロード済みなら端末内のコピーを再生する (録画一覧と同じ)。
         if let record = OfflineVideoLibrary.shared.record(videoID: program.id) {
-            navigationController?.pushViewController(
-                PlayerViewController(program: record.makeProgram(), offlineRecord: record),
-                animated: true)
+            openRecordedPlayer(
+                PlayerViewController(program: record.makeProgram(), offlineRecord: record))
             return
         }
-        navigationController?.pushViewController(
-            PlayerViewController(program: program), animated: true)
+        openRecordedPlayer(PlayerViewController(program: program))
     }
 
     // MARK: - カードのメニュー (録画一覧と同じ並び)

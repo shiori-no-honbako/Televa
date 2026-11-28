@@ -579,7 +579,7 @@ final class CaptureDetailViewController: UIViewController {
                 return
             }
             let player = PlayerViewController(program: program, startAtPosition: position)
-            self.navigationController?.pushViewController(player, animated: true)
+            self.openRecordedPlayer(player)
         }
     }
 

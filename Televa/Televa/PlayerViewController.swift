@@ -269,6 +269,10 @@ final class PlayerViewController: UIViewController {
     /// 保持しておく控え (画面の持ち主から外れても、再生とセッション
     /// 維持が続くようにするため)。
     private static var retainedForPiP: PlayerViewController?
+    /// 常駐の入れ物 (ミニプレーヤー) へ、再生・一時停止の状態が
+    /// 変わったことを知らせるための任意の受け口。入れ物側が
+    /// 小さい窓のボタンの絵を合わせるために使う。
+    var miniPlayerPlayStateDidChange: (() -> Void)?
     private var timeObserver: Any?
     private var timeControlObservation: NSKeyValueObservation?
     /// AVPlayer 経路で、読み込みの失敗を拾うための観測。
@@ -4492,6 +4496,8 @@ final class PlayerViewController: UIViewController {
         if !playing {
             setControlsVisible(true)
         }
+        // 常駐の入れ物 (小さい窓) のボタンの絵も合わせる。
+        miniPlayerPlayStateDidChange?()
     }
 
     // MARK: - 操作帯の出し入れ
@@ -6659,6 +6665,27 @@ private final class CommentListCell: UITableViewCell {
     func configure(text: String, timeText: String) {
         bodyLabel.text = text
         timeLabel.text = timeText
+    }
+}
+
+// MARK: - 常駐の入れ物 (ミニプレーヤー) からの読み取り口
+
+extension PlayerViewController {
+    /// 映像の入れ物。入れ物側が、小さい窓で映像の部分だけを
+    /// 切り取るための測り先として使う。
+    var miniPlayerVideoView: UIView { videoContainer }
+
+    /// 全画面の最中かどうか。入れ物側は、全画面の間は
+    /// 小さい窓への引っ張りを受け付けないために使う。
+    var miniPlayerIsFullscreen: Bool { isFullscreen }
+
+    /// いま再生中かどうか (小さい窓のボタンの絵の出し分け用)。
+    var miniPlayerIsPlaying: Bool { isCurrentlyPlaying() }
+
+    /// 小さい窓の再生/一時停止ボタンから呼ばれる操作。
+    /// 画面側の真ん中のボタンと同じ処理に集約する。
+    func miniPlayerTogglePlayPause() {
+        togglePlayPause()
     }
 }
 

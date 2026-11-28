@@ -1353,8 +1353,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private func showHighlights() {
         let highlights = HighlightsViewController()
         highlights.onStartPlayback = { [weak self] program in
-            self?.navigationController?.pushViewController(
-                PlayerViewController(program: program), animated: true)
+            self?.openRecordedPlayer(PlayerViewController(program: program))
         }
         present(highlights, animated: true)
     }
@@ -1949,11 +1948,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         if let record = OfflineVideoLibrary.shared.record(videoID: program.id) {
             let player = PlayerViewController(
                 program: record.makeProgram(), offlineRecord: record)
-            navigationController?.pushViewController(player, animated: true)
+            openRecordedPlayer(player)
             return
         }
         let player = PlayerViewController(program: program)
-        navigationController?.pushViewController(player, animated: true)
+        openRecordedPlayer(player)
     }
 
     /// 選択中に、カードの上で指を少し止めてから動かしたときの処理

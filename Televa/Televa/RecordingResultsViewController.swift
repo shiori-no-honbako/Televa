@@ -199,8 +199,7 @@ final class RecordingResultsViewController: UIViewController, UITableViewDataSou
             guard generation == self.screenGeneration,
                   self.navigationController?.topViewController === self else { return }
             if let program {
-                self.navigationController?.pushViewController(
-                    PlayerViewController(program: program), animated: true)
+                self.openRecordedPlayer(PlayerViewController(program: program))
             } else {
                 self.showFailureNotice("録画の情報を取り込めませんでした。接続先とネットワークを確認してください。")
             }

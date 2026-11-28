@@ -590,11 +590,11 @@ final class VideoHomeViewController: UIViewController, UITableViewDataSource, UI
         if let record = OfflineVideoLibrary.shared.record(videoID: program.id) {
             let player = PlayerViewController(
                 program: record.makeProgram(), offlineRecord: record)
-            navigationController?.pushViewController(player, animated: true)
+            openRecordedPlayer(player)
             return
         }
         let player = PlayerViewController(program: program)
-        navigationController?.pushViewController(player, animated: true)
+        openRecordedPlayer(player)
     }
 
     // MARK: - サムネイルと局ロゴ

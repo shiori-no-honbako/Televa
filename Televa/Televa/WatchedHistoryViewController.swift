@@ -617,11 +617,11 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
         if let record = OfflineVideoLibrary.shared.record(videoID: program.id) {
             let player = PlayerViewController(
                 program: record.makeProgram(), offlineRecord: record)
-            navigationController?.pushViewController(player, animated: true)
+            openRecordedPlayer(player)
             return
         }
         let player = PlayerViewController(program: program)
-        navigationController?.pushViewController(player, animated: true)
+        openRecordedPlayer(player)
     }
 
     /// カードの「⋮」ボタンのメニュー。並びは録画一覧と同じ

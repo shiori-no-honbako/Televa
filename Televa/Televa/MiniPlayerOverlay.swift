@@ -1,0 +1,554 @@
+import UIKit
+
+/// 録画再生を、タブ全体の上に居続けさせるための入れ物。
+///
+/// 今までは再生画面を各タブのナビゲーションへ押し込む作りで、
+/// 画面を閉じたりタブを離れたりすると再生が止まっていた。
+/// ここでは再生画面専用のナビゲーションを1つ持ち、タブを束ねる
+/// 画面 (MainTabBarController) の子として常駐させる。タブの
+/// 切り替えや一覧の行き来では、この入れ物には触らないため、
+/// 再生は止まらない。
+///
+/// 状態は2つ。「広げた状態」では入れ物が画面いっぱいで、再生画面が
+/// そのまま見える。「小さい窓」では入れ物が右下の小さい枠になり、
+/// 中の再生画面は映像の部分だけが見えるよう、大きさと位置を
+/// ずらして枠で切り取る (再生画面自体の組み立ては変えない)。
+/// 切り替えは、映像の部分を下へ引っ張る操作 (広げた状態) と、
+/// 小さい窓のタップ・上への引っ張り (小さい窓) で行う。
+/// 途中で指を離したら、進み具合と勢いで近い方へ収まる。
+/// アニメーションの間も操作は止めない (allowUserInteraction)。
+final class MiniPlayerOverlayController: NSObject {
+    /// 収まる先の状態。広げた状態 = false、小さい窓 = true。
+    /// 切り替えの途中でも、最後に決めた収まり先を入れておく
+    /// (ジェスチャの受け付け判定に使う)。
+    private(set) var isMini = false
+    /// 入れ物が生きている (再生画面を持っている) かどうか。
+    var isActive: Bool { navigationController != nil }
+    /// いま前面に出ている再生画面 (向きの申告の転送先などに使う)。
+    var topPlayerViewController: PlayerViewController? { currentPlayer }
+
+    private weak var host: MainTabBarController?
+    /// 外側の枠。影だけを担い、中身は clipView で切り取る。
+    private let wrapperView = UIView()
+    private let clipView = UIView()
+    /// 小さい窓のときにだけ出す操作 (再生/一時停止と閉じる)。
+    private let miniPlayPauseButton = UIButton(type: .system)
+    private let miniCloseButton = UIButton(type: .system)
+    private var navigationController: UINavigationController?
+    /// いま前面に出ている再生画面。操作の知らせ先と、映像の枠の
+    /// 測り先。前の話・次の話で再生画面が積まれたら付け替える。
+    private weak var currentPlayer: PlayerViewController?
+
+    /// 映像の部分の位置と大きさ (再生画面のナビゲーションの
+    /// 座標系)。広げた状態で実測して控え、小さい窓の間は
+    /// 組み立てが変わらないため、この控えを使い続ける。
+    private var videoRectInNavView: CGRect = .zero
+    /// 切り替えの最中かどうか。最中は、持ち主の画面のレイアウト
+    /// 追随 (hostDidLayout) で配置を作り直さない (アニメーションの
+    /// 途中の値を上書きしてしまうため)。終わった時点で一度合わせ直す。
+    private var isTransitioning = false
+    /// 引っ張り操作の開始時点の進み具合 (0 = 広げた、1 = 小さい窓)。
+    private var dragStartProgress: CGFloat = 0
+    /// 引っ張りの最中に下部バーの出し分けを切り替えたかどうか。
+    private var dragBarStateApplied = false
+
+    private let panGesture = UIPanGestureRecognizer()
+    private let tapGesture = UITapGestureRecognizer()
+
+    // MARK: - 組み立て
+
+    /// 持ち主の画面へ入れ物を組み込む。最初は隠しておく。
+    func attach(to host: MainTabBarController) {
+        self.host = host
+        wrapperView.isHidden = true
+        wrapperView.layer.shadowColor = UIColor.black.cgColor
+        wrapperView.layer.shadowRadius = 12
+        wrapperView.layer.shadowOffset = CGSize(width: 0, height: 4)
+        wrapperView.layer.shadowOpacity = 0
+        clipView.clipsToBounds = true
+        clipView.backgroundColor = .black
+        // 枠の大きさはアニメーションで直接動かすため、切り取り役も
+        // 自動レイアウトではなくフレームで合わせる (setWrapperFrame)。
+        wrapperView.addSubview(clipView)
+        setUpMiniChrome()
+        host.view.addSubview(wrapperView)
+
+        panGesture.addTarget(self, action: #selector(handlePan(_:)))
+        panGesture.delegate = self
+        wrapperView.addGestureRecognizer(panGesture)
+        tapGesture.addTarget(self, action: #selector(handleTap(_:)))
+        tapGesture.delegate = self
+        wrapperView.addGestureRecognizer(tapGesture)
+    }
+
+    /// 小さい窓の操作 (再生/一時停止と閉じる) を組み立てる。
+    /// 映像の上に重ねる小さいボタンだけにし、それ以外の操作は
+    /// 広げた状態の再生画面側に任せる。
+    private func setUpMiniChrome() {
+        for button in [miniPlayPauseButton, miniCloseButton] {
+            button.tintColor = .white
+            button.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+            button.layer.cornerRadius = 16
+            button.alpha = 0
+            button.isEnabled = false
+            clipView.addSubview(button)
+        }
+        miniCloseButton.setImage(
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
+            for: .normal)
+        miniCloseButton.accessibilityLabel = "再生を閉じる"
+        miniCloseButton.addTarget(self, action: #selector(miniCloseTapped), for: .touchUpInside)
+        miniPlayPauseButton.accessibilityLabel = "再生・一時停止"
+        miniPlayPauseButton.addTarget(self, action: #selector(miniPlayPauseTapped), for: .touchUpInside)
+        refreshMiniPlayPauseIcon()
+    }
+
+    /// 枠の大きさを決め、切り取り役と小さい窓の操作の置き場所も
+    /// 合わせる。アニメーションの間は、この呼び出し自体を
+    /// アニメーションの対象に含めて一緒に動かす。
+    private func setWrapperFrame(_ frame: CGRect) {
+        wrapperView.frame = frame
+        clipView.frame = CGRect(origin: .zero, size: frame.size)
+        miniCloseButton.frame = CGRect(x: frame.width - 38, y: 6, width: 32, height: 32)
+        miniPlayPauseButton.frame = CGRect(x: 6, y: frame.height - 38, width: 32, height: 32)
+    }
+
+    /// 入れ物を最前面へ持ってくる (持ち主のレイアウトのたびに呼ばれる。
+    /// 下部バーより前面に残すため)。
+    func bringToFront() {
+        guard let host, wrapperView.superview === host.view else { return }
+        host.view.bringSubviewToFront(wrapperView)
+    }
+
+    // MARK: - 再生の開始・終了
+
+    /// 再生画面を入れ物で開く。すでに別の再生があれば、先に
+    /// 片付けてから (前の再生は止まる) 新しい方を広げた状態で出す。
+    func present(player: PlayerViewController, host: MainTabBarController) {
+        self.host = host
+        if isActive {
+            removeSession()
+        }
+        let navigation = UINavigationController(rootViewController: player)
+        navigation.delegate = self
+        // 中身の大きさ・位置は入れ物側で決めるため、親の大きさへの
+        // 自動追随は切っておく (追随すると縮小の計算と取り合う)。
+        navigation.view.autoresizingMask = []
+        navigationController = navigation
+        // 広げた状態での戻り先は「小さい窓にする」。根元の再生画面には
+        // 戻るボタンが付かない (ナビゲーションの先頭のため) ため、
+        // 左上に下向きの印を置き、押したら小さい窓にする。
+        let minimizeItem = UIBarButtonItem(
+            image: UIImage(systemName: "chevron.down",
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)),
+            style: .plain, target: self, action: #selector(minimizeTapped))
+        minimizeItem.accessibilityLabel = "小さい窓にする"
+        player.navigationItem.leftBarButtonItem = minimizeItem
+        bindPlayer(player)
+
+        host.addChild(navigation)
+        clipView.addSubview(navigation.view)
+        // 小さい窓の操作は再生画面より前面に残す。
+        clipView.bringSubviewToFront(miniPlayPauseButton)
+        clipView.bringSubviewToFront(miniCloseButton)
+        navigation.didMove(toParent: host)
+
+        isMini = false
+        wrapperView.isHidden = false
+        bringToFront()
+        layoutExpanded()
+        measureVideoRect()
+        host.setPlayerOverlayExpanded(true)
+        // 出現は、少し下からせり上がる + 透けの組み合わせにする。
+        // 操作はアニメーションの間も止めない。
+        let targetFrame = wrapperView.frame
+        setWrapperFrame(targetFrame.offsetBy(dx: 0, dy: 60))
+        wrapperView.alpha = 0
+        isTransitioning = true
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.allowUserInteraction]) {
+            self.setWrapperFrame(targetFrame)
+            self.wrapperView.alpha = 1
+        } completion: { _ in
+            self.isTransitioning = false
+            self.hostDidLayout()
+        }
+    }
+
+    /// 再生を止めて入れ物を片付ける。小さい窓の「×」から呼ぶ。
+    /// 再生画面を取り外すと、画面が離れたときの後片付け
+    /// (再生の停止と位置の報告) が再生画面側でそのまま走る。
+    func close() {
+        guard let closing = navigationController else { return }
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction]) {
+            self.wrapperView.alpha = 0
+            self.setWrapperFrame(self.wrapperView.frame.offsetBy(dx: 0, dy: 40))
+        } completion: { _ in
+            // 閉じ終わる前に別の再生が始まっていたら、そちらは
+            // 片付けない (対象を取り違えないため)。
+            if self.navigationController === closing {
+                self.removeSession()
+            }
+        }
+    }
+
+    /// 入れ物の中身を外す (アニメーションなし)。
+    private func removeSession() {
+        guard let navigation = navigationController else { return }
+        currentPlayer?.miniPlayerPlayStateDidChange = nil
+        currentPlayer = nil
+        navigationController = nil
+        navigation.willMove(toParent: nil)
+        navigation.view.removeFromSuperview()
+        navigation.removeFromParent()
+        wrapperView.isHidden = true
+        wrapperView.alpha = 1
+        isMini = false
+        host?.setPlayerOverlayExpanded(false)
+    }
+
+    // MARK: - 状態の切り替え
+
+    @objc private func minimizeTapped() {
+        minimize()
+    }
+
+    /// 広げた状態から小さい窓へ収める。
+    func minimize() {
+        guard isActive, !isMini else { return }
+        isMini = true
+        host?.setPlayerOverlayExpanded(false)
+        animateProgress(to: 1)
+    }
+
+    /// 小さい窓から広げた状態へ戻す。
+    func expand() {
+        guard isActive, isMini else { return }
+        isMini = false
+        host?.setPlayerOverlayExpanded(true)
+        animateProgress(to: 0)
+    }
+
+    /// 進み具合 (0 = 広げた、1 = 小さい窓) に合わせて、枠と中身の
+    /// 大きさ・位置を決める値を計算する。
+    private func values(forProgress progress: CGFloat)
+        -> (frame: CGRect, scale: CGFloat, center: CGPoint, chromeAlpha: CGFloat) {
+        let expanded = expandedFrame
+        let mini = miniFrame
+        let frame = CGRect(
+            x: lerp(expanded.minX, mini.minX, progress),
+            y: lerp(expanded.minY, mini.minY, progress),
+            width: lerp(expanded.width, mini.width, progress),
+            height: lerp(expanded.height, mini.height, progress))
+        // 映像の幅が枠の幅に合うよう、中身全体を縮める。
+        let videoWidth = max(videoRectInNavView.width, 1)
+        let scale = frame.width / videoWidth
+        // 映像の左上が枠の左上に合うよう、中身の中心を置く。
+        let navBounds = navigationController?.view.bounds ?? .zero
+        let center = CGPoint(
+            x: scale * (navBounds.width / 2 - videoRectInNavView.minX),
+            y: scale * (navBounds.height / 2 - videoRectInNavView.minY))
+        // 小さい窓の操作は、縮み終わる間際にだけ出す。
+        let chromeAlpha = min(max((progress - 0.55) / 0.45, 0), 1)
+        return (frame, scale, center, chromeAlpha)
+    }
+
+    /// 計算した値をそのまま反映する (引っ張りの最中用)。
+    private func applyProgress(_ progress: CGFloat) {
+        guard let navigation = navigationController else { return }
+        let value = values(forProgress: progress)
+        setWrapperFrame(value.frame)
+        clipView.layer.cornerRadius = 12 * progress
+        wrapperView.layer.shadowOpacity = Float(0.35 * progress)
+        navigation.view.transform = CGAffineTransform(scaleX: value.scale, y: value.scale)
+        navigation.view.center = value.center
+        miniPlayPauseButton.alpha = value.chromeAlpha
+        miniCloseButton.alpha = value.chromeAlpha
+    }
+
+    /// 収まり先までアニメーションで移る。バネの動きにし、
+    /// 途中でも次の操作を受け付ける (allowUserInteraction と
+    /// beginFromCurrentState で、引っ張り直しができる)。
+    private func animateProgress(to target: CGFloat, completion: (() -> Void)? = nil) {
+        guard let navigation = navigationController else { return }
+        let value = values(forProgress: target)
+        let buttonsEnabled = target == 1
+        isTransitioning = true
+        // 小さい窓へ向かう間と小さい窓の間は、中身への操作を受けない
+        // (窓のタップが再生画面側のボタンにも届いてしまうため)。
+        // 広げる場合は、収まった時点で受け付けを戻す。
+        if target == 1 {
+            navigation.view.isUserInteractionEnabled = false
+        }
+        UIView.animate(
+            withDuration: 0.38, delay: 0,
+            usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.setWrapperFrame(value.frame)
+            self.clipView.layer.cornerRadius = 12 * target
+            self.wrapperView.layer.shadowOpacity = Float(0.35 * target)
+            navigation.view.transform = CGAffineTransform(scaleX: value.scale, y: value.scale)
+            navigation.view.center = value.center
+            self.miniPlayPauseButton.alpha = value.chromeAlpha
+            self.miniCloseButton.alpha = value.chromeAlpha
+        } completion: { finished in
+            self.isTransitioning = false
+            if finished {
+                self.miniPlayPauseButton.isEnabled = buttonsEnabled
+                self.miniCloseButton.isEnabled = buttonsEnabled
+                if target == 0 {
+                    navigation.view.isUserInteractionEnabled = true
+                }
+                // 切り替えの間に画面の大きさが変わっていた場合に
+                // 備え、収まった配置で一度合わせ直す。
+                self.hostDidLayout()
+            }
+            completion?()
+        }
+    }
+
+    // MARK: - 寸法
+
+    /// 広げた状態の枠 = 持ち主の画面いっぱい。
+    private var expandedFrame: CGRect {
+        host?.view.bounds ?? .zero
+    }
+
+    /// 小さい窓の枠。右下に置き、下部バー (中身 56 + 機器の下端分) の
+    /// 上に少し間を空ける。幅は画面の 45% を上限に 184pt。
+    private var miniFrame: CGRect {
+        guard let host else { return .zero }
+        let bounds = host.view.bounds
+        let width = min(184, bounds.width * 0.45)
+        let height = width * 9 / 16
+        let windowBottom = host.view.window?.safeAreaInsets.bottom ?? 0
+        let barHeight = UIScale.value(56) + windowBottom
+        return CGRect(
+            x: bounds.width - width - 12,
+            y: bounds.height - barHeight - height - 8,
+            width: width, height: height)
+    }
+
+    /// 広げた状態 (中身の変換なし) で、映像の部分の位置を測って控える。
+    private func measureVideoRect() {
+        guard let navigation = navigationController,
+              let player = currentPlayer, let playerView = player.view else { return }
+        navigation.view.layoutIfNeeded()
+        let rect = player.miniPlayerVideoView.frame
+        videoRectInNavView = playerView.convert(rect, to: navigation.view)
+    }
+
+    /// 広げた状態の配置にそろえる (変換なし・枠いっぱい)。
+    private func layoutExpanded() {
+        guard let navigation = navigationController, let host else { return }
+        let bounds = host.view.bounds
+        setWrapperFrame(bounds)
+        clipView.layer.cornerRadius = 0
+        wrapperView.layer.shadowOpacity = 0
+        navigation.view.transform = .identity
+        navigation.view.bounds = CGRect(origin: .zero, size: bounds.size)
+        navigation.view.center = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
+        miniPlayPauseButton.alpha = 0
+        miniCloseButton.alpha = 0
+        miniPlayPauseButton.isEnabled = false
+        miniCloseButton.isEnabled = false
+    }
+
+    /// 持ち主の画面の大きさが変わったとき (回転など) の追随。
+    /// 広げた状態なら枠を合わせ直し、小さい窓なら一度広げた配置で
+    /// 測り直してから小さい窓の配置へ戻す。
+    func hostDidLayout() {
+        guard isActive, !isTransitioning,
+              let navigation = navigationController else { return }
+        if isMini {
+            navigation.view.transform = .identity
+            layoutExpanded()
+            measureVideoRect()
+            applyProgress(1)
+            miniPlayPauseButton.isEnabled = true
+            miniCloseButton.isEnabled = true
+        } else {
+            layoutExpanded()
+            measureVideoRect()
+        }
+    }
+
+    /// 前面の再生画面への知らせ先を付け替える。
+    private func bindPlayer(_ player: PlayerViewController?) {
+        currentPlayer?.miniPlayerPlayStateDidChange = nil
+        currentPlayer = player
+        player?.miniPlayerPlayStateDidChange = { [weak self] in
+            self?.refreshMiniPlayPauseIcon()
+        }
+        refreshMiniPlayPauseIcon()
+    }
+
+    /// 小さい窓の再生/一時停止の絵を、再生中かどうかで切り替える。
+    private func refreshMiniPlayPauseIcon() {
+        let playing = currentPlayer?.miniPlayerIsPlaying ?? false
+        miniPlayPauseButton.setImage(
+            UIImage(systemName: playing ? "pause.fill" : "play.fill",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)),
+            for: .normal)
+    }
+
+    @objc private func miniPlayPauseTapped() {
+        currentPlayer?.miniPlayerTogglePlayPause()
+        refreshMiniPlayPauseIcon()
+    }
+
+    @objc private func miniCloseTapped() {
+        close()
+    }
+
+    // MARK: - ジェスチャ
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, isMini else { return }
+        expand()
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard isActive, let host else { return }
+        switch gesture.state {
+        case .began:
+            // 切り替えの途中だったら、見えている位置から引き継ぐ
+            // (枠の表示上の大きさから進み具合を逆算する)。
+            isTransitioning = true
+            wrapperView.layer.removeAllAnimations()
+            navigationController?.view.layer.removeAllAnimations()
+            let presentationWidth = wrapperView.layer.presentation()?.frame.width ?? wrapperView.frame.width
+            let expandedWidth = max(expandedFrame.width, 1)
+            let miniWidth = max(miniFrame.width, 1)
+            dragStartProgress = min(max(
+                (expandedWidth - presentationWidth) / max(expandedWidth - miniWidth, 1), 0), 1)
+            if dragStartProgress > 0 {
+                navigationController?.view.isUserInteractionEnabled = false
+            }
+            dragBarStateApplied = false
+            applyProgress(dragStartProgress)
+        case .changed:
+            let translation = gesture.translation(in: host.view)
+            // 引っ張る距離の目安は、広げる方向も縮める方向も同じ
+            // くらいにする (280pt で端から端まで)。
+            let progress = min(max(dragStartProgress + translation.y / 280, 0), 1)
+            applyProgress(progress)
+            // 半分を過ぎたら下部バーの出し分けも先に切り替える
+            // (収まり先に合わせておくと、指を離したときの段差が減る)。
+            if progress >= 0.5, !dragBarStateApplied {
+                dragBarStateApplied = true
+                host.setPlayerOverlayExpanded(false)
+            } else if progress < 0.5, dragBarStateApplied {
+                dragBarStateApplied = false
+                host.setPlayerOverlayExpanded(true)
+            }
+        case .ended, .cancelled:
+            let translation = gesture.translation(in: host.view)
+            let progress = min(max(dragStartProgress + translation.y / 280, 0), 1)
+            let velocity = gesture.velocity(in: host.view)
+            // 収まり先: 進み具合が半分を過ぎたか、下向きの勢いが
+            // 強ければ小さい窓、逆なら広げた状態。
+            let toMini: Bool
+            if abs(velocity.y) > 550 {
+                toMini = velocity.y > 0
+            } else {
+                toMini = progress >= 0.5
+            }
+            isMini = toMini
+            host.setPlayerOverlayExpanded(!toMini)
+            animateProgress(to: toMini ? 1 : 0)
+        default:
+            break
+        }
+    }
+
+    private func lerp(_ from: CGFloat, _ to: CGFloat, _ t: CGFloat) -> CGFloat {
+        from + (to - from) * t
+    }
+}
+
+// MARK: - ジェスチャの受け付け判定
+
+extension MiniPlayerOverlayController: UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard isActive, let player = currentPlayer else { return false }
+        if gestureRecognizer === tapGesture {
+            // 小さい窓のときだけ、タップで広げる。
+            return isMini
+        }
+        guard gestureRecognizer === panGesture else { return false }
+        if isMini {
+            // 小さい窓からは、どこを掴んでも引っ張れる。
+            return true
+        }
+        // 広げた状態では、映像の上から始まる下向きの引っ張りだけを
+        // 受ける (情報欄のスクロールやシークの操作と取り合わない)。
+        // 全画面の間と、前面が再生画面でない間 (シリーズ詳細などを
+        // 開いている間) は対象外。
+        guard !player.miniPlayerIsFullscreen,
+              let navigation = navigationController,
+              navigation.topViewController is PlayerViewController else { return false }
+        let location = gestureRecognizer.location(in: navigation.view)
+        guard videoRectInNavView.contains(location) else { return false }
+        let velocity = panGesture.velocity(in: navigation.view)
+        return velocity.y > 40 && velocity.y > abs(velocity.x) * 1.1
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldReceive touch: UITouch
+    ) -> Bool {
+        // 小さい窓のボタンへのタップは、広げるタップに渡さない。
+        if gestureRecognizer === tapGesture {
+            var view = touch.view
+            while let current = view {
+                if current === miniPlayPauseButton || current === miniCloseButton {
+                    return false
+                }
+                view = current.superview
+            }
+        }
+        return true
+    }
+}
+
+// MARK: - 再生画面の積み重なりへの追随
+
+extension MiniPlayerOverlayController: UINavigationControllerDelegate {
+    /// 前の話・次の話で再生画面が積まれたり戻ったりしたら、
+    /// 前面の再生画面への知らせ先を付け替える。
+    func navigationController(
+        _ navigationController: UINavigationController,
+        didShow viewController: UIViewController,
+        animated: Bool
+    ) {
+        bindPlayer(viewController as? PlayerViewController ?? navigationController.viewControllers.last as? PlayerViewController)
+        // 積まれた先が再生画面でない画面 (シリーズ詳細など) の間は、
+        // 引っ張りの測り先がずれるため、広げた状態で測り直しておく。
+        if !isMini {
+            measureVideoRect()
+        }
+    }
+}
+
+// MARK: - 一覧側からの入口
+
+extension MainTabBarController {
+    /// 録画の再生画面を、常駐の入れ物で開く。
+    func presentRecordedPlayer(_ player: PlayerViewController) {
+        miniPlayerOverlay.present(player: player, host: self)
+    }
+}
+
+extension UIViewController {
+    /// 録画の再生を開く。一覧などタブの中の画面からは常駐の入れ物で
+    /// 開き、入れ物の持ち主にたどり着けない場所 (初期設定の流れなど)
+    /// では、今までどおり自分のナビゲーションへ押し込む。
+    func openRecordedPlayer(_ player: PlayerViewController) {
+        if let main = mainTabBarController {
+            main.presentRecordedPlayer(player)
+        } else {
+            navigationController?.pushViewController(player, animated: true)
+        }
+    }
+}

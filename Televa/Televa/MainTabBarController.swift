@@ -49,6 +49,32 @@ final class MainTabBarController: UIViewController {
     private var tabs: [Tab] = []
     private var currentTabController: UINavigationController?
 
+    /// 録画再生の常駐の入れ物 (ミニプレーヤー)。タブ全体の上に
+    /// 重ね、タブ切り替えでは再生が止まらないようにする。
+    let miniPlayerOverlay = MiniPlayerOverlayController()
+    /// 入れ物が広げた状態かどうか。広げた状態の間は下部バーを隠す
+    /// (再生画面を押し込んだときと同じ扱い)。
+    private var isPlayerOverlayExpanded = false
+
+    /// 入れ物側から、広げた状態かどうかを知らせる受け口。
+    /// バーの表示と子画面への下部の余白を追随させる。
+    func setPlayerOverlayExpanded(_ expanded: Bool) {
+        guard isPlayerOverlayExpanded != expanded else { return }
+        isPlayerOverlayExpanded = expanded
+        refreshBarState()
+    }
+
+    /// 向きの許可は、入れ物が生きている間は前面の再生画面の申告に
+    /// 従う (全画面の横向き要求を通すため)。入れ物が無い間は
+    /// 今までどおり。
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        if miniPlayerOverlay.isActive,
+           let top = miniPlayerOverlay.topPlayerViewController {
+            return top.supportedInterfaceOrientations
+        }
+        return super.supportedInterfaceOrientations
+    }
+
     private let customBar = UIView()
     private var barHeightConstraint: NSLayoutConstraint?
     private var itemsStackHeightConstraint: NSLayoutConstraint?
@@ -113,6 +139,9 @@ final class MainTabBarController: UIViewController {
         // バーが前面に来るようにする。
         showSelectedTab()
         setUpCustomBar()
+        // 再生の常駐の入れ物を、バーの前面に組み込む (中身は再生が
+        // 始まるまで空で、隠れている)。
+        miniPlayerOverlay.attach(to: self)
         refreshBarState()
         // 表示の大きさが変わったら、バーを作り直し、先頭画面だけのタブは
         // 先頭画面も作り直す (画面が積まれているタブは、一番上まで
@@ -219,6 +248,10 @@ final class MainTabBarController: UIViewController {
         }
         // 子画面が後から重なっても、バーが最前面に残るようにする。
         view.bringSubviewToFront(customBar)
+        // 再生の入れ物はバーよりさらに前面に残し、画面の大きさの
+        // 変化 (回転など) にも追随させる。
+        miniPlayerOverlay.bringToFront()
+        miniPlayerOverlay.hostDidLayout()
         rebuildItemsIfNeeded()
     }
 
@@ -372,7 +405,11 @@ final class MainTabBarController: UIViewController {
         // 選択中タブの一番上の画面が「バーを隠す」指定 (hidesBottomBarWhenPushed、
         // 再生画面が付けている) なら、旧標準タブバーと同じくバーを隠す。
         let shouldHide: Bool
-        if let navigation = selectedTabViewController,
+        if isPlayerOverlayExpanded {
+            // 再生の入れ物が広げた状態の間は、再生画面を押し込んだ
+            // ときと同じくバーを隠す。
+            shouldHide = true
+        } else if let navigation = selectedTabViewController,
            navigation.viewControllers.count > 1 {
             shouldHide = navigation.topViewController?.hidesBottomBarWhenPushed ?? false
         } else {
@@ -404,7 +441,8 @@ extension MainTabBarController: UINavigationControllerDelegate {
     ) {
         guard navigationController === selectedTabViewController else { return }
         let isRoot = navigationController.viewControllers.first === viewController
-        applyBarVisibility(shouldHide: !isRoot && viewController.hidesBottomBarWhenPushed)
+        applyBarVisibility(shouldHide: isPlayerOverlayExpanded
+            || (!isRoot && viewController.hidesBottomBarWhenPushed))
     }
 
     /// 遷移が終わった時点でもう一度そろえる。スワイプで戻る操作が
