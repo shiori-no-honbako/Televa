@@ -15,6 +15,9 @@ import UIKit
 /// ずらして枠で切り取る (再生画面自体の組み立ては変えない)。
 /// 切り替えは、映像の部分を下へ引っ張る操作 (広げた状態) と、
 /// 小さい窓のタップ・上への引っ張り (小さい窓) で行う。
+/// 小さい窓は、引っ張って好きな場所へ動かすこともでき、離すと
+/// 一番近い隅へ吸着する (ほぼ動いていない押しと、上への大きな
+/// 引っ張りは、広げる操作として扱う)。
 /// 途中で指を離したら、進み具合と勢いで近い方へ収まる。
 /// アニメーションの間も操作は止めない (allowUserInteraction)。
 final class MiniPlayerOverlayController: NSObject {
@@ -59,6 +62,20 @@ final class MiniPlayerOverlayController: NSObject {
     private var dragStartProgress: CGFloat = 0
     /// 引っ張りの最中に下部バーの出し分けを切り替えたかどうか。
     private var dragBarStateApplied = false
+
+    /// 小さい窓を吸着させる隅。初期値は右下。窓を引っ張って
+    /// 離した位置に一番近い隅へ移る。
+    private enum MiniAnchor {
+        case topLeft, topRight, bottomLeft, bottomRight
+    }
+    private var miniAnchor: MiniAnchor = .bottomRight
+    /// 今回の引っ張りが「小さい窓の移動」かどうか。収まった
+    /// 小さい窓からの引っ張りは、進み具合ではなく窓そのものを
+    /// 指に付いて動かす (収まりかけの途中からの引っ張りは、
+    /// 従来どおり進み具合で引き継ぐ)。
+    private var miniMoveDrag = false
+    /// 小さい窓の移動を始めた時点の、窓の枠の左上。
+    private var miniDragStartOrigin: CGPoint = .zero
 
     private let panGesture = UIPanGestureRecognizer()
     private let tapGesture = UITapGestureRecognizer()
@@ -196,6 +213,7 @@ final class MiniPlayerOverlayController: NSObject {
         navigation.didMove(toParent: host)
 
         isMini = false
+        miniAnchor = .bottomRight
         wrapperView.isHidden = false
         bringToFront()
         layoutExpanded()
@@ -375,13 +393,17 @@ final class MiniPlayerOverlayController: NSObject {
         host?.view.bounds ?? .zero
     }
 
-    /// 小さい窓の枠。右下に置くが、画面の端には張り付けず、右に
-    /// 16pt、下は下部バー (中身 56 + 機器の下端分) の上に 12pt の
-    /// 間を空ける。幅は画面の 55% を目安にする。
+    /// 小さい窓の枠 (今の吸着先の隅)。
+    private var miniFrame: CGRect { miniFrame(for: miniAnchor) }
+
+    /// 指定した隅へ吸着させたときの小さい窓の枠。画面の端には
+    /// 張り付けず、左右に 16pt、上下に 12pt の間を空ける (下は
+    /// 下部バー (中身 56 + 機器の下端分) の上、上は機器の上端
+    /// セーフエリアの下)。幅は画面の 55% を目安にする。
     /// 高さは 16:9 決め打ちにせず、測った映像の枠の縦横比に合わせる。
     /// 枠と中身の縦横比が食い違うと、その分だけ映像が上下に見切れる
     /// ため (実機で確認済みの不具合)。
-    private var miniFrame: CGRect {
+    private func miniFrame(for anchor: MiniAnchor) -> CGRect {
         guard let host else { return .zero }
         let bounds = host.view.bounds
         let width = min(bounds.width * 0.55, 360)
@@ -389,12 +411,23 @@ final class MiniPlayerOverlayController: NSObject {
             ? videoRectInNavView.height / videoRectInNavView.width
             : 9.0 / 16.0
         let height = width * aspect
-        let windowBottom = host.view.window?.safeAreaInsets.bottom ?? 0
-        let barHeight = UIScale.value(56) + windowBottom
-        return CGRect(
-            x: bounds.width - width - 16,
-            y: bounds.height - barHeight - height - 12,
-            width: width, height: height)
+        let x: CGFloat
+        switch anchor {
+        case .topLeft, .bottomLeft:
+            x = 16
+        case .topRight, .bottomRight:
+            x = bounds.width - width - 16
+        }
+        let y: CGFloat
+        switch anchor {
+        case .topLeft, .topRight:
+            y = host.view.safeAreaInsets.top + 12
+        case .bottomLeft, .bottomRight:
+            let windowBottom = host.view.window?.safeAreaInsets.bottom ?? 0
+            let barHeight = UIScale.value(56) + windowBottom
+            y = bounds.height - barHeight - height - 12
+        }
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 
     /// 広げた状態 (中身の変換なし) で、映像そのものの範囲の位置を
@@ -532,7 +565,19 @@ final class MiniPlayerOverlayController: NSObject {
             }
             dragBarStateApplied = false
             applyProgress(dragStartProgress)
+            // 収まった小さい窓からの引っ張りは、進み具合ではなく
+            // 窓そのものを動かす移動にする。収まりかけの途中
+            // (進み具合が 1 に届いていない) は従来どおり進み具合で
+            // 引き継ぐ。
+            miniMoveDrag = isMini && dragStartProgress >= 0.98
+            if miniMoveDrag {
+                miniDragStartOrigin = wrapperView.frame.origin
+            }
         case .changed:
+            if miniMoveDrag {
+                moveMiniWindow(by: gesture.translation(in: host.view))
+                return
+            }
             let translation = gesture.translation(in: host.view)
             // 引っ張る距離の目安は、広げる方向も縮める方向も同じ
             // くらいにする (280pt で端から端まで)。
@@ -548,6 +593,11 @@ final class MiniPlayerOverlayController: NSObject {
                 host.setPlayerOverlayExpanded(true)
             }
         case .ended, .cancelled:
+            if miniMoveDrag {
+                miniMoveDrag = false
+                finishMiniDrag(gesture)
+                return
+            }
             let translation = gesture.translation(in: host.view)
             let progress = min(max(dragStartProgress + translation.y / 280, 0), 1)
             let velocity = gesture.velocity(in: host.view)
@@ -564,6 +614,69 @@ final class MiniPlayerOverlayController: NSObject {
             animateProgress(to: toMini ? 1 : 0)
         default:
             break
+        }
+    }
+
+    /// 小さい窓の移動: 窓の枠を、指の移動量だけずらす。映像の
+    /// 切り取りは枠の中の話なので、枠ごと動かせば映像も付いて
+    /// くる。画面の外へは、半分までなら出してよいことにする。
+    private func moveMiniWindow(by translation: CGPoint) {
+        guard let host else { return }
+        let size = wrapperView.frame.size
+        let bounds = host.view.bounds
+        var origin = CGPoint(
+            x: miniDragStartOrigin.x + translation.x,
+            y: miniDragStartOrigin.y + translation.y)
+        origin.x = min(max(origin.x, -size.width * 0.5), bounds.width - size.width * 0.5)
+        origin.y = min(max(origin.y, 0), bounds.height - size.height * 0.5)
+        setWrapperFrame(CGRect(origin: origin, size: size))
+    }
+
+    /// 小さい窓の移動を離したときの収まり先。ほぼ動いていない
+    /// 押しはタップと同じく広げる。上への大きな引っ張り・速い
+    /// 弾きも広げる (YouTube の小さい窓の挙動)。それ以外は、
+    /// 窓の中心に一番近い隅へ、標準の余白を取って吸着させる。
+    private func finishMiniDrag(_ gesture: UIPanGestureRecognizer) {
+        guard let host else {
+            isTransitioning = false
+            return
+        }
+        let translation = gesture.translation(in: host.view)
+        let velocity = gesture.velocity(in: host.view)
+        let movement = hypot(translation.x, translation.y)
+        if movement < 10 || velocity.y < -600 || translation.y < -140 {
+            // 広げる側のアニメーションが、切り替え中フラグの
+            // 管理を引き継ぐ。
+            isTransitioning = false
+            expand()
+            return
+        }
+        let center = CGPoint(x: wrapperView.frame.midX, y: wrapperView.frame.midY)
+        var best = miniAnchor
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for anchor in [MiniAnchor.topLeft, .topRight, .bottomLeft, .bottomRight] {
+            let frame = miniFrame(for: anchor)
+            let distance = hypot(frame.midX - center.x, frame.midY - center.y)
+            if distance < bestDistance {
+                bestDistance = distance
+                best = anchor
+            }
+        }
+        miniAnchor = best
+        let target = miniFrame
+        isTransitioning = true
+        UIView.animate(
+            withDuration: 0.32, delay: 0,
+            usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.setWrapperFrame(target)
+        } completion: { finished in
+            // 途中で掴み直された場合は、そちらの引っ張りが
+            // 切り替え中フラグを持ち続ける。
+            if finished {
+                self.isTransitioning = false
+            }
         }
     }
 
@@ -603,8 +716,11 @@ extension MiniPlayerOverlayController: UIGestureRecognizerDelegate {
         _ gestureRecognizer: UIGestureRecognizer,
         shouldReceive touch: UITouch
     ) -> Bool {
-        // 小さい窓のボタンへのタップは、広げるタップに渡さない。
-        if gestureRecognizer === tapGesture {
+        // 小さい窓のボタンへの触りは、広げるタップにも、窓を
+        // 動かす引っ張りにも渡さない (引っ張りは映像の部分から
+        // 始める。ボタンはボタンのまま効かせる)。
+        if gestureRecognizer === tapGesture
+            || (gestureRecognizer === panGesture && isMini) {
             var view = touch.view
             while let current = view {
                 if current === miniPlayPauseButton || current === miniCloseButton {
