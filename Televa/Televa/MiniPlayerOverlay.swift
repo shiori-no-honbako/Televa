@@ -16,8 +16,8 @@ import UIKit
 /// 切り替えは、映像の部分を下へ引っ張る操作 (広げた状態) と、
 /// 小さい窓のタップ・上への引っ張り (小さい窓) で行う。
 /// 小さい窓は、引っ張って好きな場所へ動かすこともでき、離すと
-/// 一番近い隅へ吸着する (ほぼ動いていない押しと、上への大きな
-/// 引っ張りは、広げる操作として扱う)。
+/// 一番近い隅へ吸着する。広げるのは、ほぼ動いていない押し
+/// (タップ) だけ。
 /// 途中で指を離したら、進み具合と勢いで近い方へ収まる。
 /// アニメーションの間も操作は止めない (allowUserInteraction)。
 final class MiniPlayerOverlayController: NSObject {
@@ -564,14 +564,26 @@ final class MiniPlayerOverlayController: NSObject {
                 measureVideoRect()
             }
             dragBarStateApplied = false
-            applyProgress(dragStartProgress)
-            // 収まった小さい窓からの引っ張りは、進み具合ではなく
-            // 窓そのものを動かす移動にする。収まりかけの途中
-            // (進み具合が 1 に届いていない) は従来どおり進み具合で
-            // 引き継ぐ。
-            miniMoveDrag = isMini && dragStartProgress >= 0.98
+            // 収まり先が小さい窓で、見た目も半分以上小さい窓に
+            // 寄っているなら、引っ張りは「窓の移動」にする。
+            // 進み具合では引き継がず、先に小さい窓の配置へ
+            // ぴたりと収めてから、窓を中身ごと固まりとして
+            // 指に付ける。進み具合で引き継ぐと、上へ引っ張った
+            // ときに窓の中で映像だけが滑って動き、離すと
+            // 広がってしまった (実機 0.9 で確認)。
+            // まだ広げた姿に近い途中 (半分未満) は、従来どおり
+            // 進み具合で引き継ぐ (縮める操作の続きとして扱う)。
+            miniMoveDrag = isMini && dragStartProgress >= 0.5
             if miniMoveDrag {
+                applyProgress(1)
+                // 縮小の途中で掴んだ場合に備え、収まったときの
+                // 出し分け (情報欄を隠す等) もここで済ませる。
+                currentPlayer?.miniPlayerSetMiniAppearance(true)
+                miniPlayPauseButton.isEnabled = true
+                miniCloseButton.isEnabled = true
                 miniDragStartOrigin = wrapperView.frame.origin
+            } else {
+                applyProgress(dragStartProgress)
             }
         case .changed:
             if miniMoveDrag {
@@ -633,18 +645,20 @@ final class MiniPlayerOverlayController: NSObject {
     }
 
     /// 小さい窓の移動を離したときの収まり先。ほぼ動いていない
-    /// 押しはタップと同じく広げる。上への大きな引っ張り・速い
-    /// 弾きも広げる (YouTube の小さい窓の挙動)。それ以外は、
-    /// 窓の中心に一番近い隅へ、標準の余白を取って吸着させる。
+    /// 押しはタップと同じく広げる。それ以外は、どの方向へ
+    /// 引っ張って離しても、窓の中心に一番近い隅へ、標準の
+    /// 余白を取って吸着させ、小さい窓のままにする。
+    /// (以前は上への大きな引っ張り・速い弾きでも広げていたが、
+    /// 上の隅へ動かしたいだけの操作でも広がってしまい、
+    /// YouTube の挙動とも違うため取りやめた。実機 0.9 の指摘。)
     private func finishMiniDrag(_ gesture: UIPanGestureRecognizer) {
         guard let host else {
             isTransitioning = false
             return
         }
         let translation = gesture.translation(in: host.view)
-        let velocity = gesture.velocity(in: host.view)
         let movement = hypot(translation.x, translation.y)
-        if movement < 10 || velocity.y < -600 || translation.y < -140 {
+        if movement < 10 {
             // 広げる側のアニメーションが、切り替え中フラグの
             // 管理を引き継ぐ。
             isTransitioning = false
@@ -676,6 +690,10 @@ final class MiniPlayerOverlayController: NSObject {
             // 切り替え中フラグを持ち続ける。
             if finished {
                 self.isTransitioning = false
+                // 縮小の途中で掴んで動かした場合に備え、収まった
+                // 小さい窓の操作を受け付け直しておく。
+                self.miniPlayPauseButton.isEnabled = true
+                self.miniCloseButton.isEnabled = true
             }
         }
     }
