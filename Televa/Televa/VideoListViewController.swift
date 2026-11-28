@@ -1721,9 +1721,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         var target: CGFloat?
         if let row = programs.firstIndex(where: { $0.id == pending.programID }) {
             if isGridMode {
-                target = gridLayout.layoutAttributesForItem(
-                    at: IndexPath(item: row, section: programsSection))?
-                    .frame.origin.y + pending.offset
+                if let attributes = gridLayout.layoutAttributesForItem(
+                    at: IndexPath(item: row, section: programsSection)) {
+                    target = attributes.frame.origin.y + pending.offset
+                }
             } else {
                 target = tableView.rectForRow(at: IndexPath(row: row, section: programsSection)).origin.y + pending.offset
             }
