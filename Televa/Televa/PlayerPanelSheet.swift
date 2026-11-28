@@ -205,7 +205,7 @@ extension PlayerPanelContainerView: UIGestureRecognizerDelegate {
     /// - 中身の上: その場所の一覧が先頭にあるときだけ (一覧の途中
     ///   からの下スワイプはスクロールに譲る)。スクロールする物が
     ///   無い場所 (投稿欄など) は、常時よい。
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === closePanGesture, !isCloseAnimating,
               contentView != nil else { return false }
         let velocity = closePanGesture.velocity(in: self)
