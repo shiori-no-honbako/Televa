@@ -98,6 +98,17 @@ func stylePlayerChip(_ button: UIButton) {
     button.contentEdgeInsets = UIEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
 }
 
+/// 再生画面の操作行のカプセル形ボタン (YouTube の再生画面の操作行と
+/// 同じ形)。地は面の色、角は高さの半分で丸く、文字は 13pt 中太。
+/// 高さは余白と文字から決まる (34pt 前後)。
+func stylePlayerCapsule(_ button: UIButton) {
+    button.setTitleColor(AppPalette.text, for: .normal)
+    button.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .medium)
+    button.backgroundColor = AppPalette.panel
+    button.layer.cornerRadius = 17
+    button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
+}
+
 /// 小さな印やボタンを左から並べ、幅に収まらなければ次の行へ折り返す入れ物。
 /// Web 版パネルのジャンルの印とボタンの並び (横に流して折り返す) を再現する。
 /// 中身の大きさに合わせて高さが決まる (縦の並びの中では、その高さで場所を取る)。
@@ -644,31 +655,12 @@ final class PlayerViewController: UIViewController {
     private var spriteCGImage: CGImage?
     /// いまプレビューに出しているタイルの番号。切り替わったときだけ切り出し直す。
     private var seekPreviewTileIndex = -1
-    // MARK: 情報欄のタブとコメント一覧 (Web 版パネルの下部ナビと同じ考え方)
-    /// 情報欄のタブ (本家と同じ4つ: 番組情報 / シリーズ / コメント /
-    /// Twitter)。Web 版パネル下部のナビにあたる。値は利用者設定の
-    /// 保存名 (video_panel_active_tab) と同じ。
-    private let infoTabBar = UIView()
-    private let infoTabButton = RippleButton()
-    private let seriesTabButton = RippleButton()
-    private let commentTabButton = RippleButton()
-    private let twitterTabButton = RippleButton()
-    /// タブの中の絵と文字。選択状態に合わせて色を変えるため控えを持つ。
-    private let infoTabIconView = UIImageView()
-    private let infoTabTitleLabel = UILabel()
-    private let seriesTabIconView = UIImageView()
-    private let seriesTabTitleLabel = UILabel()
-    private let commentTabIconView = UIImageView()
-    private let commentTabTitleLabel = UILabel()
-    private let twitterTabIconView = UIImageView()
-    private let twitterTabTitleLabel = UILabel()
-    /// 選択中のタブの後ろに敷く地。選択中だけ出す。
-    private let infoTabSelectionBackground = UIView()
-    private let seriesTabSelectionBackground = UIView()
-    private let commentTabSelectionBackground = UIView()
-    private let twitterTabSelectionBackground = UIView()
-    /// タブボタンの並び (本家の並び順)。出し分けのたびに組み直す。
-    private let infoTabStack = UIStackView()
+    // MARK: 情報欄のパネルとコメント一覧 (YouTube の再生画面の形)
+    /// 情報欄のパネル (本家と同じ4つ: 番組情報 / シリーズ / コメント /
+    /// Twitter)。値は利用者設定の保存名 (video_panel_active_tab) と同じ。
+    /// 以前は画面下部のタブで切り替えていたが、YouTube の再生画面の
+    /// 形に合わせ、番組情報は映像の下にそのまま並べ、他はカードを
+    /// 押して下からせり上がるシートで開く作りに変えた。
     private enum InfoTab: String {
         case info = "RecordedProgram"
         case series = "Series"
@@ -677,17 +669,43 @@ final class PlayerViewController: UIViewController {
     }
     /// この画面に実物があるタブ (本家の並び順どおり)。
     private var availableInfoTabs: [InfoTab] { [.info, .series, .comment, .twitter] }
-    /// 選択中のタブ。開いたときの既定は、設定の「全般」にある
+    /// 選択中のパネル。開いたときの既定は、設定の「全般」にある
     /// 「ビデオをみるときにデフォルトで表示されるパネルのタブ」の値。
+    /// 番組情報以外が選ばれているときは、そのパネルのシートが
+    /// 開いている (開き方は applyInfoTab が担う)。
     private var selectedInfoTab: InfoTab =
         InfoTab(rawValue: SyncedSettingsStore.shared.current.videoPanelActiveTab) ?? .info
-    /// コメント一覧の表。情報欄のスクロールと場所を取り合って切り替える。
+    /// いまシートで開いているパネル (無ければ nil)。シートを
+    /// 閉じたら番組情報に戻る。
+    private var openPanel: InfoTab?
+    /// 開いた直後に、既定のパネルのシートを一度だけ自動で開いたか。
+    private var didOpenInitialPanel = false
+    /// 操作のカプセル行 (横スクロール)。中身は従来の操作ボタン一式。
+    private let actionScrollView = UIScrollView()
+    private let actionButtonStack = UIStackView()
+    /// 説明カード (冒頭だけ出し、押すとシートで全文を開く)。
+    private let descriptionCard = UIView()
+    /// コメントカード (件数と先頭のコメントを出し、押すとシートで
+    /// 一覧を開く)。シリーズと Twitter も同じ形のカードにする。
+    private let commentCard = UIView()
+    private let commentCardCountLabel = UILabel()
+    private let commentPreviewLabel = UILabel()
+    private let seriesCard = UIView()
+    private let seriesCardSubLabel = UILabel()
+    private let twitterCard = UIView()
+    /// パネルのシート (使うときに作って使い回す)。
+    private var descriptionSheet: PlayerPanelSheetViewController?
+    private var commentSheet: PlayerPanelSheetViewController?
+    private var seriesSheet: PlayerPanelSheetViewController?
+    private var twitterSheet: PlayerPanelSheetViewController?
+    /// コメント一覧の表。コメントのシートの中に敷く。
     private let commentTableView = UITableView(frame: .zero, style: .plain)
     private let commentEmptyLabel = UILabel()
-    /// シリーズタブの中身。同じシリーズの録画を、録画一覧と同じ
-    /// カード (VideoCell) で並べる表と、状態を伝える文字。
+    /// シリーズパネルの中身。同じシリーズの録画を、録画一覧と同じ
+    /// カード (VideoCell) で並べる表と、状態を伝える文字を重ねる入れ物。
     /// 本家のシリーズタブは「鋭意実装中…」の仮置きだが、アプリは
     /// サーバーのシリーズ情報から実物の一覧を出す。
+    private let seriesContainer = UIView()
     private let seriesTableView = UITableView(frame: .zero, style: .plain)
     private let seriesStatusLabel = UILabel()
     /// シリーズの録画一式 (放送日時の昇順)。
@@ -792,11 +810,6 @@ final class PlayerViewController: UIViewController {
     private var isCreatingSeries = false
     /// ジャンルの印の並び (Web 版パネルの genre-container に相当)。材料が無いときは隠す。
     private let genreFlowView = ChipFlowView()
-    /// ボタン群の並び (Web 版パネルのボタンの流し並べに相当)。
-    private let buttonsFlowView = ChipFlowView()
-    /// 詳細情報の節の並び (Web 版パネルの program-detail-container に相当)。
-    /// 材料が無いときは隠す。
-    private let detailStack = UIStackView()
     /// おやすみタイマーの状態 (Web 版 SleepTimerManager の写し)。
     /// 押すたびに オフ → 15分 → 30分 → 60分 → 番組の終わりで停止 → オフ と巡る。
     private enum SleepTimerMode {
@@ -934,10 +947,11 @@ final class PlayerViewController: UIViewController {
         view.backgroundColor = AppPalette.background
         buildLayout()
         setupHeaderClock()
-        // 情報欄のタブの既定 (設定の「全般」の値) に、表示側も合わせる。
-        // 出し分けで隠れているタブが既定だったら、番組情報に倒す。
+        // 情報欄のパネルの既定 (設定の「全般」の値) に、カードの
+        // 出し分けを合わせる。出し分けで隠れているパネルが既定
+        // だったら、番組情報に倒す。既定のパネルのシート自体は、
+        // 画面が出終わってから一度だけ開く (viewDidAppear)。
         refreshInfoTabVisibility()
-        applyInfoTab(selectedInfoTab, save: false)
         // コメントの重ね物に再生位置の読み取り口を渡し、見張りを始める。
         // 過去ログコメントの取得は再生と並行して行う (取れた時点で流れ始める)。
         commentOverlay.positionProvider = { [weak self] in self?.currentPosition() ?? 0 }
@@ -1232,6 +1246,18 @@ final class PlayerViewController: UIViewController {
         // 再生の後片付けは、離れることが確定してから viewDidDisappear で
         // 行う (下のコメント参照)。ここでは切り替わりの先頭で固まらない
         // よう、軽い片付けだけ行う。
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // 既定のパネル (設定の「全般」の値) が番組情報以外だったら、
+        // 初回だけそのシートを開く (従来はタブが選択済みの状態で
+        // 開いていた分の置き換え)。小さい窓・全画面のときは開かない。
+        guard !didOpenInitialPanel else { return }
+        didOpenInitialPanel = true
+        guard selectedInfoTab != .info, openPanel == nil,
+              !isFullscreen, !miniPlayerIsMiniAppearance else { return }
+        applyInfoTab(selectedInfoTab, save: false)
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -1794,53 +1820,8 @@ final class PlayerViewController: UIViewController {
         scrollView.backgroundColor = AppPalette.background
         view.addSubview(scrollView)
 
-        // 情報欄のタブ (Web 版パネルの下部ナビにあたる)。絵の上に
-        // 文字の縦並び、選択中は primary の色、という Web 版ナビの
-        // 形に合わせる (アプリでは置き場所だけ映像の下に移す)。
-        // どのタブを並べるかは設定の出し分けで決まり、組み直しは
-        // refreshInfoTabVisibility が担う。
-        infoTabBar.backgroundColor = AppPalette.background
-        infoTabBar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(infoTabBar)
-        buildInfoTabButton(infoTabButton, iconView: infoTabIconView, titleLabel: infoTabTitleLabel,
-                            selectionBackground: infoTabSelectionBackground,
-                            assetName: "ic_fa_info_circle", fallbackSymbol: "info.circle",
-                            title: "番組情報", action: #selector(selectInfoTab))
-        buildInfoTabButton(seriesTabButton, iconView: seriesTabIconView, titleLabel: seriesTabTitleLabel,
-                           selectionBackground: seriesTabSelectionBackground,
-                           assetName: "ic_fluent_video_clip_multiple_16_filled", fallbackSymbol: "film.stack",
-                           title: "シリーズ", action: #selector(selectSeriesTab))
-        buildInfoTabButton(commentTabButton, iconView: commentTabIconView, titleLabel: commentTabTitleLabel,
-                           selectionBackground: commentTabSelectionBackground,
-                           assetName: "ic_bi_chat_left_text_fill", fallbackSymbol: "text.bubble.fill",
-                           title: "コメント", action: #selector(selectCommentTab))
-        buildInfoTabButton(twitterTabButton, iconView: twitterTabIconView, titleLabel: twitterTabTitleLabel,
-                           selectionBackground: twitterTabSelectionBackground,
-                           assetName: "ic_fa_twitter", fallbackSymbol: "at",
-                           title: "Twitter", action: #selector(selectTwitterTab))
-        infoTabStack.axis = .horizontal
-        infoTabStack.distribution = .fillEqually
-        infoTabStack.translatesAutoresizingMaskIntoConstraints = false
-        infoTabBar.addSubview(infoTabStack)
-        let infoTabDivider = UIView()
-        infoTabDivider.backgroundColor = AppPalette.pressed
-        infoTabDivider.translatesAutoresizingMaskIntoConstraints = false
-        infoTabBar.addSubview(infoTabDivider)
-        NSLayoutConstraint.activate([
-            infoTabStack.topAnchor.constraint(equalTo: infoTabBar.topAnchor),
-            infoTabStack.leadingAnchor.constraint(equalTo: infoTabBar.leadingAnchor),
-            infoTabStack.trailingAnchor.constraint(equalTo: infoTabBar.trailingAnchor),
-            infoTabStack.bottomAnchor.constraint(equalTo: infoTabBar.bottomAnchor),
-            infoTabDivider.leadingAnchor.constraint(equalTo: infoTabBar.leadingAnchor),
-            infoTabDivider.trailingAnchor.constraint(equalTo: infoTabBar.trailingAnchor),
-            // 区切り線はタブの上辺に引く (タブは画面の最下部に固定する
-            // ため、上に来る情報欄との境が上辺になる)。
-            infoTabDivider.topAnchor.constraint(equalTo: infoTabBar.topAnchor),
-            infoTabDivider.heightAnchor.constraint(equalToConstant: 1),
-        ])
-        updateInfoTabButtons()
-
-        // コメント一覧の表。情報欄のスクロールと場所を取り合う。
+        // コメント一覧の表。コメントカードから開くシートの中に敷く
+        // (シートの組み立ては panelSheet(for:) が担う)。
         // 行は本文 (13pt) + 右端に時刻 (Web 版コメント一覧の並び)。
         commentTableView.backgroundColor = AppPalette.background
         commentTableView.separatorColor = AppPalette.pressed
@@ -1851,9 +1832,7 @@ final class PlayerViewController: UIViewController {
         commentTableView.dataSource = self
         commentTableView.delegate = self
         commentTableView.register(CommentListCell.self, forCellReuseIdentifier: CommentListCell.reuseIdentifier)
-        commentTableView.isHidden = true
         commentTableView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(commentTableView)
 
         // シリーズタブの表。カードは録画一覧と同じ VideoCell を使い、
         // 面の形 (角丸と区切り線) も録画一覧に合わせる。地は情報欄と
@@ -1867,9 +1846,8 @@ final class PlayerViewController: UIViewController {
         seriesTableView.delegate = self
         seriesTableView.register(VideoCell.self, forCellReuseIdentifier: VideoCell.reuseID)
         seriesTableView.register(SeriesRowCell.self, forCellReuseIdentifier: SeriesRowCell.reuseID)
-        seriesTableView.isHidden = true
         seriesTableView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(seriesTableView)
+        seriesContainer.addSubview(seriesTableView)
         // シリーズの状態を伝える文字 (読み込み中・属していない・失敗)。
         // 表の上に重ねて、中央に出す。
         seriesStatusLabel.font = .scaledSystemFont(ofSize: 13)
@@ -1878,16 +1856,27 @@ final class PlayerViewController: UIViewController {
         seriesStatusLabel.numberOfLines = 0
         seriesStatusLabel.isHidden = true
         seriesStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(seriesStatusLabel)
+        seriesContainer.addSubview(seriesStatusLabel)
+        NSLayoutConstraint.activate([
+            seriesTableView.topAnchor.constraint(equalTo: seriesContainer.topAnchor),
+            seriesTableView.bottomAnchor.constraint(equalTo: seriesContainer.bottomAnchor),
+            seriesTableView.leadingAnchor.constraint(equalTo: seriesContainer.leadingAnchor),
+            seriesTableView.trailingAnchor.constraint(equalTo: seriesContainer.trailingAnchor),
+            seriesStatusLabel.centerXAnchor.constraint(equalTo: seriesContainer.centerXAnchor),
+            seriesStatusLabel.centerYAnchor.constraint(equalTo: seriesContainer.centerYAnchor),
+            seriesStatusLabel.leadingAnchor.constraint(
+                greaterThanOrEqualTo: seriesContainer.leadingAnchor, constant: 32),
+            seriesStatusLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: seriesContainer.trailingAnchor, constant: -32),
+        ])
 
-        // Twitter タブの中身。お知らせはこの画面のメッセージ表示へ
-        // つなぐ。録画では局タグの初期値は無い (文脈は空)。
-        twitterPanel.isHidden = true
+        // Twitter パネルの中身。Twitter カードから開くシートの中に
+        // 敷く。お知らせはこの画面のメッセージ表示へつなぐ。
+        // 録画では局タグの初期値は無い (文脈は空)。
         twitterPanel.translatesAutoresizingMaskIntoConstraints = false
         twitterPanel.onNotice = { [weak self] text in
             self?.messageLabel.text = text
         }
-        view.addSubview(twitterPanel)
         // 空表示 (取得中・0件・失敗で文を出し分ける)。
         commentEmptyLabel.textColor = AppPalette.metaText
         commentEmptyLabel.font = .scaledSystemFont(ofSize: 13)
@@ -1906,7 +1895,10 @@ final class PlayerViewController: UIViewController {
         infoTitleLabel.attributedText = decoratedProgramTitle(
             program.title, font: infoTitleLabel.font, textColor: AppPalette.text,
             lineHeightMultiple: 1.45)
-        infoTitleLabel.numberOfLines = 0
+        // YouTube の再生画面と同じく、番組名は2行まで (長い題名は
+        // 末尾を省略する)。全文は説明のシートでも出る。
+        infoTitleLabel.numberOfLines = 2
+        infoTitleLabel.lineBreakMode = .byTruncatingTail
 
         // 局の並び: ロゴ 44x36 (角丸 3pt) + 「Ch: 番号 局名」14pt + 時刻 12.5pt。
         logoImageView.backgroundColor = AppPalette.placeholder
@@ -1938,7 +1930,9 @@ final class PlayerViewController: UIViewController {
         ])
         loadChannelLogo()
 
-        // 説明: 12pt、行間 168% 相当、色は text-darken-1。
+        // 説明: カードの中に冒頭だけ出す (12pt、行間 168% 相当、
+        // 色は text-darken-1、3行まで)。全文はカードを押して開く
+        // シートで読む (シートの中身は makeDescriptionSheetContent)。
         if let description = program.description, !description.isEmpty {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = 12 * 0.68
@@ -1948,7 +1942,7 @@ final class PlayerViewController: UIViewController {
                 .paragraphStyle: paragraph,
             ])
         }
-        descriptionLabel.numberOfLines = 0
+        descriptionLabel.numberOfLines = 3
 
         // ジャンルの印: Web 版パネルと同じく「大分類 / 中分類」の印を流して並べる。
         // 地は background-lighten-2、角丸 4pt、字は 10.5pt、内側の余白は 3pt、
@@ -1978,36 +1972,9 @@ final class PlayerViewController: UIViewController {
         statusLabel.numberOfLines = 0
         updateStatusText()
 
-        // 詳細情報の節: Web 版パネルと同じく、見出し (18pt) と本文 (12pt、
-        // 行間 168% 相当、色は text-darken-1) の組を並べる。
-        // 並びは見出しの順 (材料は辞書で届くため順序を保てない。予約詳細と同じ扱い)。
-        // 材料が無い・本文が空の節は出さない。
-        detailStack.axis = .vertical
-        detailStack.spacing = 16
-        if let detail = program.detail {
-            for heading in detail.keys.sorted() {
-                guard let body = detail[heading], !body.isEmpty else { continue }
-                let headingLabel = UILabel()
-                headingLabel.text = heading
-                headingLabel.font = .scaledSystemFont(ofSize: 18, weight: .bold)
-                headingLabel.textColor = AppPalette.text
-                headingLabel.numberOfLines = 0
-                let bodyLabel = UILabel()
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.lineSpacing = 12 * 0.68
-                bodyLabel.attributedText = NSAttributedString(string: body, attributes: [
-                    .font: UIFont.scaledSystemFont(ofSize: 12),
-                    .foregroundColor: AppPalette.metaText,
-                    .paragraphStyle: paragraph,
-                ])
-                bodyLabel.numberOfLines = 0
-                let section = UIStackView(arrangedSubviews: [headingLabel, bodyLabel])
-                section.axis = .vertical
-                section.spacing = 8
-                detailStack.addArrangedSubview(section)
-            }
-        }
-        detailStack.isHidden = detailStack.arrangedSubviews.isEmpty
+        // 詳細情報の節 (出演者など) は、説明のシートの中に説明の
+        // 全文と一緒に並べる (makeDescriptionSheetContent が組み立てる)。
+        // 情報欄そのものには出さない。
 
         // 操作の小さなボタン群 (Web 版パネルのボタンの形で直接並べる)。
         // 画質・モバイル回線向け画質・再生速度・音声のみ再生は、本家と
@@ -2059,13 +2026,27 @@ final class PlayerViewController: UIViewController {
         for button in [protectButton, mylistButton, watchedButton, sleepTimerButton,
                        prevEpisodeButton, nextEpisodeButton, sceneListButton, addBookmarkButton, digestButton, commentSearchButton,
                        nextReserveButton, seriesReserveButton, downloadButton] {
-            stylePlayerChip(button)
+            stylePlayerCapsule(button)
         }
         updateSleepTimerButton()
-        // ボタン群は Web 版パネルと同じ流し並べ: 中身なりの幅で左から並び、
-        // 収まらなければ次の行へ。横の間隔 10pt、行の間隔 16pt。
-        buttonsFlowView.horizontalSpacing = 10
-        buttonsFlowView.verticalSpacing = 16
+        // 操作の並びは、YouTube の再生画面と同じカプセル形ボタンの
+        // 横並び1行にする。入りきらない分は横スクロールで届く。
+        // ボタンの出し分け (隠す条件) は従来どおりで、隠れたボタンは
+        // 並びの側が自動で詰める。
+        actionScrollView.showsHorizontalScrollIndicator = false
+        actionScrollView.translatesAutoresizingMaskIntoConstraints = false
+        actionButtonStack.axis = .horizontal
+        actionButtonStack.spacing = 8
+        actionButtonStack.alignment = .center
+        actionButtonStack.translatesAutoresizingMaskIntoConstraints = false
+        actionScrollView.addSubview(actionButtonStack)
+        NSLayoutConstraint.activate([
+            actionButtonStack.topAnchor.constraint(equalTo: actionScrollView.contentLayoutGuide.topAnchor),
+            actionButtonStack.bottomAnchor.constraint(equalTo: actionScrollView.contentLayoutGuide.bottomAnchor),
+            actionButtonStack.leadingAnchor.constraint(equalTo: actionScrollView.contentLayoutGuide.leadingAnchor),
+            actionButtonStack.trailingAnchor.constraint(equalTo: actionScrollView.contentLayoutGuide.trailingAnchor),
+            actionButtonStack.heightAnchor.constraint(equalTo: actionScrollView.frameLayoutGuide.heightAnchor),
+        ])
         // ボタンの出し分けと並び (本家パネルの並びに合わせる):
         // マイリストに追加・(前の話・次の話)・場面一覧・しおりを追加・
         // ダイジェスト再生・コメント検索・次回を予約・シリーズ予約・
@@ -2100,27 +2081,38 @@ final class PlayerViewController: UIViewController {
             infoButtons += [watchedButton, downloadButton]
         }
         for button in infoButtons {
-            buttonsFlowView.addSubview(button)
+            actionButtonStack.addArrangedSubview(button)
         }
         refreshDownloadButton()
 
+        // パネルのカード3枚 (説明・コメント・シリーズ・Twitter)。
+        // 出し分けは従来のタブの出し分けと同じ条件で、組み直しは
+        // refreshInfoTabVisibility が担う。
+        buildDescriptionCard()
+        buildCommentCard()
+        buildSeriesCard()
+        buildTwitterCard()
+
+        // 情報欄の縦並び (YouTube の再生画面の順): 知らせ → 番組名 →
+        // 局の並び → 状態行 → ジャンル → 操作のカプセル行 → 説明
+        // カード → コメントカード → シリーズカード → Twitter カード。
         let infoStack = UIStackView(arrangedSubviews: [
-            messageLabel, infoTitleLabel, broadcasterRow, descriptionLabel, genreFlowView, statusLabel, buttonsFlowView, detailStack,
+            messageLabel, infoTitleLabel, broadcasterRow, statusLabel, genreFlowView,
+            actionScrollView, descriptionCard, commentCard, seriesCard, twitterCard,
         ])
         infoStack.axis = .vertical
         infoStack.spacing = 12
         infoStack.isLayoutMarginsRelativeArrangement = true
         infoStack.layoutMargins = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
         infoStack.translatesAutoresizingMaskIntoConstraints = false
-        // Web 版パネルの余白: 局の並びは番組名から 16pt、説明は局から 12pt、
-        // ジャンルは説明から 10pt、状態行はジャンルから 8pt、ボタン群は
-        // 状態行から 16pt、詳細の節はボタン群から 24pt。
-        infoStack.setCustomSpacing(16, after: infoTitleLabel)
-        infoStack.setCustomSpacing(12, after: broadcasterRow)
-        infoStack.setCustomSpacing(10, after: descriptionLabel)
-        infoStack.setCustomSpacing(8, after: genreFlowView)
-        infoStack.setCustomSpacing(16, after: statusLabel)
-        infoStack.setCustomSpacing(24, after: buttonsFlowView)
+        infoStack.setCustomSpacing(12, after: infoTitleLabel)
+        infoStack.setCustomSpacing(4, after: broadcasterRow)
+        infoStack.setCustomSpacing(8, after: statusLabel)
+        infoStack.setCustomSpacing(14, after: genreFlowView)
+        infoStack.setCustomSpacing(14, after: actionScrollView)
+        infoStack.setCustomSpacing(10, after: descriptionCard)
+        infoStack.setCustomSpacing(10, after: commentCard)
+        infoStack.setCustomSpacing(10, after: seriesCard)
         scrollView.addSubview(infoStack)
 
         // 映像の高さは「幅なりの 16:9」と「情報欄の最低限 (120pt) を残して収まる高さ」の
@@ -2209,15 +2201,9 @@ final class PlayerViewController: UIViewController {
         // 下寄せと全画面では映像の下端に付ける。
         infoTopPanelConstraints = [
             scrollView.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
-            commentTableView.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
-            seriesTableView.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
-            twitterPanel.topAnchor.constraint(equalTo: settingsPanel.bottomAnchor),
         ]
         infoTopVideoConstraints = [
             scrollView.topAnchor.constraint(equalTo: videoContainer.bottomAnchor),
-            commentTableView.topAnchor.constraint(equalTo: videoContainer.bottomAnchor),
-            seriesTableView.topAnchor.constraint(equalTo: videoContainer.bottomAnchor),
-            twitterPanel.topAnchor.constraint(equalTo: videoContainer.bottomAnchor),
         ]
 
         // L字画面のクロップの調整パネル。設定パネルと全く同じ枠に
@@ -2278,32 +2264,14 @@ final class PlayerViewController: UIViewController {
             controlsStackView.leadingAnchor.constraint(equalTo: controlsContainer.leadingAnchor, constant: 16),
             controlsStackView.trailingAnchor.constraint(equalTo: controlsContainer.trailingAnchor, constant: -16),
             controlsStackView.bottomAnchor.constraint(equalTo: controlsContainer.bottomAnchor, constant: -6),
-            // 情報欄のタブは画面の最下部に固定する。
-            infoTabBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            infoTabBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            infoTabBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            infoTabBar.heightAnchor.constraint(equalToConstant: 50),
             // 情報欄は、映像 (固定の出し方では開いた設定パネル) の
-            // 下からタブの上までの間を使う。上端の決まりは置き方に
+            // 下から画面の下端までの間を使う。上端の決まりは置き方に
             // 合わせて入れ替えるため、ここには入れない。
+            // パネルの中身 (コメント・シリーズ・Twitter) はシートの
+            // 中に敷くため、ここには出てこない。
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: infoTabBar.topAnchor),
-            commentTableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            commentTableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            commentTableView.bottomAnchor.constraint(equalTo: infoTabBar.topAnchor),
-            seriesTableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            seriesTableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            seriesTableView.bottomAnchor.constraint(equalTo: infoTabBar.topAnchor),
-            seriesStatusLabel.centerXAnchor.constraint(equalTo: seriesTableView.centerXAnchor),
-            seriesStatusLabel.centerYAnchor.constraint(equalTo: seriesTableView.centerYAnchor),
-            seriesStatusLabel.leadingAnchor.constraint(
-                greaterThanOrEqualTo: seriesTableView.leadingAnchor, constant: 32),
-            seriesStatusLabel.trailingAnchor.constraint(
-                lessThanOrEqualTo: seriesTableView.trailingAnchor, constant: -32),
-            twitterPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            twitterPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            twitterPanel.bottomAnchor.constraint(equalTo: infoTabBar.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             infoStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             infoStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
             infoStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
@@ -2570,7 +2538,7 @@ final class PlayerViewController: UIViewController {
             do {
                 try await APIClient.shared.markWatched(videoID: program.id, duration: program.duration)
                 self.watchedButton.isHidden = true
-                self.buttonsFlowView.setNeedsLayout()
+                self.actionButtonStack.setNeedsLayout()
                 self.messageLabel.text = "視聴済みにしました。一覧に戻ると表示が更新されます。"
             } catch {
                 self.messageLabel.text = "視聴済みにできませんでした。"
@@ -2658,6 +2626,8 @@ final class PlayerViewController: UIViewController {
         }
         statusLabel.text = lines.isEmpty ? nil : lines.joined(separator: "\n")
         statusLabel.isHidden = statusLabel.text == nil
+        // コメントカードの件数も同じ材料で追いつかせる。
+        updateCommentCardPreview()
     }
 
     /// コメント表示の切り替え。設定は端末に保存し、次回も同じ状態で始める
@@ -2738,66 +2708,11 @@ final class PlayerViewController: UIViewController {
         }
     }
 
-    // MARK: - 情報欄のタブとコメント一覧
+    // MARK: - 情報欄のパネル (カードとシート)
 
-    /// 情報欄のタブボタンの中身 (絵の上に文字の縦並び、Web 版パネル下部の
-    /// ナビと同じ形) を作る。
-    private func buildInfoTabButton(_ button: RippleButton, iconView: UIImageView, titleLabel: UILabel,
-                                    selectionBackground: UIView,
-                                    assetName: String, fallbackSymbol: String,
-                                    title: String, action: Selector) {
-        // 選択中のタブの後ろに敷く地 (Web 版 Panel.vue のスマホ縦の
-        // 指定: ボタンの箱 幅 77px・高さ 38px・角丸 5px、地 #5B2D3C)。
-        // 選択中だけ出す (出し分けは updateInfoTabButtons)。
-        selectionBackground.backgroundColor = AppPalette.panelTabSelection
-        selectionBackground.layer.cornerRadius = 5
-        selectionBackground.isHidden = true
-        selectionBackground.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(selectionBackground)
-        // 絵は本家のパネルのタブと同じ絵を同梱素材から出す
-        // (大きさは従来のまま)。
-        iconView.image = UIImage.bundledTemplateIcon(
-            named: assetName, pointSize: 19, fallbackSystemName: fallbackSymbol)
-        iconView.contentMode = .scaleAspectFit
-        titleLabel.text = title
-        titleLabel.font = .scaledSystemFont(ofSize: 10.5)
-        titleLabel.textAlignment = .center
-        let stack = UIStackView(arrangedSubviews: [iconView, titleLabel])
-        stack.axis = .vertical
-        stack.spacing = 2
-        stack.alignment = .center
-        stack.isUserInteractionEnabled = false
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(stack)
-        NSLayoutConstraint.activate([
-            selectionBackground.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-            selectionBackground.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            selectionBackground.widthAnchor.constraint(equalToConstant: 77),
-            selectionBackground.heightAnchor.constraint(equalToConstant: 38),
-            stack.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-        ])
-        button.addTarget(self, action: action, for: .touchUpInside)
-    }
-
-    /// タブごとのボタン一式 (並びの組み直しと色の付け直しで使う)。
-    private func infoTabParts(_ tab: InfoTab)
-        -> (button: RippleButton, iconView: UIImageView, titleLabel: UILabel, selectionBackground: UIView) {
-        switch tab {
-        case .info:
-            return (infoTabButton, infoTabIconView, infoTabTitleLabel, infoTabSelectionBackground)
-        case .series:
-            return (seriesTabButton, seriesTabIconView, seriesTabTitleLabel, seriesTabSelectionBackground)
-        case .comment:
-            return (commentTabButton, commentTabIconView, commentTabTitleLabel, commentTabSelectionBackground)
-        case .twitter:
-            return (twitterTabButton, twitterTabIconView, twitterTabTitleLabel, twitterTabSelectionBackground)
-        }
-    }
-
-    /// タブを設定の出し分けで出すかどうか。番組情報はパネルの
-    /// 土台として常に出す。追加タブ (シリーズ・Twitter) は、
-    /// 段階的な公開の解放が済んだ端末でのみ出す。
+    /// パネルを設定の出し分けで出すかどうか。番組情報は土台として
+    /// 常に出す。追加パネル (シリーズ・Twitter) は、段階的な公開の
+    /// 解放が済んだ端末でのみ出す (従来のタブの出し分けと同じ)。
     private func isInfoTabVisible(_ tab: InfoTab) -> Bool {
         switch tab {
         case .info: return true
@@ -2809,46 +2724,197 @@ final class PlayerViewController: UIViewController {
         }
     }
 
-    /// タブの並びを、実物があるタブ × 設定の出し分けで組み直す。
-    /// 選択中のタブが隠れたら、番組情報に倒す (番組情報は常に出る)。
+    /// パネルのカードの出し分けを、設定の出し分けに合わせ直す。
+    /// 選択中のパネルが隠れたら、開いているシートを閉じて番組情報に
+    /// 倒す (番組情報は常に出る)。
     private func refreshInfoTabVisibility() {
-        for arranged in infoTabStack.arrangedSubviews {
-            infoTabStack.removeArrangedSubview(arranged)
-            arranged.removeFromSuperview()
-        }
-        for tab in availableInfoTabs where isInfoTabVisible(tab) {
-            infoTabStack.addArrangedSubview(infoTabParts(tab).button)
-        }
+        commentCard.isHidden = !isInfoTabVisible(.comment)
+        seriesCard.isHidden = !isInfoTabVisible(.series)
+        twitterCard.isHidden = !isInfoTabVisible(.twitter)
         if !availableInfoTabs.contains(selectedInfoTab) || !isInfoTabVisible(selectedInfoTab) {
+            if openPanel == selectedInfoTab {
+                closePanelSheetIfNeeded()
+            }
             selectedInfoTab = .info
         }
-        updateInfoTabButtons()
     }
 
-    /// タブの色と地を選択状態に合わせる (選択中は primary の色と
-    /// 地 #5B2D3C、他は通常の文字色で地なし。Web 版パネルのナビと同じ)。
-    private func updateInfoTabButtons() {
-        for tab in availableInfoTabs {
-            let parts = infoTabParts(tab)
-            let color = tab == selectedInfoTab ? AppPalette.accent : AppPalette.text
-            parts.iconView.tintColor = color
-            parts.titleLabel.textColor = color
-            parts.selectionBackground.isHidden = tab != selectedInfoTab
+    /// パネルのカードの土台 (地は面の色、角丸 12、内側の余白 12)。
+    /// 頭の行 (題名＋任意の控え＋右端の矢印) と、その下の補助の行を
+    /// 並べる。押したときの行き先は action で受ける。
+    private func buildPanelCard(_ card: UIView, title: String,
+                                accessoryLabel: UILabel?, subLabel: UILabel?,
+                                action: Selector) {
+        card.backgroundColor = AppPalette.panel
+        card.layer.cornerRadius = 12
+        card.clipsToBounds = true
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = AppPalette.text
+        let chevron = UIImageView(image: UIImage(
+            systemName: "chevron.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
+        chevron.tintColor = AppPalette.metaText
+        chevron.contentMode = .scaleAspectFit
+        var headerParts: [UIView] = [titleLabel]
+        if let accessoryLabel {
+            headerParts.append(accessoryLabel)
         }
+        headerParts.append(UIView())
+        headerParts.append(chevron)
+        let header = UIStackView(arrangedSubviews: headerParts)
+        header.axis = .horizontal
+        header.spacing = 6
+        header.alignment = .center
+        var rows: [UIView] = [header]
+        if let subLabel {
+            rows.append(subLabel)
+        }
+        let stack = UIStackView(arrangedSubviews: rows)
+        stack.axis = .vertical
+        stack.spacing = 6
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+        ])
+        card.addGestureRecognizer(UITapGestureRecognizer(target: self, action: action))
+        card.isAccessibilityElement = true
+        card.accessibilityTraits = .button
+        card.accessibilityLabel = title
     }
 
-    @objc private func selectInfoTab() { applyInfoTab(.info) }
+    /// 説明カード。頭の行 (「説明」＋矢印) の下に、説明の冒頭
+    /// (descriptionLabel、3行まで) を出す。材料が無ければ (説明も
+    /// 詳細も無い) カードごと出さない。説明が無く詳細だけあるときは、
+    /// 冒頭の代わりに案内の文を出す。
+    private func buildDescriptionCard() {
+        let headerLabel = UILabel()
+        headerLabel.text = "説明"
+        headerLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
+        headerLabel.textColor = AppPalette.text
+        let chevron = UIImageView(image: UIImage(
+            systemName: "chevron.right",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
+        chevron.tintColor = AppPalette.metaText
+        chevron.contentMode = .scaleAspectFit
+        let header = UIStackView(arrangedSubviews: [headerLabel, UIView(), chevron])
+        header.axis = .horizontal
+        header.alignment = .center
+        let stack = UIStackView(arrangedSubviews: [header, descriptionLabel])
+        stack.axis = .vertical
+        stack.spacing = 6
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        descriptionCard.backgroundColor = AppPalette.panel
+        descriptionCard.layer.cornerRadius = 12
+        descriptionCard.clipsToBounds = true
+        descriptionCard.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: descriptionCard.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: descriptionCard.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: descriptionCard.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: descriptionCard.trailingAnchor),
+        ])
+        let hasDescription = !(program.description?.isEmpty ?? true)
+        let hasDetail = program.detail?.contains { !$0.value.isEmpty } ?? false
+        descriptionCard.isHidden = !hasDescription && !hasDetail
+        if !hasDescription {
+            descriptionLabel.text = "タップで詳細を表示"
+            descriptionLabel.font = .scaledSystemFont(ofSize: 12)
+            descriptionLabel.textColor = AppPalette.metaText
+        }
+        descriptionCard.addGestureRecognizer(
+            UITapGestureRecognizer(target: self, action: #selector(openDescriptionSheet)))
+        descriptionCard.isAccessibilityElement = true
+        descriptionCard.accessibilityTraits = .button
+        descriptionCard.accessibilityLabel = "説明"
+    }
 
-    @objc private func selectSeriesTab() { applyInfoTab(.series) }
+    /// コメントカード。件数と、先頭のコメント (無ければ取得の状態) を出す。
+    private func buildCommentCard() {
+        commentCardCountLabel.font = .scaledSystemFont(ofSize: 15)
+        commentCardCountLabel.textColor = AppPalette.metaText
+        commentPreviewLabel.font = .scaledSystemFont(ofSize: 13)
+        commentPreviewLabel.textColor = AppPalette.metaText
+        commentPreviewLabel.numberOfLines = 1
+        commentPreviewLabel.lineBreakMode = .byTruncatingTail
+        buildPanelCard(commentCard, title: "コメント",
+                       accessoryLabel: commentCardCountLabel,
+                       subLabel: commentPreviewLabel,
+                       action: #selector(openCommentPanel))
+        commentCard.isHidden = !isInfoTabVisible(.comment)
+        updateCommentCardPreview()
+    }
 
-    @objc private func selectCommentTab() { applyInfoTab(.comment) }
+    /// シリーズカード。補助の行には、取得できたらシリーズの題名を出す。
+    private func buildSeriesCard() {
+        seriesCardSubLabel.text = "同じシリーズの録画"
+        seriesCardSubLabel.font = .scaledSystemFont(ofSize: 13)
+        seriesCardSubLabel.textColor = AppPalette.metaText
+        seriesCardSubLabel.numberOfLines = 1
+        seriesCardSubLabel.lineBreakMode = .byTruncatingTail
+        buildPanelCard(seriesCard, title: "シリーズ",
+                       accessoryLabel: nil,
+                       subLabel: seriesCardSubLabel,
+                       action: #selector(openSeriesPanel))
+        seriesCard.isHidden = !isInfoTabVisible(.series)
+    }
 
-    @objc private func selectTwitterTab() { applyInfoTab(.twitter) }
+    /// Twitter カード。
+    private func buildTwitterCard() {
+        let subLabel = UILabel()
+        subLabel.text = "投稿とタイムライン"
+        subLabel.font = .scaledSystemFont(ofSize: 13)
+        subLabel.textColor = AppPalette.metaText
+        subLabel.numberOfLines = 1
+        buildPanelCard(twitterCard, title: "Twitter",
+                       accessoryLabel: nil,
+                       subLabel: subLabel,
+                       action: #selector(openTwitterPanel))
+        twitterCard.isHidden = !isInfoTabVisible(.twitter)
+    }
 
-    /// 情報欄のタブを切り替える。切り替えの状態は利用者設定に保存し、
+    /// コメントカードの件数と冒頭を、取得の状態に合わせて出し直す。
+    /// シートが作られていたら、題名の件数も追いつかせる。
+    private func updateCommentCardPreview() {
+        commentCardCountLabel.text = commentCount.map { "\($0)" }
+        if let first = jikkyoComments.first {
+            commentPreviewLabel.text = first.text
+        } else {
+            switch jikkyoLoadState {
+            case .loading:
+                commentPreviewLabel.text = "コメントを取得しています…"
+            case .failed:
+                commentPreviewLabel.text = "コメントを取得できませんでした"
+            case .loaded:
+                commentPreviewLabel.text = "コメントはありません"
+            }
+        }
+        commentSheet?.updateTitle(commentCount.map { "コメント \($0)" } ?? "コメント")
+    }
+
+    @objc private func openCommentPanel() { applyInfoTab(.comment) }
+
+    @objc private func openSeriesPanel() { applyInfoTab(.series) }
+
+    @objc private func openTwitterPanel() { applyInfoTab(.twitter) }
+
+    /// パネルを切り替える。切り替えの状態は利用者設定に保存し、
     /// 次に開いたとき (と Web 版) に引き継ぐ (生放送側と同じ扱い)。
-    /// コメントを開いたときは、その時点の再生位置のコメントが見える
-    /// よう追随し直す。
+    /// 番組情報以外はシートで開き、シートが閉じられたら番組情報に
+    /// 戻る (panelSheetDidDismiss)。コメントを開いたときは、シートが
+    /// 出終わった時点で、その時点の再生位置のコメントが見えるよう
+    /// 追随し直す (シート側の onDidAppear)。
     private func applyInfoTab(_ tab: InfoTab, save: Bool = true) {
         selectedInfoTab = tab
         if save {
@@ -2858,25 +2924,176 @@ final class PlayerViewController: UIViewController {
                 SyncedSettingsStore.shared.update(settings)
             }
         }
-        scrollView.isHidden = tab != .info
-        seriesTableView.isHidden = tab != .series
-        seriesStatusLabel.isHidden = tab != .series || seriesLoadState == .loaded
-        commentTableView.isHidden = tab != .comment
-        twitterPanel.isHidden = tab != .twitter
-        twitterPanel.setActive(tab == .twitter)
-        updateInfoTabButtons()
-        if tab == .series {
+        switch tab {
+        case .info:
+            closePanelSheetIfNeeded()
+        case .series:
             loadSeriesIfNeeded()
-        }
-        if tab == .comment {
+            presentPanelSheet(for: .series)
+        case .comment:
             commentFollowIndex = -1
             commentListManualScrollAt = nil
-            // 表のレイアウトが確定してから追随させる (確定前だと位置が合わない)。
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.selectedInfoTab == .comment else { return }
+            presentPanelSheet(for: .comment)
+        case .twitter:
+            presentPanelSheet(for: .twitter)
+        }
+    }
+
+    /// パネルのシート (使うときに作って使い回す)。中身のビューは
+    /// ここで初めてシートへ移る。
+    private func panelSheet(for tab: InfoTab) -> PlayerPanelSheetViewController? {
+        switch tab {
+        case .info:
+            return nil
+        case .comment:
+            if let commentSheet { return commentSheet }
+            let sheet = PlayerPanelSheetViewController(
+                title: commentCount.map { "コメント \($0)" } ?? "コメント",
+                contentView: commentTableView)
+            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .comment) }
+            sheet.onDidAppear = { [weak self] in
+                guard let self, self.openPanel == .comment else { return }
                 self.updateCommentListFollow(current: self.currentPosition(), force: true)
             }
+            commentSheet = sheet
+            return sheet
+        case .series:
+            if let seriesSheet { return seriesSheet }
+            let sheet = PlayerPanelSheetViewController(
+                title: seriesTabSeriesTitle ?? "シリーズ",
+                contentView: seriesContainer)
+            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .series) }
+            seriesSheet = sheet
+            return sheet
+        case .twitter:
+            if let twitterSheet { return twitterSheet }
+            let sheet = PlayerPanelSheetViewController(
+                title: "Twitter", contentView: twitterPanel)
+            sheet.onDidDismiss = { [weak self] in self?.panelSheetDidDismiss(for: .twitter) }
+            twitterSheet = sheet
+            return sheet
         }
+    }
+
+    /// パネルのシートを開く。全画面・小さい窓の間と、別の表示が
+    /// 重なっているときは開かない (開いたまま小窓化するような
+    /// 破綻を避けるため)。
+    private func presentPanelSheet(for tab: InfoTab) {
+        guard openPanel != tab, let sheet = panelSheet(for: tab) else { return }
+        guard !isFullscreen, !miniPlayerIsMiniAppearance,
+              presentedViewController == nil else { return }
+        openPanel = tab
+        if tab == .twitter {
+            twitterPanel.setActive(true)
+        }
+        present(sheet, animated: true)
+    }
+
+    /// 開いているパネルのシートを閉じる (番組情報へ戻すとき)。
+    private func closePanelSheetIfNeeded() {
+        guard let panel = openPanel else { return }
+        openPanel = nil
+        if panel == .twitter {
+            twitterPanel.setActive(false)
+        }
+        switch panel {
+        case .comment: commentSheet?.dismiss(animated: true)
+        case .series: seriesSheet?.dismiss(animated: true)
+        case .twitter: twitterSheet?.dismiss(animated: true)
+        case .info: break
+        }
+    }
+
+    /// シートが利用者の操作 (×・下スワイプ) で閉じられたとき。
+    /// 選択中のパネルを番組情報へ戻す (保存も従来のタブ切り替えと
+    /// 同じ扱いにする)。
+    private func panelSheetDidDismiss(for tab: InfoTab) {
+        guard openPanel == tab else { return }
+        openPanel = nil
+        if tab == .twitter {
+            twitterPanel.setActive(false)
+        }
+        if selectedInfoTab == tab {
+            applyInfoTab(.info)
+        }
+    }
+
+    /// 説明のシートを開く。番組名・説明の全文・詳細の節を、中の
+    /// スクロールに並べる。
+    @objc private func openDescriptionSheet() {
+        guard !isFullscreen, !miniPlayerIsMiniAppearance,
+              presentedViewController == nil else { return }
+        if descriptionSheet == nil {
+            descriptionSheet = PlayerPanelSheetViewController(
+                title: "説明", contentView: makeDescriptionSheetContent())
+        }
+        guard let descriptionSheet else { return }
+        present(descriptionSheet, animated: true)
+    }
+
+    /// 説明のシートの中身 (番組名 → 説明の全文 → 詳細の節)。
+    /// 詳細の節は、見出し (18pt) と本文 (12pt、行間 168% 相当) の組で、
+    /// 並びは見出しの順 (材料は辞書で届くため順序を保てない。
+    /// 予約詳細と同じ扱い)。材料が無い・本文が空の節は出さない。
+    private func makeDescriptionSheetContent() -> UIView {
+        let sheetScrollView = UIScrollView()
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 4, left: 20, bottom: 28, right: 20)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        sheetScrollView.addSubview(stack)
+        let titleLabel = UILabel()
+        titleLabel.font = .scaledSystemFont(ofSize: 17, weight: .bold)
+        titleLabel.attributedText = decoratedProgramTitle(
+            program.title, font: titleLabel.font, textColor: AppPalette.text,
+            lineHeightMultiple: 1.45)
+        titleLabel.numberOfLines = 0
+        stack.addArrangedSubview(titleLabel)
+        if let description = program.description, !description.isEmpty {
+            let bodyLabel = UILabel()
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 12 * 0.68
+            bodyLabel.attributedText = NSAttributedString(string: description, attributes: [
+                .font: UIFont.scaledSystemFont(ofSize: 12),
+                .foregroundColor: AppPalette.metaText,
+                .paragraphStyle: paragraph,
+            ])
+            bodyLabel.numberOfLines = 0
+            stack.addArrangedSubview(bodyLabel)
+        }
+        if let detail = program.detail {
+            for heading in detail.keys.sorted() {
+                guard let body = detail[heading], !body.isEmpty else { continue }
+                let headingLabel = UILabel()
+                headingLabel.text = heading
+                headingLabel.font = .scaledSystemFont(ofSize: 18, weight: .bold)
+                headingLabel.textColor = AppPalette.text
+                headingLabel.numberOfLines = 0
+                let bodyLabel = UILabel()
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = 12 * 0.68
+                bodyLabel.attributedText = NSAttributedString(string: body, attributes: [
+                    .font: UIFont.scaledSystemFont(ofSize: 12),
+                    .foregroundColor: AppPalette.metaText,
+                    .paragraphStyle: paragraph,
+                ])
+                bodyLabel.numberOfLines = 0
+                let section = UIStackView(arrangedSubviews: [headingLabel, bodyLabel])
+                section.axis = .vertical
+                section.spacing = 8
+                stack.addArrangedSubview(section)
+            }
+        }
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: sheetScrollView.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: sheetScrollView.contentLayoutGuide.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: sheetScrollView.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: sheetScrollView.contentLayoutGuide.trailingAnchor),
+            stack.widthAnchor.constraint(equalTo: sheetScrollView.frameLayoutGuide.widthAnchor),
+        ])
+        return sheetScrollView
     }
 
     // MARK: シリーズタブ
@@ -2925,6 +3142,9 @@ final class PlayerViewController: UIViewController {
             self.seriesLoadState = .loaded
             self.seriesTableView.reloadData()
             self.updateSeriesStatus()
+            // カードの補助の行とシートの題名にも題名を反映する。
+            self.seriesCardSubLabel.text = series.title
+            self.seriesSheet?.updateTitle(series.title)
         }
     }
 
@@ -2941,8 +3161,9 @@ final class PlayerViewController: UIViewController {
             seriesStatusLabel.text = seriesPrograms.isEmpty
                 ? "このシリーズの録画はまだありません。" : nil
         }
-        seriesStatusLabel.isHidden = selectedInfoTab != .series
-            || (seriesLoadState == .loaded && !seriesPrograms.isEmpty)
+        // 状態の文字はシートの中の表に重なるため、シートが開いて
+        // いるかどうかは出し分けに関係しない (閉じていれば見えない)。
+        seriesStatusLabel.isHidden = seriesLoadState == .loaded && !seriesPrograms.isEmpty
     }
 
     /// シリーズ一覧のサムネイルを取る。取れたら、その録画を出して
@@ -2983,6 +3204,9 @@ final class PlayerViewController: UIViewController {
     /// コメント一覧の空表示を、取得の状態に合わせて出し分ける
     /// (Web 版コメントパネルの案内の文に合わせる)。
     private func updateCommentEmptyState() {
+        // 取得の状態が変わる経路はここを通るため、コメントカードの
+        // 表示も合わせて追いつかせる。
+        updateCommentCardPreview()
         guard jikkyoComments.isEmpty else {
             commentTableView.backgroundView = nil
             return
@@ -3012,7 +3236,7 @@ final class PlayerViewController: UIViewController {
     /// 過ぎた最後のコメントが一覧の下端に来るよう、自動でスクロールする)。
     /// 利用者が手でスクロールしている間と、その後しばらくは動かさない。
     private func updateCommentListFollow(current: Double, force: Bool = false) {
-        guard selectedInfoTab == .comment, !jikkyoComments.isEmpty,
+        guard openPanel == .comment, !jikkyoComments.isEmpty,
               commentTableView.bounds.height > 0,
               !commentTableView.isDragging, !commentTableView.isDecelerating else { return }
         if !force, let manualAt = commentListManualScrollAt,
@@ -3071,7 +3295,7 @@ final class PlayerViewController: UIViewController {
             messageLabel.text = "おやすみタイマーをオフにしました"
         }
         updateSleepTimerButton()
-        buttonsFlowView.setNeedsLayout()
+        actionButtonStack.setNeedsLayout()
         refreshSettingsPanelRows()
     }
 
@@ -3120,7 +3344,7 @@ final class PlayerViewController: UIViewController {
             sleepTimerRemainingSeconds = remaining
         }
         updateSleepTimerButton()
-        buttonsFlowView.setNeedsLayout()
+        actionButtonStack.setNeedsLayout()
     }
 
     private func stopSleepTimerTicker() {
@@ -3200,7 +3424,7 @@ final class PlayerViewController: UIViewController {
                 let next = try await APIClient.shared.toggleProtection(videoID: program.id)
                 self.currentProtected = next
                 self.protectButton.setTitle(next ? "保護を外す" : "保護する", for: .normal)
-                self.buttonsFlowView.setNeedsLayout()
+                self.actionButtonStack.setNeedsLayout()
                 self.messageLabel.text = next ? "保護しました。" : "保護を外しました。"
             } catch let error as APIError {
                 self.messageLabel.text = error.protectionFailureMessage
@@ -5086,7 +5310,7 @@ final class PlayerViewController: UIViewController {
             self.nextEpisodeID = latest.next_episode_id
             self.prevEpisodeButton.isHidden = latest.previous_episode_id == nil
             self.nextEpisodeButton.isHidden = latest.next_episode_id == nil
-            self.buttonsFlowView.setNeedsLayout()
+            self.actionButtonStack.setNeedsLayout()
         }
     }
 
@@ -5325,7 +5549,7 @@ final class PlayerViewController: UIViewController {
         updateExcitementStripVisibility()
         if !segments.isEmpty {
             digestButton.isHidden = false
-            buttonsFlowView.setNeedsLayout()
+            actionButtonStack.setNeedsLayout()
         }
     }
 
@@ -5360,7 +5584,7 @@ final class PlayerViewController: UIViewController {
             digestButton.backgroundColor = AppPalette.panel
             digestButton.setTitleColor(AppPalette.metaText, for: .normal)
         }
-        buttonsFlowView.setNeedsLayout()
+        actionButtonStack.setNeedsLayout()
     }
 
     /// ダイジェスト再生の見張り (Web 版と同じく 300ミリ秒に間引く)。
@@ -6122,12 +6346,11 @@ final class PlayerViewController: UIViewController {
         guard !isFullscreen else { return }
         isFullscreen = true
         navigationController?.setNavigationBarHidden(true, animated: true)
-        infoTabBar.isHidden = true
+        // パネルのシートが開いていたら閉じる (全画面では情報欄は
+        // 出さない。パネル類はシートの中にあるため、隠す対象は
+        // 情報欄のスクロールだけ)。
+        closePanelSheetIfNeeded()
         scrollView.isHidden = true
-        commentTableView.isHidden = true
-        seriesTableView.isHidden = true
-        seriesStatusLabel.isHidden = true
-        twitterPanel.isHidden = true
         videoContainerTopConstraint?.isActive = false
         videoHeightConstraint?.isActive = false
         NSLayoutConstraint.activate(videoContainerFullscreenConstraints)
@@ -6159,13 +6382,8 @@ final class PlayerViewController: UIViewController {
         guard isFullscreen else { return }
         isFullscreen = false
         navigationController?.setNavigationBarHidden(false, animated: true)
-        infoTabBar.isHidden = false
-        scrollView.isHidden = selectedInfoTab != .info
-        seriesTableView.isHidden = selectedInfoTab != .series
-        seriesStatusLabel.isHidden = selectedInfoTab != .series
-            || seriesLoadState == .loaded
-        commentTableView.isHidden = selectedInfoTab != .comment
-        twitterPanel.isHidden = selectedInfoTab != .twitter
+        // 情報欄は常に出す (パネル類はシートの中にある)。
+        scrollView.isHidden = false
         NSLayoutConstraint.deactivate(videoContainerFullscreenConstraints)
         videoContainerTopConstraint?.isActive = true
         videoHeightConstraint?.isActive = true
@@ -6777,10 +6995,22 @@ extension PlayerViewController {
             playerNoticeDismissWork?.cancel()
             playerNoticeDismissWork = nil
             playerNoticeView.alpha = 0
+            // パネルや説明のシートが開いたまま小さい窓になると、シートが
+            // 小さい窓の上に残って破綻するため、先に閉じる。選択中の
+            // パネルは番組情報へ戻す (保存はしない。小窓化のたびに
+            // 既定が書き換わらないように)。
+            if presentedViewController is PlayerPanelSheetViewController {
+                if openPanel == .twitter {
+                    twitterPanel.setActive(false)
+                }
+                openPanel = nil
+                selectedInfoTab = .info
+                presentedViewController?.dismiss(animated: false)
+            }
+            // 情報欄は丸ごと隠す (パネル類はシートの中にあるため、
+            // 隠す対象は情報欄のスクロールだけ)。
             miniPlayerOverlayHiddenStates = [
-                reelBadgeView, autoplayCard,
-                scrollView, commentTableView, seriesTableView, seriesStatusLabel,
-                twitterPanel, infoTabBar,
+                reelBadgeView, autoplayCard, scrollView,
             ].map { (view: $0, wasHidden: $0.isHidden) }
             for entry in miniPlayerOverlayHiddenStates {
                 entry.view.isHidden = true
