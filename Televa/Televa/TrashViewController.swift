@@ -306,7 +306,9 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         // 一覧表示のときだけ (グリッドではタップで付け外しする)。
         gridLayout.minimumInteritemSpacing = 12
         gridLayout.minimumLineSpacing = 12
-        gridLayout.sectionInset = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        // 左右の余白 (8) と行の間隔 (12) は、一覧表示のカードと
+        // そろえる (録画一覧と同じ)。
+        gridLayout.sectionInset = UIEdgeInsets(top: 12, left: 8, bottom: 12, right: 8)
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.register(

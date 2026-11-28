@@ -552,7 +552,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // 入れ物 (CollectionHostView) に載せてテーブルと共用する。
         gridLayout.minimumInteritemSpacing = 12
         gridLayout.minimumLineSpacing = 12
-        gridLayout.sectionInset = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        // 左右の余白 (8) と行の間隔 (12) は、一覧表示のカードと
+        // そろえる (切り替えてもカードの左右端と間隔が動かない)。
+        gridLayout.sectionInset = UIEdgeInsets(top: 12, left: 8, bottom: 12, right: 8)
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.register(VideoGridCell.self, forCellWithReuseIdentifier: VideoGridCell.reuseID)

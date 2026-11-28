@@ -923,7 +923,8 @@ final class EntryButtonView: UIControl {
         // (24px 四方) に縮める。表紙の面自体は出さない。
         let coverWidth: CGFloat = style == .info ? 24 : 118
         let coverHeight: CGFloat = style == .info ? 24 : 66
-        let coverInset: CGFloat = style == .info ? 16 : 12
+        // 左端の位置は、表紙のある行と情報だけの行でそろえる。
+        let coverInset: CGFloat = 12
         let textSpacing: CGFloat = style == .info ? 12 : 14
         NSLayoutConstraint.activate([
             backgroundView.topAnchor.constraint(equalTo: topAnchor),
