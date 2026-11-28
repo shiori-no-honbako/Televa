@@ -294,6 +294,17 @@ final class MiniPlayerOverlayController: NSObject {
         }
     }
 
+    /// 別の再生 (生放送など) が開かれるときに、いまの再生を
+    /// その場で止めて片付ける。再生は常に1つだけにそろえるため、
+    /// 生放送の再生画面が開く経路から呼ばれる。閉じる動きは
+    /// 付けない (新しい再生画面の上に、小さい窓の残像が
+    /// 浮いたままにならないように)。片付けた後に小さい窓が
+    /// 復活することもない (中身を外してしまうため)。
+    func closeSession() {
+        guard isActive else { return }
+        removeSession()
+    }
+
     /// 入れ物の中身を外す (アニメーションなし)。
     private func removeSession() {
         cancelMiniChromeFade()
@@ -1116,6 +1127,12 @@ extension MainTabBarController {
     /// 録画の再生画面を、常駐の入れ物で開く。
     func presentRecordedPlayer(_ player: PlayerViewController) {
         miniPlayerOverlay.present(player: player, host: self)
+    }
+
+    /// 小さい窓で残っている録画の再生を止めて片付ける。
+    /// 生放送など、別の再生を開くときに呼ぶ (再生は常に1つだけ)。
+    func closeMiniPlayerSession() {
+        miniPlayerOverlay.closeSession()
     }
 }
 

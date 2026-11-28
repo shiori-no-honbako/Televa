@@ -333,6 +333,12 @@ final class LivePlayerViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // 再生は常に1つだけにそろえる。録画の小さい窓が残って
+        // いたら、この画面が開く時点で止めて片付ける (小さい窓が
+        // この画面の上に浮いたまま、再生が2つ重なって見えるのを
+        // 防ぐ)。生放送を開く経路はすべてこの画面を通るため、
+        // ここで一括して片付ける。
+        mainTabBarController?.closeMiniPlayerSession()
         view.backgroundColor = AppPalette.background
         // 生放送の文字スーパーは、字幕の設定のテレビ側の項目に従う
         // (Web 版の生放送の扱いと同じ)。
