@@ -16,6 +16,13 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     private let conditionsButton = RippleButton()
     private let statusLabel = UILabel()
     private let refreshControl = UIRefreshControl()
+    /// 予約一覧と録画結果の切り替え (録画結果の入口は、録画一覧の
+    /// 上からこのタブへ移した)。録画結果が使える (拡張オプションの
+    /// トグルがオン) ときだけ出す。
+    private let modeSwitch = UISegmentedControl(items: ["予約一覧", "録画結果"])
+    private let switcherRow = UIView()
+    /// 埋め込む録画結果の画面 (初めて切り替えたときに作る)。
+    private var resultsViewController: RecordingResultsViewController?
 
     /// 表示中の予約 (並び替え済み)。
     private var reservations: [Reservation] = []
@@ -114,14 +121,34 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         ])
         listHeaderView.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: headerHeight)
 
-        // ロゴ帯と見出し行は一覧と一緒に流れる (Web 版のスマホ表示と同じ)。
+        // 上部 (ロゴ帯 + 切り替え) は固定にする。切り替えを常時
+        // 届く場所に置くためで、見出し行は従来どおり一覧と一緒に流れる。
+        headerView.translatesAutoresizingMaskIntoConstraints = false
+        modeSwitch.selectedSegmentIndex = 0
+        modeSwitch.addTarget(self, action: #selector(modeSwitchChanged), for: .valueChanged)
+        modeSwitch.translatesAutoresizingMaskIntoConstraints = false
+        switcherRow.addSubview(modeSwitch)
+        switcherRow.isHidden = !AppEdition.recordingResultsEnabled
+        let topStack = UIStackView(arrangedSubviews: [headerView, switcherRow])
+        topStack.axis = .vertical
+        topStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(topStack)
+        NSLayoutConstraint.activate([
+            topStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            topStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerView.heightAnchor.constraint(equalToConstant: SPHeaderView.height),
+            modeSwitch.topAnchor.constraint(equalTo: switcherRow.topAnchor, constant: 8),
+            modeSwitch.bottomAnchor.constraint(equalTo: switcherRow.bottomAnchor, constant: -8),
+            modeSwitch.leadingAnchor.constraint(equalTo: switcherRow.leadingAnchor, constant: 16),
+            modeSwitch.trailingAnchor.constraint(equalTo: switcherRow.trailingAnchor, constant: -16),
+        ])
+
         let tableHeader = UIView(
             frame: CGRect(x: 0, y: 0, width: view.bounds.width,
-                          height: SPHeaderView.height + listHeaderView.frame.height))
-        headerView.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: SPHeaderView.height)
+                          height: listHeaderView.frame.height))
         listHeaderView.frame = CGRect(
-            x: 0, y: SPHeaderView.height, width: view.bounds.width, height: listHeaderView.frame.height)
-        tableHeader.addSubview(headerView)
+            x: 0, y: 0, width: view.bounds.width, height: listHeaderView.frame.height)
         tableHeader.addSubview(listHeaderView)
 
         tableView.dataSource = self
@@ -149,7 +176,7 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         view.addSubview(statusLabel)
 
         NSLayoutConstraint.activate([
-            tableView.topAnchor.constraint(equalTo: view.topAnchor),
+            tableView.topAnchor.constraint(equalTo: topStack.bottomAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             // 下端はセーフエリアの下端に留める (録画一覧と同じ。
@@ -160,6 +187,42 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
             statusLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
             statusLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
         ])
+    }
+
+    /// 予約一覧と録画結果の切り替え。録画結果は、このタブの中に
+    /// 埋め込んだ録画結果の画面と入れ替えて出す (開く先の中身は
+    /// 従来の録画結果の画面そのまま)。
+    @objc private func modeSwitchChanged() {
+        if modeSwitch.selectedSegmentIndex == 1 {
+            let results = ensureResultsViewController()
+            results.view.isHidden = false
+            tableView.isHidden = true
+            statusLabel.isHidden = true
+            results.reloadForTabDisplay()
+        } else {
+            resultsViewController?.view.isHidden = true
+            tableView.isHidden = false
+            load()
+        }
+    }
+
+    /// 録画結果の画面を子として用意する (初めて切り替えたときだけ作る)。
+    private func ensureResultsViewController() -> RecordingResultsViewController {
+        if let resultsViewController { return resultsViewController }
+        let results = RecordingResultsViewController()
+        results.isEmbeddedInTab = true
+        addChild(results)
+        results.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(results.view)
+        NSLayoutConstraint.activate([
+            results.view.topAnchor.constraint(equalTo: tableView.topAnchor),
+            results.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            results.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            results.view.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+        ])
+        results.didMove(toParent: self)
+        resultsViewController = results
+        return results
     }
 
     override func viewWillAppear(_ animated: Bool) {

@@ -25,6 +25,11 @@ final class RecordingResultsViewController: UIViewController, UITableViewDataSou
     /// (離れたあとに遅れて届いた結果で画面が開かないため)。
     private var screenGeneration = 0
 
+    /// 録画予約タブの中に埋め込まれているか。埋め込みのときは
+    /// 自前の見出し帯 (戻るボタン付き) を出さず、一覧を画面の
+    /// 上端から始める。子として追加する前に設定すること。
+    var isEmbeddedInTab = false
+
     init() {
         super.init(nibName: nil, bundle: nil)
         title = "録画結果"
@@ -36,7 +41,9 @@ final class RecordingResultsViewController: UIViewController, UITableViewDataSou
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = AppPalette.background
-        buildHeadingBar()
+        if !isEmbeddedInTab {
+            buildHeadingBar()
+        }
 
         tableView.dataSource = self
         tableView.delegate = self
@@ -57,8 +64,12 @@ final class RecordingResultsViewController: UIViewController, UITableViewDataSou
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statusLabel)
 
+        if isEmbeddedInTab {
+            tableView.topAnchor.constraint(equalTo: view.topAnchor).isActive = true
+        } else {
+            tableView.topAnchor.constraint(equalTo: headingBar.bottomAnchor).isActive = true
+        }
         NSLayoutConstraint.activate([
-            tableView.topAnchor.constraint(equalTo: headingBar.bottomAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
@@ -107,6 +118,13 @@ final class RecordingResultsViewController: UIViewController, UITableViewDataSou
         installEdgeSwipeBack(action: #selector(goBack))
     }
 
+    /// タブ内の切り替えで再び表示されたときに、親から読み直させる
+    /// (埋め込みでは表示・非表示の切り替えだけでは viewWillAppear が
+    /// 呼ばれないため)。
+    func reloadForTabDisplay() {
+        reloadResults()
+    }
+
     @objc private func goBack() {
         navigationController?.popViewController(animated: true)
     }
@@ -115,8 +133,12 @@ final class RecordingResultsViewController: UIViewController, UITableViewDataSou
         super.viewWillAppear(animated)
         // 拡張オプションが切られたら、この画面は開いたままにしない
         // (別のタブに残っていた画面が、そのまま使えてしまうため)。
+        // 埋め込みのときは、親 (録画予約タブ) 側の切り替えの
+        // 出し分けに任せ、ここでは戻らない。
         guard AppEdition.recordingResultsEnabled else {
-            navigationController?.popViewController(animated: false)
+            if !isEmbeddedInTab {
+                navigationController?.popViewController(animated: false)
+            }
             return
         }
         navigationController?.setNavigationBarHidden(true, animated: animated)
