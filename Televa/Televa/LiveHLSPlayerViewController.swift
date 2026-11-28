@@ -122,6 +122,21 @@ final class LiveHLSPlayerViewController: UIViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // 上の題名バー (ナビゲーションバー) は出さない (録画再生・
+        // 従来の生放送画面と同じ)。チャンネル名は下の番組情報にも
+        // 出ているため重複になる。戻る・小さくする手段は、映像の
+        // 左上の「⌄」にそろえる。
+        navigationController?.setNavigationBarHidden(true, animated: animated)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // 隠していた題名バーを戻す (この画面の間だけ隠しているため)。
+        navigationController?.setNavigationBarHidden(false, animated: animated)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         // 再生は常に1つだけにそろえるのは、開く側 (常駐の入れ物が

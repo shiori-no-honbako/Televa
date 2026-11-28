@@ -427,14 +427,10 @@ final class LivePlayerViewController: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        // 題名の出し方だけ Web 版ヘッダー (14px 太字・テーマの文字色) に合わせる。
-        // 戻る操作と題名の置き場所は、今までのナビゲーションバーのまま (録画再生と同じ判断)。
-        let bar = navigationController?.navigationBar
-        bar?.tintColor = AppPalette.text
-        bar?.titleTextAttributes = [
-            .font: UIFont.scaledSystemFont(ofSize: 14, weight: .bold),
-            .foregroundColor: AppPalette.text,
-        ]
+        // 上の題名バー (ナビゲーションバー) は出さない (録画再生と
+        // 同じ)。チャンネル名は下の番組情報にも出ているため重複に
+        // なる。戻る・小さくする手段は、映像の左上の「⌄」にそろえる。
+        navigationController?.setNavigationBarHidden(true, animated: animated)
         // 設定でデータ放送機能のオン/オフが変わっていたら、入り口の
         // 出し分けと実行中の重ね合わせに反映する。
         refreshDataBroadcastAvailability()
@@ -449,10 +445,9 @@ final class LivePlayerViewController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        // ナビゲーションバーの見た目を標準へ戻す (この画面の間だけ変えているため)。
-        let bar = navigationController?.navigationBar
-        bar?.tintColor = nil
-        bar?.titleTextAttributes = nil
+        // 隠していた題名バーを戻す (この画面の間だけ隠しているため。
+        // 押し込んだ先の画面では戻るボタンが要る。録画再生と同じ)。
+        navigationController?.setNavigationBarHidden(false, animated: animated)
         hideTimer?.invalidate()
         hideTimer = nil
         // 全画面のまま離れる場合は、向きを戻す要求の出し先を控えておく
@@ -3748,7 +3743,8 @@ final class LivePlayerViewController: UIViewController {
         // ドラッグのずらしも既定へ戻す。
         hideRemotePanelImmediately()
         resetRemotePanelDragOffset()
-        navigationController?.setNavigationBarHidden(true, animated: true)
+        // 題名バーは通常画面でも隠しているため、全画面でも触らない
+        // (録画再生と同じ)。
         // 開いているパネルは閉じる (全画面では土台だけにする)。
         closePanelIfNeeded()
         scrollView.isHidden = true
@@ -3790,7 +3786,8 @@ final class LivePlayerViewController: UIViewController {
         // ドラッグのずらしも既定へ戻す。
         hideRemotePanelImmediately()
         resetRemotePanelDragOffset()
-        navigationController?.setNavigationBarHidden(false, animated: true)
+        // 題名バーは通常画面に戻っても出さない (この画面の間は
+        // 隠したまま。録画再生と同じ)。
         // 土台の番組情報は常に出す (パネルは全画面へ入るときに
         // 閉じてある)。
         scrollView.isHidden = false
