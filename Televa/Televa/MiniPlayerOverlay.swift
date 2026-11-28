@@ -153,43 +153,34 @@ final class MiniPlayerOverlayController: NSObject {
     /// 小さい窓の操作 (再生/一時停止と閉じる) を組み立てる。
     /// 映像の上に重ねる小さいボタンだけにし、それ以外の操作は
     /// 広げた状態の再生画面側に任せる。
+    /// 見た目は YouTube の小窓にそろえ、地 (円盤) は付けず、
+    /// 白い絵だけに軽い影を付けて映像の上に直接置く。当たり判定は
+    /// 指で押しやすい 44pt 四方のまま、見えない形で保つ
+    /// (置き場所は setWrapperFrame で決める)。
     private func setUpMiniChrome() {
         for button in [miniPlayPauseButton, miniCloseButton] {
             button.tintColor = .white
             button.alpha = 0
             button.isEnabled = false
-            // 当たり判定は指で押しやすい 44pt 四方に広げ、見た目の
-            // 円盤はその中央の 32pt に収める (置き場所は
-            // setWrapperFrame で決める)。
-            // 円盤は、iOS 26 以上では Liquid Glass のガラス円にし、
-            // それ未満では第2弾までの黒の半透明の面にする。
-            let disc: UIView
-            if #available(iOS 26.0, *) {
-                let glass = UIGlassEffect(style: .regular)
-                glass.isInteractive = true
-                glass.tintColor = UIColor.black.withAlphaComponent(0.25)
-                let effectView = UIVisualEffectView(effect: glass)
-                effectView.clipsToBounds = true
-                disc = effectView
-            } else {
-                let plain = UIView()
-                plain.backgroundColor = UIColor.black.withAlphaComponent(0.45)
-                disc = plain
-            }
-            disc.layer.cornerRadius = 16
-            disc.frame = CGRect(x: 6, y: 6, width: 32, height: 32)
-            disc.isUserInteractionEnabled = false
-            button.addSubview(disc)
             clipView.addSubview(button)
         }
         miniCloseButton.setImage(
-            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)),
+            UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)),
             for: .normal)
         miniCloseButton.accessibilityLabel = "再生を閉じる"
         miniCloseButton.addTarget(self, action: #selector(miniCloseTapped), for: .touchUpInside)
         miniPlayPauseButton.accessibilityLabel = "再生・一時停止"
         miniPlayPauseButton.addTarget(self, action: #selector(miniPlayPauseTapped), for: .touchUpInside)
         refreshMiniPlayPauseIcon()
+        // 明るい映像の上でも絵が読めるよう、絵そのものに軽い影を
+        // 付ける (地の代わり)。
+        for button in [miniPlayPauseButton, miniCloseButton] {
+            guard let layer = button.imageView?.layer else { continue }
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.55
+            layer.shadowRadius = 2.5
+            layer.shadowOffset = CGSize(width: 0, height: 1)
+        }
     }
 
     /// 枠の大きさを決め、切り取り役と小さい窓の操作の置き場所も
@@ -198,14 +189,10 @@ final class MiniPlayerOverlayController: NSObject {
     private func setWrapperFrame(_ frame: CGRect) {
         wrapperView.frame = frame
         clipView.frame = CGRect(origin: .zero, size: frame.size)
+        // 置き場所は YouTube の小窓と同じ: 再生/一時停止は左上の
+        // 内側、閉じるは右上の内側。
         miniCloseButton.frame = CGRect(x: frame.width - 48, y: 4, width: 44, height: 44)
-        miniPlayPauseButton.frame = CGRect(x: 4, y: frame.height - 48, width: 44, height: 44)
-        // 絵は円盤より前面に残す (円盤はボタンの子として足したため)。
-        for button in [miniPlayPauseButton, miniCloseButton] {
-            if let imageView = button.imageView {
-                button.bringSubviewToFront(imageView)
-            }
-        }
+        miniPlayPauseButton.frame = CGRect(x: 4, y: 4, width: 44, height: 44)
     }
 
     /// 入れ物を最前面へ持ってくる (持ち主のレイアウトのたびに呼ばれる。
@@ -614,7 +601,7 @@ final class MiniPlayerOverlayController: NSObject {
         let playing = currentPlayer?.miniPlayerIsPlaying ?? false
         miniPlayPauseButton.setImage(
             UIImage(systemName: playing ? "pause.fill" : "play.fill",
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)),
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)),
             for: .normal)
     }
 
