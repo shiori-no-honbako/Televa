@@ -366,10 +366,12 @@ final class PlayerSettingsPanelView: UIView {
     /// 閉じるボタンが押されたときの知らせ先。
     var onClose: (() -> Void)?
 
-    /// 見出し行と項目行の高さは、本家 (DPlayer) の設定箱の
-    /// 寸法 (見出し行 33pt・項目行 30pt) に合わせる。
-    static let headerHeight: CGFloat = 33
-    static let rowHeight: CGFloat = 30
+    /// 見出し行と項目行の高さ。標準のスイッチ (UISwitch) が
+    /// 本家 (DPlayer) の設定箱の寸法 (見出し行 33pt・項目行 30pt) では
+    /// 隣の行にはみ出して詰まって見えたため、手本 (YouTube の再生設定) の
+    /// 行間・余白の水準に合わせて広げる (見出し行 44pt・項目行 52pt)。
+    static let headerHeight: CGFloat = 44
+    static let rowHeight: CGFloat = 52
 
     /// 全画面で浮き箱にするときの地 (本家の設定箱と同じ
     /// rgba(28, 28, 28, 0.9))。置き場所を使う側が、画面の形に
@@ -393,7 +395,7 @@ final class PlayerSettingsPanelView: UIView {
         super.init(frame: frame)
         backgroundColor = AppPalette.panel
         titleLabel.text = "設定"
-        titleLabel.font = .scaledSystemFont(ofSize: 13, weight: .bold)
+        titleLabel.font = .scaledSystemFont(ofSize: 15, weight: .bold)
         titleLabel.textColor = AppPalette.text
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titleLabel)
@@ -416,7 +418,7 @@ final class PlayerSettingsPanelView: UIView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(stack)
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             titleLabel.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.headerHeight / 2),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
             closeButton.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.headerHeight / 2),
@@ -468,12 +470,12 @@ final class PlayerSettingsPanelView: UIView {
         container.heightAnchor.constraint(equalToConstant: Self.rowHeight).isActive = true
         let titleLabel = UILabel()
         titleLabel.text = row.title
-        titleLabel.font = .scaledSystemFont(ofSize: 13)
+        titleLabel.font = .scaledSystemFont(ofSize: 15)
         titleLabel.textColor = AppPalette.text
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(titleLabel)
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            titleLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
             titleLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
         ])
         switch row.control {
@@ -493,7 +495,7 @@ final class PlayerSettingsPanelView: UIView {
             button.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(button)
             NSLayoutConstraint.activate([
-                button.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+                button.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
                 button.centerYAnchor.constraint(equalTo: container.centerYAnchor),
                 button.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 12),
             ])
@@ -506,7 +508,7 @@ final class PlayerSettingsPanelView: UIView {
             toggle.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(toggle)
             NSLayoutConstraint.activate([
-                toggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+                toggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
                 toggle.centerYAnchor.constraint(equalTo: container.centerYAnchor),
             ])
         case .action(let handler):
@@ -521,7 +523,7 @@ final class PlayerSettingsPanelView: UIView {
             button.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(button)
             NSLayoutConstraint.activate([
-                button.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+                button.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
                 button.centerYAnchor.constraint(equalTo: container.centerYAnchor),
                 button.widthAnchor.constraint(equalToConstant: Self.rowHeight),
                 button.heightAnchor.constraint(equalToConstant: Self.rowHeight),
@@ -546,7 +548,7 @@ final class PlayerSettingsPanelView: UIView {
             button.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(button)
             NSLayoutConstraint.activate([
-                chevron.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+                chevron.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
                 chevron.centerYAnchor.constraint(equalTo: container.centerYAnchor),
                 stateLabel.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -6),
                 stateLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
@@ -563,7 +565,7 @@ final class PlayerSettingsPanelView: UIView {
             divider.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(divider)
             NSLayoutConstraint.activate([
-                divider.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+                divider.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
                 divider.trailingAnchor.constraint(equalTo: container.trailingAnchor),
                 divider.bottomAnchor.constraint(equalTo: container.bottomAnchor),
                 divider.heightAnchor.constraint(equalToConstant: 1),

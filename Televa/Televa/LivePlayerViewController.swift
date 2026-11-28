@@ -98,6 +98,8 @@ final class LivePlayerViewController: UIViewController {
     private let settingsCoverView = UIView()
     private var settingsPanelDockedHeightConstraint: NSLayoutConstraint?
     private var settingsPanelOverlayHeightConstraint: NSLayoutConstraint?
+    /// 重ねの出し方 (全画面では中央のカード) でのパネルの幅。
+    private var settingsPanelOverlayWidthConstraint: NSLayoutConstraint?
     /// パネル類の上端の決まり。固定の出し方では設定パネルの下端に
     /// 付け、下寄せと全画面では映像の下端に付ける (設定が
     /// パネル類を押し下げないように)。
@@ -919,15 +921,18 @@ final class LivePlayerViewController: UIViewController {
         ]
         let overlayHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
         settingsPanelOverlayHeightConstraint = overlayHeight
+        let overlayWidth = settingsPanel.widthAnchor.constraint(equalToConstant: 320)
+        settingsPanelOverlayWidthConstraint = overlayWidth
         settingsPanelOverlayConstraints = [
-            // 全画面の浮き箱は、本家 (DPlayer) の設定箱の寸法
-            // (幅 210pt・下 64pt) に合わせる。右側はリモコンの
-            // 浮きボタンの居場所を空けるため、本家の右 20pt では
-            // なく 80pt のままにする。
-            settingsPanel.widthAnchor.constraint(equalToConstant: 210),
-            settingsPanel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -80),
-            settingsPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -64),
-            settingsPanel.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 64),
+            // 全画面では、手本 (YouTube の再生設定) に寄せて中央に
+            // 置いたカードにする。以前の右端の細い箱 (幅 210pt) では
+            // 項目名が途中で切れた。幅は置き直しのときに画面の幅から
+            // 決める (上限 480pt、左右に 24pt ずつ空ける)。
+            overlayWidth,
+            settingsPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            settingsPanel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            settingsPanel.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 24),
+            settingsPanel.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
             overlayHeight,
         ]
         let bottomHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
@@ -2214,15 +2219,17 @@ final class LivePlayerViewController: UIViewController {
             cropPanel.transform = .identity
             settingsCoverView.isHidden = true
             settingsCoverView.alpha = 1
-            // 浮き箱の形 (角丸 7pt、地は本家の設定箱と同じ
+            // 中央のカードの形 (角丸 12pt、地は本家の設定箱と同じ
             // 半透明の黒)。クロップの調整パネルも同じ枠に重なる
             // ため、地を揃える。
-            settingsPanel.layer.cornerRadius = 7
+            settingsPanel.layer.cornerRadius = 12
             settingsPanel.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
             cropPanel.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
             if settingsPanelOpen {
+                settingsPanelOverlayWidthConstraint?.constant =
+                    min(480, view.bounds.width - 48)
                 settingsPanelOverlayHeightConstraint?.constant =
-                    min(panelContentHeight, view.bounds.height * 0.55)
+                    min(panelContentHeight, view.bounds.height * 0.8)
                 NSLayoutConstraint.activate(settingsPanelOverlayConstraints)
             } else {
                 NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
@@ -2235,7 +2242,7 @@ final class LivePlayerViewController: UIViewController {
             NSLayoutConstraint.activate(panelTopVideoConstraints)
             NSLayoutConstraint.activate(settingsPanelBottomConstraints)
             settingsPanelBottomHeightConstraint?.constant =
-                min(panelContentHeight, view.bounds.height * 0.55)
+                min(panelContentHeight, view.bounds.height * 0.62)
             // 下寄せの地は、本家のスマホ縦の箱と同じテーマの
             // 背景色。角丸は付けない。クロップの調整パネルも
             // 同じ枠に重なるため、地を揃える。
