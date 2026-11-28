@@ -2212,6 +2212,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 録画中と保護中は押せない)。
     /// マイリストへの追加・削除は、以前はカード上の独立した
     /// ボタンだったが、行の簡素化に合わせてこのメニューへ移した。
+    /// 使える状態 (ログイン中かつ同期オン) でないときは出さない。
     /// 中身はボタンが押されるたびに作り直すので、その時点の状態
     /// (管理者かどうか、マイリストに入っているかなど) がそのまま出る。
     private func cardMenu(for program: RecordedProgram) -> UIMenu {
@@ -2222,15 +2223,20 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         ) { [weak self] _ in
             self?.presentRecordedFileInfo(program: program)
         })
-        let inMylist = SyncedSettingsStore.shared.isInMylist(videoID: program.id)
-        actions.append(UIAction(
-            title: inMylist ? "マイリストから削除する" : "マイリストに追加する",
-            image: UIImage.cardMenuIcon(
-                named: inMylist ? "ic_mylist_check" : "ic_mylist_plus",
-                fallbackSystemName: inMylist ? "bookmark.fill" : "bookmark")
-        ) { [weak self] _ in
-            self?.toggleMylist(program: program)
-        })
+        // マイリストは、ログイン中かつ同期がオンのときだけ使える。
+        // 使えない状態では、選んでから案内を出すのではなく、
+        // 項目自体をメニューに出さない。
+        if SyncedSettingsStore.isSyncEnabled {
+            let inMylist = SyncedSettingsStore.shared.isInMylist(videoID: program.id)
+            actions.append(UIAction(
+                title: inMylist ? "マイリストから削除する" : "マイリストに追加する",
+                image: UIImage.cardMenuIcon(
+                    named: inMylist ? "ic_mylist_check" : "ic_mylist_plus",
+                    fallbackSystemName: inMylist ? "bookmark.fill" : "bookmark")
+            ) { [weak self] _ in
+                self?.toggleMylist(program: program)
+            })
+        }
         if !program.isRecording, (program.watched_ratio ?? 0) < 1 {
             actions.append(UIAction(
                 title: "視聴済みにする",
