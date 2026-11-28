@@ -366,7 +366,14 @@ final class MiniPlayerOverlayController: NSObject {
     /// 収まり先までアニメーションで移る。バネの動きにし、
     /// 途中でも次の操作を受け付ける (allowUserInteraction と
     /// beginFromCurrentState で、引っ張り直しができる)。
-    private func animateProgress(to target: CGFloat, completion: (() -> Void)? = nil) {
+    /// バネは行き過ぎない強さ (damping 1.0) にし、引っ張りの
+    /// 途中で離したときは指の勢い (initialVelocity、進み具合の
+    /// 割合/秒) を引き継ぐ。以前は damping 0.86・勢いなしで、
+    /// 離した瞬間に急に引っ張り戻されるように感じた (実機の指摘)。
+    private func animateProgress(
+        to target: CGFloat, initialVelocity: CGFloat = 0,
+        completion: (() -> Void)? = nil
+    ) {
         guard let navigation = navigationController else { return }
         let value = values(forProgress: target)
         let buttonsEnabled = target == 1
@@ -383,8 +390,8 @@ final class MiniPlayerOverlayController: NSObject {
             currentPlayer?.miniPlayerSetMiniAppearance(false)
         }
         UIView.animate(
-            withDuration: 0.38, delay: 0,
-            usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+            withDuration: 0.5, delay: 0,
+            usingSpringWithDamping: 1.0, initialSpringVelocity: initialVelocity,
             options: [.allowUserInteraction, .beginFromCurrentState]
         ) {
             self.setWrapperFrame(value.frame)
@@ -704,7 +711,13 @@ final class MiniPlayerOverlayController: NSObject {
             }
             isMini = toMini
             host.setPlayerOverlayExpanded(!toMini)
-            animateProgress(to: toMini ? 1 : 0)
+            // 指の勢いをバネへ引き継ぐ (残りの距離に対する割合)。
+            // 勢いがそのままアニメーションの初速になると、離した
+            // 瞬間に速度が段になって跳ねない。
+            let remaining = abs((toMini ? 1 : 0) - progress) * dragDistance
+            let springVelocity = remaining > 1
+                ? min(abs(velocity.y) / remaining, 3) : 0
+            animateProgress(to: toMini ? 1 : 0, initialVelocity: springVelocity)
         default:
             break
         }
@@ -748,12 +761,16 @@ final class MiniPlayerOverlayController: NSObject {
     }
 
     /// 小さい窓の移動を離したときの収まり先。ほぼ動いていない
-    /// 押しはタップと同じく広げる。それ以外は、どの方向へ
-    /// 引っ張って離しても、窓の中心に一番近い隅へ、標準の
-    /// 余白を取って吸着させ、小さい窓のままにする。
-    /// (以前は上への大きな引っ張り・速い弾きでも広げていたが、
-    /// 上の隅へ動かしたいだけの操作でも広がってしまい、
-    /// YouTube の挙動とも違うため取りやめた。実機 0.9 の指摘。)
+    /// 押しはタップと同じく広げる。それ以外は小さい窓のまま、
+    /// 隅へ吸着させる。行き先の隅は、離した瞬間の勢いで決める:
+    /// 速くはじいたときは、勢いの先 (少し先の見込み位置) に
+    /// 一番近い隅へ向かい、勢いのまま減速しながら滑って収まる。
+    /// 止まっている・ゆっくりのときは、窓の中心に一番近い隅へ。
+    /// 収まりのバネは行き過ぎない強さ (damping 1.0) にし、
+    /// 収まり先へ向かう向きの勢いは初速として引き継ぐ (以前は
+    /// damping 0.85・勢いなしで、急に吸い付く感じだった)。
+    /// (上へ引っ張る・はじく操作で広げることはしない。広げるのは
+    /// タップだけ。実機 0.9 の指摘で決めた形。)
     private func finishMiniDrag(_ gesture: UIPanGestureRecognizer) {
         guard let host else {
             isTransitioning = false
@@ -768,12 +785,20 @@ final class MiniPlayerOverlayController: NSObject {
             expand()
             return
         }
+        let velocity = gesture.velocity(in: host.view)
+        let speed = hypot(velocity.x, velocity.y)
         let center = CGPoint(x: wrapperView.frame.midX, y: wrapperView.frame.midY)
+        // 行き先を測る基準点。はじいたときは勢いの少し先、
+        // それ以外は今の中心。
+        let aim = speed > 700
+            ? CGPoint(x: center.x + velocity.x * 0.22,
+                      y: center.y + velocity.y * 0.22)
+            : center
         var best = miniAnchor
         var bestDistance = CGFloat.greatestFiniteMagnitude
         for anchor in [MiniAnchor.topLeft, .topRight, .bottomLeft, .bottomRight] {
             let frame = miniFrame(for: anchor)
-            let distance = hypot(frame.midX - center.x, frame.midY - center.y)
+            let distance = hypot(frame.midX - aim.x, frame.midY - aim.y)
             if distance < bestDistance {
                 bestDistance = distance
                 best = anchor
@@ -781,10 +806,25 @@ final class MiniPlayerOverlayController: NSObject {
         }
         miniAnchor = best
         let target = miniFrame
+        // 収まり先へ向かう向きの勢いを、バネの初速として引き継ぐ
+        // (全体の距離に対する割合)。勢いが無いときは 0 のまま、
+        // 緩やかに寄って収まる。
+        let toTarget = CGPoint(x: target.midX - center.x, y: target.midY - center.y)
+        let distance = hypot(toTarget.x, toTarget.y)
+        var springVelocity: CGFloat = 0
+        if distance > 1 {
+            let toward = (velocity.x * toTarget.x + velocity.y * toTarget.y) / distance
+            if toward > 0 {
+                springVelocity = min(toward / distance, 3)
+            }
+        }
+        let duration: TimeInterval = speed > 700
+            ? min(max(distance / max(speed, 400), 0.28), 0.6)
+            : 0.42
         isTransitioning = true
         UIView.animate(
-            withDuration: 0.32, delay: 0,
-            usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
+            withDuration: duration, delay: 0,
+            usingSpringWithDamping: 1.0, initialSpringVelocity: springVelocity,
             options: [.allowUserInteraction, .beginFromCurrentState]
         ) {
             self.setWrapperFrame(target)

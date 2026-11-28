@@ -1825,7 +1825,7 @@ final class PlayerViewController: UIViewController {
         view.addSubview(scrollView)
 
         // コメント一覧の表。コメントカードから開くシートの中に敷く
-        // (シートの組み立ては panelSheet(for:) が担う)。
+        // (シートの組み立ては makePanelSheet(for:) が担う)。
         // 行は本文 (13pt) + 右端に時刻 (Web 版コメント一覧の並び)。
         commentTableView.backgroundColor = AppPalette.background
         commentTableView.separatorColor = AppPalette.pressed
