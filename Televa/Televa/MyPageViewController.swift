@@ -3,14 +3,17 @@ import UIKit
 /// マイページのタブの先頭画面。YouTube の「マイページ」の形に
 /// 寄せた構成:
 /// - 最上段の右に歯車 (設定) ボタン。設定はここから開く。
-/// - アカウント部: 丸いアバター + 名前 + 補足の1行 (地のカードは
-///   置かない)。未ログインのときは、その状態の表示とログイン
-///   ボタンを出す。全体のタップでアカウント画面へ進む。
+/// - アカウント部: 丸いアバター + 名前 + 補足の1行を、
+///   ライブラリの行と同じ系統の面の色のカードに囲った形。
+///   未ログインのときは、その状態の表示とログインボタンを出す。
+///   全体のタップでアカウント画面へ進む。
 /// - 「履歴」の節: 見出し + 横スクロールのサムネイルカード。
 ///   見出しのタップで視聴履歴の全画面へ進む。カードのタップで
 ///   そのまま再生する。
-/// - 「ライブラリ」の節: マイリスト・オフライン動画・キャプチャの
-///   入口の行 (キャプチャは下のメニューのタブから移した)。
+/// - 「ライブラリ」の節: マイリスト・オフライン動画・キャプチャ・
+///   ゴミ箱の入口の行 (キャプチャは下のメニューのタブから、
+///   ゴミ箱は録画一覧の上から移した) と、末尾の容量の行
+///   (録画一覧の上の容量表示を移したもの)。
 ///
 /// 以前ここにあった App version / Server version / ライセンスの
 /// 行は、設定の分類一覧の下の「アプリに関する情報」の節へ
@@ -54,6 +57,12 @@ final class MyPageViewController: UIViewController {
     /// キャプチャの行。表紙 (最後のキャプチャ画像) を
     /// 差し替えるため保持する。
     private var capturesButton: EntryButtonView?
+    /// ゴミ箱の行 (録画一覧の上から移した入口)。出すかどうかは
+    /// 拡張オプションのゴミ箱トグルと管理者かどうかで決める。
+    private var trashButton: EntryButtonView?
+    /// 容量の行 (録画一覧の上の容量表示を移したもの)。押す対象では
+    /// なく、明細に使用量と空きを出すだけの行。
+    private var storageButton: EntryButtonView?
     /// 端末内の控えが変わったら明細を出し直すための観測。
     private var offlineLibraryObserver: NSObjectProtocol?
     /// 進行中の変換・ダウンロードが変わったら行の出し分けを
@@ -114,6 +123,8 @@ final class MyPageViewController: UIViewController {
         // ライブラリの行の表紙も開くたびに出し直す (他の画面で
         // 追加・取り込みが進んでいる場合があるため)。
         loadLibraryCovers()
+        // 容量の行も開くたびに取り直す。
+        refreshStorageRow()
     }
 
     /// オフライン動画の行を出すかどうかを決め直す。
@@ -159,6 +170,7 @@ final class MyPageViewController: UIViewController {
         // キャプチャの表紙は端末内の画像で完結するため、先に出し直す
         // (マイリスト側の早期リターンで飛ばされないように)。
         refreshCaptureCover()
+        refreshTrashCover()
         libraryCoverGeneration += 1
         let generation = libraryCoverGeneration
         // マイリスト: 追加の時刻が一番新しい録画の項目が表紙。
@@ -284,6 +296,23 @@ final class MyPageViewController: UIViewController {
             title: "キャプチャ")
         capturesButton.addTarget(self, action: #selector(openCaptures), for: .touchUpInside)
         self.capturesButton = capturesButton
+        // ゴミ箱の入口 (録画一覧の上から移した)。出し分けは
+        // refreshTrashRowVisibility (トグル + 管理者のときだけ)。
+        let trashButton = makeEntryButton(
+            iconName: "ic_fluent_delete_24_regular", fallbackSystemName: "trash",
+            title: "ゴミ箱")
+        trashButton.addTarget(self, action: #selector(openTrash), for: .touchUpInside)
+        trashButton.isHidden = true
+        self.trashButton = trashButton
+        // 容量の行 (録画一覧の上の容量表示を移した)。ライブラリの
+        // 並びの末尾に置き、明細に使用量と空きを出す。取得できない
+        // ときは行自体を出さない (refreshStorageRow)。
+        let storageButton = makeEntryButton(
+            iconName: "ic_fluent_database_24_regular", fallbackSystemName: "cylinder",
+            title: "容量")
+        storageButton.isEnabled = false
+        storageButton.isHidden = true
+        self.storageButton = storageButton
 
         // 並び: 歯車の行 → アカウント部 → 履歴の節 → ライブラリの節。
         let stack = UIStackView(arrangedSubviews: [
@@ -294,6 +323,8 @@ final class MyPageViewController: UIViewController {
             mylistButton,
             offlineButton,
             capturesButton,
+            trashButton,
+            storageButton,
         ])
         stack.axis = .vertical
         stack.spacing = 6
@@ -332,9 +363,9 @@ final class MyPageViewController: UIViewController {
         return label
     }
 
-    /// アカウント部。地のカードは置かず、丸いアバター (64px) と
-    /// 名前・補足の1行を横に並べる (YouTube のマイページと同じ
-    /// 並び)。上段全体を押すとアカウントの設定画面へ進む。
+    /// アカウント部。丸いアバター (64px) と名前・補足の1行を
+    /// 横に並べ、全体をライブラリの行と同じ系統の面の色の
+    /// カードに囲う。上段全体を押すとアカウントの設定画面へ進む。
     /// 未ログインのときは、下にログインボタンを出す (出し分けは
     /// refreshAccount / showLoggedOut)。
     private func makeAccountSection() -> UIView {
@@ -427,7 +458,18 @@ final class MyPageViewController: UIViewController {
         section.axis = .vertical
         section.alignment = .leading
         section.spacing = 12
-        return section
+        section.translatesAutoresizingMaskIntoConstraints = false
+        let card = UIView()
+        card.backgroundColor = AppPalette.panel
+        card.layer.cornerRadius = 16
+        card.addSubview(section)
+        NSLayoutConstraint.activate([
+            section.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            section.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16),
+            section.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            section.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+        ])
+        return card
     }
 
     // MARK: - 履歴の節
@@ -603,16 +645,17 @@ final class MyPageViewController: UIViewController {
         openRecordedPlayer(PlayerViewController(program: program))
     }
 
-    /// 入口ボタン1つ分 (高さ 54px、角丸 6px、地は background-lighten-1、
-    /// アイコン 26px + 16px 空けて文字 16px)。
+    /// 入口ボタン1つ分 (YouTube のライブラリの行の形: 左に大きな
+    /// 表紙、右に題名。高さは表紙に合わせて 88px)。
     /// アイコンは Web 版と同じ素材 (Fluent 公式 / Iconify の ic) を
-    /// Assets.xcassets に取り込んだもので、色は文字色に合わせる。
+    /// Assets.xcassets に取り込んだもので、表紙が空のときに
+    /// 表紙の地の上に置く。
     private func makeEntryButton(iconName: String, fallbackSystemName: String, title: String) -> EntryButtonView {
         let image = (UIImage(named: iconName)
             ?? UIImage(systemName: fallbackSystemName))?
             .withRenderingMode(.alwaysTemplate)
         let button = EntryButtonView(icon: image, title: title)
-        button.heightAnchor.constraint(equalToConstant: 54).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 88).isActive = true
         return button
     }
 
@@ -646,6 +689,7 @@ final class MyPageViewController: UIViewController {
                 guard generation == self.accountRefreshGeneration,
                       SettingsStore.shared.authGeneration == authGenerationAtStart else { return }
                 self.currentUser = user
+                self.refreshTrashRowVisibility()
                 self.nameLabel.text = user.name
                 self.adminBadge.isHidden = !user.is_admin
                 self.idLabel.text = "User ID: \(user.id)"
@@ -669,6 +713,7 @@ final class MyPageViewController: UIViewController {
                 // ユーザー名だけ出して ID は出さない (「未ログイン」と
                 // 決めつけると、単なる接続失敗のときに誤解を招くため)。
                 self.currentUser = nil
+                self.refreshTrashRowVisibility()
                 let stored = SettingsStore.shared.username
                 self.nameLabel.text = stored.isEmpty ? "ログインしていません" : stored
                 self.adminBadge.isHidden = true
@@ -683,6 +728,7 @@ final class MyPageViewController: UIViewController {
 
     /// 未ログイン時の表示 (Web 版と同じ文言)。
     private func showLoggedOut() {
+        refreshTrashRowVisibility()
         nameLabel.text = "ログインしていません"
         adminBadge.isHidden = true
         idLabel.text = "Not logged in"
@@ -720,31 +766,80 @@ final class MyPageViewController: UIViewController {
         navigationController?.pushViewController(CapturesViewController(), animated: true)
     }
 
+    @objc private func openTrash() {
+        navigationController?.pushViewController(TrashViewController(), animated: true)
+    }
+
+    /// ゴミ箱の行の出し分け (拡張オプションのゴミ箱トグルがオンで、
+    /// ログイン中の利用者が管理者のときだけ出す。録画一覧の上に
+    /// あった入口と同じ条件)。
+    private func refreshTrashRowVisibility() {
+        trashButton?.isHidden = !(AppEdition.trashEnabled && currentUser?.is_admin == true)
+    }
+
+    /// ゴミ箱の行の表紙を出し直す。最後にゴミ箱へ移した録画の
+    /// サムネイルを表紙にし、空のとき・取れなかったときは
+    /// アイコンの表示に戻す (他の行と同じ扱い)。
+    private func refreshTrashCover() {
+        guard AppEdition.trashEnabled else {
+            trashButton?.updateCover(nil)
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            let response = try? await APIClient.shared.fetchTrashList()
+            guard let latest = response?.items.max(by: { $0.trashed_at < $1.trashed_at }) else {
+                self.trashButton?.updateCover(nil)
+                return
+            }
+            let image = (try? await APIClient.shared.fetchThumbnail(videoID: latest.program.id))
+                .flatMap { UIImage(data: $0) }
+            self.trashButton?.updateCover(image)
+        }
+    }
+
+    /// 容量の行を出し直す。取得できないときは行自体を出さない
+    /// (録画一覧の上にあった容量表示と同じ扱い)。
+    private func refreshStorageRow() {
+        guard SettingsStore.shared.isConfigured else {
+            storageButton?.isHidden = true
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            guard let status = await APIClient.shared.fetchStorageStatus() else {
+                self.storageButton?.isHidden = true
+                return
+            }
+            self.storageButton?.updateDetail(
+                "録画 \(VideoListViewController.formatBytes(status.recordings_bytes)) / "
+                + "\(VideoListViewController.formatBytes(status.total_bytes))"
+                + "（空き \(VideoListViewController.formatBytes(status.free_bytes))）")
+            self.storageButton?.isHidden = false
+        }
+    }
+
 }
 
-/// マイページの入口ボタン。アイコン 26px と文字 16px を左寄せで
-/// 並べた、グループリストの行に寄せた形 (角丸 10px)。
-/// 押している間だけ地を pressed にする (波紋は使わない)。
+/// マイページの入口ボタン。YouTube のライブラリの行の形:
+/// 左に大きな表紙 (後ろにカードが重なった見せ方)、右に題名、
+/// 明細は題名の下に出す。地はグループリストの行に寄せた面
+/// (角丸 10px)。押している間だけ地を pressed にする
+/// (波紋は使わない)。
 final class EntryButtonView: UIControl {
     private let backgroundView = UIView()
-    /// 左端のアイコン。表紙を出す行では隠して表紙に差し替えるため保持する。
-    private let iconView = UIImageView()
-    /// 行の文字。サーバーの版のように、後から差し替える行があるため保持する。
-    private let titleLabel = UILabel()
-    /// 行の右側に出す明細 (オフライン動画の件数と合計容量など)。
-    /// 設定した行だけに出し、他の行の見た目は変えない。
-    private let detailLabel = UILabel()
-    /// 明細があるときだけ、題名が明細の下に隠れないよう右端を寄せる制約。
-    private var titleTrailingToDetailConstraint: NSLayoutConstraint?
-    /// 題名の左端の寄せ先 (通常はアイコン、表紙を出すときは表紙)。
-    private var titleLeadingToIconConstraint: NSLayoutConstraint?
-    private var titleLeadingToCoverConstraint: NSLayoutConstraint?
-    /// 表紙の入れ物 (YouTube のライブラリの行と同じ、後ろにカードが
-    /// 重なった見せ方)。表紙を設定した行だけに出し、他の行の
-    /// 見た目は変えない。
+    /// 表紙の入れ物 (表の絵の後ろに、少しずらした地を1枚重ねて
+    /// 「カードが積み重なっている」見せ方にする)。
     private let coverContainer = UIView()
     private let coverBackView = UIView()
     private let coverImageView = UIImageView()
+    /// 中身が空のときに、表紙の地の上に置くアイコン。
+    private let iconView = UIImageView()
+    /// 行の文字。サーバーの版のように、後から差し替える行があるため保持する。
+    private let titleLabel = UILabel()
+    /// 題名の下に出す明細 (オフライン動画の件数と合計容量、
+    /// 容量の行の使用量と空きなど)。設定した行だけに出す。
+    private let detailLabel = UILabel()
 
     init(icon: UIImage?, title: String) {
         super.init(frame: .zero)
@@ -754,89 +849,79 @@ final class EntryButtonView: UIControl {
         backgroundView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(backgroundView)
 
-        iconView.image = icon
-        iconView.tintColor = AppPalette.text
-        iconView.contentMode = .scaleAspectFit
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.text = title
-        titleLabel.font = .scaledSystemFont(ofSize: 16)
-        titleLabel.textColor = AppPalette.text
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        detailLabel.font = .scaledSystemFont(ofSize: 13)
-        detailLabel.textColor = AppPalette.metaText
-        detailLabel.isHidden = true
-        detailLabel.translatesAutoresizingMaskIntoConstraints = false
-        // 表紙 (初期は隠す)。表の絵の後ろに、少しずらした地を
-        // 1枚重ねて「カードが積み重なっている」見せ方にする。
-        coverContainer.isHidden = true
+        // 表紙 (16:9 の大きめの面)。後ろのカードは上端に少しだけ
+        // のぞかせる。
         coverContainer.isUserInteractionEnabled = false
         coverContainer.translatesAutoresizingMaskIntoConstraints = false
         coverBackView.backgroundColor = AppPalette.pressed
-        coverBackView.layer.cornerRadius = 6
+        coverBackView.layer.cornerRadius = 8
         coverBackView.translatesAutoresizingMaskIntoConstraints = false
         coverImageView.contentMode = .scaleAspectFill
         coverImageView.clipsToBounds = true
-        coverImageView.layer.cornerRadius = 6
+        coverImageView.layer.cornerRadius = 8
         coverImageView.backgroundColor = AppPalette.pressed
         coverImageView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.image = icon
+        iconView.tintColor = AppPalette.metaText
+        iconView.contentMode = .center
+        iconView.translatesAutoresizingMaskIntoConstraints = false
         coverContainer.addSubview(coverBackView)
         coverContainer.addSubview(coverImageView)
-        backgroundView.addSubview(iconView)
+        coverContainer.addSubview(iconView)
+
+        titleLabel.text = title
+        titleLabel.font = .scaledSystemFont(ofSize: 16, weight: .medium)
+        titleLabel.textColor = AppPalette.text
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        detailLabel.font = .scaledSystemFont(ofSize: 13)
+        detailLabel.textColor = AppPalette.metaText
+        detailLabel.numberOfLines = 1
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.isHidden = true
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, detailLabel])
+        textStack.axis = .vertical
+        textStack.spacing = 3
+        textStack.isUserInteractionEnabled = false
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
         backgroundView.addSubview(coverContainer)
-        backgroundView.addSubview(titleLabel)
-        backgroundView.addSubview(detailLabel)
-        titleTrailingToDetailConstraint = titleLabel.trailingAnchor.constraint(
-            lessThanOrEqualTo: detailLabel.leadingAnchor, constant: -12)
-        titleLeadingToIconConstraint = titleLabel.leadingAnchor.constraint(
-            equalTo: iconView.trailingAnchor, constant: 16)
-        titleLeadingToCoverConstraint = titleLabel.leadingAnchor.constraint(
-            equalTo: coverContainer.trailingAnchor, constant: 14)
-        titleLeadingToCoverConstraint?.isActive = false
+        backgroundView.addSubview(textStack)
         NSLayoutConstraint.activate([
             backgroundView.topAnchor.constraint(equalTo: topAnchor),
             backgroundView.leadingAnchor.constraint(equalTo: leadingAnchor),
             backgroundView.trailingAnchor.constraint(equalTo: trailingAnchor),
             backgroundView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            iconView.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 16),
-            iconView.centerYAnchor.constraint(equalTo: backgroundView.centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 26),
-            iconView.heightAnchor.constraint(equalToConstant: 26),
-            coverContainer.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 16),
+            coverContainer.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 12),
             coverContainer.centerYAnchor.constraint(equalTo: backgroundView.centerYAnchor),
-            coverContainer.widthAnchor.constraint(equalToConstant: 70),
-            coverContainer.heightAnchor.constraint(equalToConstant: 44),
+            coverContainer.widthAnchor.constraint(equalToConstant: 118),
+            coverContainer.heightAnchor.constraint(equalToConstant: 72),
             coverBackView.topAnchor.constraint(equalTo: coverContainer.topAnchor),
-            coverBackView.trailingAnchor.constraint(equalTo: coverContainer.trailingAnchor),
-            coverBackView.widthAnchor.constraint(equalToConstant: 64),
-            coverBackView.heightAnchor.constraint(equalToConstant: 36),
+            coverBackView.leadingAnchor.constraint(equalTo: coverContainer.leadingAnchor, constant: 10),
+            coverBackView.trailingAnchor.constraint(equalTo: coverContainer.trailingAnchor, constant: -10),
+            coverBackView.heightAnchor.constraint(equalToConstant: 60),
             coverImageView.leadingAnchor.constraint(equalTo: coverContainer.leadingAnchor),
             coverImageView.bottomAnchor.constraint(equalTo: coverContainer.bottomAnchor),
-            coverImageView.widthAnchor.constraint(equalToConstant: 64),
-            coverImageView.heightAnchor.constraint(equalToConstant: 36),
-            titleLabel.centerYAnchor.constraint(equalTo: backgroundView.centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: backgroundView.trailingAnchor, constant: -16),
-            detailLabel.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor, constant: -16),
-            detailLabel.centerYAnchor.constraint(equalTo: backgroundView.centerYAnchor),
+            coverImageView.widthAnchor.constraint(equalToConstant: 118),
+            coverImageView.heightAnchor.constraint(equalToConstant: 66),
+            iconView.leadingAnchor.constraint(equalTo: coverContainer.leadingAnchor),
+            iconView.bottomAnchor.constraint(equalTo: coverContainer.bottomAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 118),
+            iconView.heightAnchor.constraint(equalToConstant: 66),
+            textStack.leadingAnchor.constraint(equalTo: coverContainer.trailingAnchor, constant: 14),
+            textStack.trailingAnchor.constraint(equalTo: backgroundView.trailingAnchor, constant: -16),
+            textStack.centerYAnchor.constraint(equalTo: backgroundView.centerYAnchor),
         ])
-        titleLeadingToIconConstraint?.isActive = true
     }
 
-    /// 行の左端を表紙 (サムネイル) に差し替える。nil のときは
-    /// アイコンの表示に戻す (中身が空の行はアイコンのまま)。
+    /// 行の左端の表紙 (サムネイル) を差し替える。nil のときは
+    /// 表紙の地の上にアイコンを置く表示に戻す (中身が空の行は
+    /// アイコンの表紙になる)。
     func updateCover(_ image: UIImage?) {
-        if let image {
-            coverImageView.image = image
-            coverContainer.isHidden = false
-            iconView.isHidden = true
-            titleLeadingToIconConstraint?.isActive = false
-            titleLeadingToCoverConstraint?.isActive = true
-        } else {
-            coverImageView.image = nil
-            coverContainer.isHidden = true
-            iconView.isHidden = false
-            titleLeadingToCoverConstraint?.isActive = false
-            titleLeadingToIconConstraint?.isActive = true
-        }
+        coverImageView.image = image
+        iconView.isHidden = image != nil
     }
 
     /// 行の文字を差し替える (サーバーの版のように、開いてから値が届く行用)。
@@ -844,17 +929,14 @@ final class EntryButtonView: UIControl {
         titleLabel.text = title
     }
 
-    /// 行の右側の明細を差し替える。nil や空のときは明細を隠し、
-    /// 題名の右端の寄せも元に戻す。
+    /// 題名の下の明細を差し替える。nil や空のときは明細を隠す。
     func updateDetail(_ detail: String?) {
         if let detail, !detail.isEmpty {
             detailLabel.text = detail
             detailLabel.isHidden = false
-            titleTrailingToDetailConstraint?.isActive = true
         } else {
             detailLabel.text = nil
             detailLabel.isHidden = true
-            titleTrailingToDetailConstraint?.isActive = false
         }
     }
 
