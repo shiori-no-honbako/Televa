@@ -119,6 +119,10 @@ final class MiniPlayerOverlayController: NSObject {
 
         panGesture.addTarget(self, action: #selector(handlePan(_:)))
         panGesture.delegate = self
+        // 引っ張りが始まったら、触っていた部品 (小さい窓のボタン等)
+        // への触りは取り消す。ボタンの上で掴んで動かした場合に、
+        // ボタンが押されたことにならず、窓の移動が優先される。
+        panGesture.cancelsTouchesInView = true
         wrapperView.addGestureRecognizer(panGesture)
         tapGesture.addTarget(self, action: #selector(handleTap(_:)))
         tapGesture.delegate = self
@@ -810,11 +814,16 @@ extension MiniPlayerOverlayController: UIGestureRecognizerDelegate {
         _ gestureRecognizer: UIGestureRecognizer,
         shouldReceive touch: UITouch
     ) -> Bool {
-        // 小さい窓のボタンへの触りは、広げるタップにも、窓を
-        // 動かす引っ張りにも渡さない (引っ張りは映像の部分から
-        // 始める。ボタンはボタンのまま効かせる)。
-        if gestureRecognizer === tapGesture
-            || (gestureRecognizer === panGesture && isMini) {
+        // 小さい窓のボタンへの触りは、広げるタップには渡さない
+        // (タップで広げるのは映像の部分だけにし、ボタンはボタン
+        // のまま効かせる)。
+        // 引っ張りの方はボタンから始まっても受ける。ボタンの
+        // 44pt 四方は窓の隅にあり、窓を掴む指がかかりやすい。
+        // 以前は引っ張りも渡さなかったため、隅を掴むと窓が
+        // 動き出さず、一覧のスクロールに負けたように感じた。
+        // 動かさずに離せばボタンとして効き、動かせば引っ張りが
+        // 始まってボタンの触りは取り消される (cancelsTouchesInView)。
+        if gestureRecognizer === tapGesture {
             var view = touch.view
             while let current = view {
                 if current === miniPlayPauseButton || current === miniCloseButton {
