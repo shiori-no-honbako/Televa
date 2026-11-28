@@ -822,16 +822,17 @@ final class MyPageViewController: UIViewController {
 }
 
 /// マイページの入口ボタン。YouTube のライブラリの行の形:
-/// 左に大きな表紙 (後ろにカードが重なった見せ方)、右に題名、
-/// 明細は題名の下に出す。地はグループリストの行に寄せた面
-/// (角丸 10px)。押している間だけ地を pressed にする
-/// (波紋は使わない)。
+/// 左に大きな表紙1枚、右に題名、明細は題名の下に出す。地は
+/// グループリストの行に寄せた面。押している間だけ地を pressed
+/// にする (波紋は使わない)。
+/// 表紙の重ね (後ろにもう1枚のカードをのぞかせる見せ方) は、
+/// 実機で崩れて見えたためやめた (2026-11-28 のユーザー判断)。
+/// 表紙は1枚だけ: 物があれば最新の中身のサムネイル、無ければ
+/// アイコンのカード。
 final class EntryButtonView: UIControl {
     private let backgroundView = UIView()
-    /// 表紙の入れ物 (表の絵の後ろに、少しずらした地を1枚重ねて
-    /// 「カードが積み重なっている」見せ方にする)。
+    /// 表紙の入れ物 (表紙はこの中の1枚だけ)。
     private let coverContainer = UIView()
-    private let coverBackView = UIView()
     private let coverImageView = UIImageView()
     /// 中身が空のときに、表紙の地の上に置くアイコン。
     private let iconView = UIImageView()
@@ -849,13 +850,9 @@ final class EntryButtonView: UIControl {
         backgroundView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(backgroundView)
 
-        // 表紙 (16:9 の大きめの面)。後ろのカードは上端に少しだけ
-        // のぞかせる。
+        // 表紙 (16:9 の大きめの面、1枚だけ)。
         coverContainer.isUserInteractionEnabled = false
         coverContainer.translatesAutoresizingMaskIntoConstraints = false
-        coverBackView.backgroundColor = AppPalette.pressed
-        coverBackView.layer.cornerRadius = 8
-        coverBackView.translatesAutoresizingMaskIntoConstraints = false
         coverImageView.contentMode = .scaleAspectFill
         coverImageView.clipsToBounds = true
         coverImageView.layer.cornerRadius = 8
@@ -865,7 +862,6 @@ final class EntryButtonView: UIControl {
         iconView.tintColor = AppPalette.metaText
         iconView.contentMode = .center
         iconView.translatesAutoresizingMaskIntoConstraints = false
-        coverContainer.addSubview(coverBackView)
         coverContainer.addSubview(coverImageView)
         coverContainer.addSubview(iconView)
 
@@ -897,17 +893,13 @@ final class EntryButtonView: UIControl {
             coverContainer.leadingAnchor.constraint(equalTo: backgroundView.leadingAnchor, constant: 12),
             coverContainer.centerYAnchor.constraint(equalTo: backgroundView.centerYAnchor),
             coverContainer.widthAnchor.constraint(equalToConstant: 118),
-            coverContainer.heightAnchor.constraint(equalToConstant: 72),
-            coverBackView.topAnchor.constraint(equalTo: coverContainer.topAnchor),
-            coverBackView.leadingAnchor.constraint(equalTo: coverContainer.leadingAnchor, constant: 10),
-            coverBackView.trailingAnchor.constraint(equalTo: coverContainer.trailingAnchor, constant: -10),
-            coverBackView.heightAnchor.constraint(equalToConstant: 60),
+            coverContainer.heightAnchor.constraint(equalToConstant: 66),
             coverImageView.leadingAnchor.constraint(equalTo: coverContainer.leadingAnchor),
-            coverImageView.bottomAnchor.constraint(equalTo: coverContainer.bottomAnchor),
+            coverImageView.topAnchor.constraint(equalTo: coverContainer.topAnchor),
             coverImageView.widthAnchor.constraint(equalToConstant: 118),
             coverImageView.heightAnchor.constraint(equalToConstant: 66),
             iconView.leadingAnchor.constraint(equalTo: coverContainer.leadingAnchor),
-            iconView.bottomAnchor.constraint(equalTo: coverContainer.bottomAnchor),
+            iconView.topAnchor.constraint(equalTo: coverContainer.topAnchor),
             iconView.widthAnchor.constraint(equalToConstant: 118),
             iconView.heightAnchor.constraint(equalToConstant: 66),
             textStack.leadingAnchor.constraint(equalTo: coverContainer.trailingAnchor, constant: 14),
