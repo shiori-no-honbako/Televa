@@ -47,6 +47,10 @@ final class MiniPlayerOverlayController: NSObject {
     /// 枠で切り取ると、枠と映像の範囲のずれの分だけ、映像の下の
     /// 情報欄が小さい窓に入り込んだ (0.3 の実機で確認)。
     private var videoRectInNavView: CGRect = .zero
+    /// videoRectInNavView を測った時点の、持ち主の画面の大きさ。
+    /// 小さい窓では、画面の大きさが変わらない限り測り直さない
+    /// (下の hostDidLayout のコメント参照)。
+    private var measuredHostSize: CGSize = .zero
     /// 切り替えの最中かどうか。最中は、持ち主の画面のレイアウト
     /// 追随 (hostDidLayout) で配置を作り直さない (アニメーションの
     /// 途中の値を上書きしてしまうため)。終わった時点で一度合わせ直す。
@@ -403,6 +407,7 @@ final class MiniPlayerOverlayController: NSObject {
         navigation.view.layoutIfNeeded()
         let rect = player.miniPlayerPictureRect
         videoRectInNavView = playerView.convert(rect, to: navigation.view)
+        measuredHostSize = host?.view.bounds.size ?? .zero
     }
 
     /// 広げた状態の配置にそろえる (変換なし・枠いっぱい)。
@@ -423,16 +428,34 @@ final class MiniPlayerOverlayController: NSObject {
     }
 
     /// 持ち主の画面の大きさが変わったとき (回転など) の追随。
-    /// 広げた状態なら枠を合わせ直し、小さい窓なら一度広げた配置で
-    /// 測り直してから小さい窓の配置へ戻す。
+    /// 広げた状態なら枠を合わせ直して測り直す。小さい窓では、
+    /// 画面の大きさが変わったときだけ、一度広げた配置で測り直して
+    /// から小さい窓の配置へ戻す。大きさが変わっていない間は、
+    /// 縮小前に落ち着いた配置で測った控えをそのまま使い、配置だけ
+    /// 合わせ直す。
+    ///
+    /// 測り直しを毎回行うと、縮小の完了直後に映像が跳ねた
+    /// (0.7 の実機で確認)。完了時点の測り直しは、下部バーが
+    /// 戻って持ち主の下部セーフエリア加算が変わった後・情報欄を
+    /// 隠した後・持ち主のレイアウトの途中という、縮小前に測った
+    /// ときとは違う配置状態で走り、その値と実際の映像の範囲との
+    /// 差 (映像が上へずれて窓の下に黒帯が出る形で現れた) が、
+    /// そのまま画面に出てしまったため。収まった後の見た目は、
+    /// 収まる直前 (アニメーションの目標値) と一致させ続ける。
     func hostDidLayout() {
         guard isActive, !isTransitioning,
               let navigation = navigationController else { return }
         if isMini {
-            navigation.view.transform = .identity
-            layoutExpanded()
-            measureVideoRect()
-            applyProgress(1)
+            if let host, host.view.bounds.size == measuredHostSize,
+               videoRectInNavView.width > 1, videoRectInNavView.height > 1 {
+                // 大きさが変わっていない間は測り直さない。
+                applyProgress(1)
+            } else {
+                navigation.view.transform = .identity
+                layoutExpanded()
+                measureVideoRect()
+                applyProgress(1)
+            }
             miniPlayPauseButton.isEnabled = true
             miniCloseButton.isEnabled = true
         } else {
