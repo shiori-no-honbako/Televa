@@ -1,15 +1,13 @@
 import UIKit
 
 /// 生放送のチャンネル一覧。上部のカテゴリ切り替え (ピン留め／地デジ／BS／CS など) で絞り込み、
-/// 各カードに局ロゴと局名、今の番組 (題名と時刻) と次の番組を出す
-/// (番組の説明文はカードには出さない)。
-/// カード右上のピンのボタンでピン留めを付け外しでき、ピン留めした
+/// 2列グリッドのタイルに、局ロゴと局名、今の番組 (題名と時刻) を出す。
+/// 次の番組と番組の説明文はタイルには出さない (再生画面で見られる)。
+/// タイルの隅のピンのボタンでピン留めを付け外しでき、ピン留めした
 /// チャンネルは先頭の「ピン留め」の分類に、ピン留めした順で並ぶ
 /// (Web 版のテレビ一覧と同じ。状態は利用者設定に保存され、同期が
 /// 入っていれば Web 版ともやり取りされる)。
-/// 見た目は Web 版のテレビ一覧 (views/TV/Home.vue、スマホ縦) の実測どおり:
-/// 番組ごとに独立した角丸カードが間隔を空けて並び、カード下端に
-/// 放送中番組の進み具合のバーが付く。
+/// タイルは独立した角丸の面で、下端に放送中番組の進み具合のバーが付く。
 ///
 /// 画面の組み立て:
 /// - ロゴ帯とカテゴリ帯は画面側の重ね物 (headerContainer) に置き、横には動かさない。
@@ -19,8 +17,8 @@ import UIKit
 ///   横に並べ、指に付いて一緒に滑らせる (透けて重なることはない)。
 ///   離した位置 (半分超え) と勢いで、隣へ進むか元に戻るかが決まる。
 ///   カテゴリ帯の下線はドラッグの進み具合に連動して滑る。
-final class LiveListViewController: UIViewController, UITableViewDataSource, UITableViewDelegate,
-    UIGestureRecognizerDelegate {
+final class LiveListViewController: UIViewController, UICollectionViewDataSource,
+    UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate {
     private let headerView = SPHeaderView()
     /// ロゴ帯とカテゴリ帯をまとめた画面側の重ね物。縦スクロールに合わせて
     /// 上へずらし、カテゴリ帯だけが上端に残る形にする。横には動かさない。
@@ -48,9 +46,12 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
     private let pagePan = UIPanGestureRecognizer()
     /// いま出ているページの一覧。tag にカテゴリの順番を持たせ、
     /// データの出し分けに使う。
-    private var currentTableView: UITableView!
+    private var currentGridView: UICollectionView!
     /// 横ドラッグ・タップ切り替えの最中だけ隣に並ぶページの一覧。
-    private var neighborTableView: UITableView?
+    private var neighborGridView: UICollectionView?
+    /// ページの受け枠の大きさの控え。変わったらタイルの幅を
+    /// 決め直すために使う。
+    private var lastPagerSize: CGSize = .zero
     private let refreshControl = UIRefreshControl()
     private let statusLabel = UILabel()
     /// 番組表への浮きボタン (Web 版のテレビ画面と同じ置き方)。
@@ -144,11 +145,11 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         pagePan.delegate = self
         pagerContainer.addGestureRecognizer(pagePan)
 
-        currentTableView = makeTableView(groupIndex: 0)
-        pagerContainer.addSubview(currentTableView)
+        currentGridView = makeGridView(groupIndex: 0)
+        pagerContainer.addSubview(currentGridView)
         refreshControl.tintColor = AppPalette.accent
         refreshControl.addTarget(self, action: #selector(refresh), for: .valueChanged)
-        currentTableView.refreshControl = refreshControl
+        currentGridView.refreshControl = refreshControl
 
         setupHeader()
 
@@ -256,39 +257,39 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
     /// カテゴリごとのページ (一覧) を作る。先頭の位置は重ね物の下に合わせる。
     /// 横ドラッグのしぐさ自体は受け枠側に1つだけある (pagePan) ため、
     /// ここでは縦スクロールに、そのしぐさの成否を待つ決まりだけを付ける。
-    private func makeTableView(groupIndex: Int) -> UITableView {
-        let table = UITableView(frame: .zero, style: .plain)
-        table.tag = groupIndex
-        table.dataSource = self
-        table.delegate = self
-        table.register(LiveChannelCell.self, forCellReuseIdentifier: LiveChannelCell.reuseID)
-        // 行の高さはカードの中身 (次の番組の有無など) に合わせて自動で決める。
-        // 推定値は Web 版カードのスマホ縦の intrinsic height (162.25px) + カード間隔 (10px)。
-        table.rowHeight = UITableView.automaticDimension
-        table.estimatedRowHeight = 172
-        table.backgroundColor = AppPalette.background
-        table.separatorStyle = .none
-        // 一覧の下端の余白は Web 版 (スマホ縦) の padding-bottom 12px。
-        table.contentInset = UIEdgeInsets(top: tablesTopInset, left: 0, bottom: 12, right: 0)
-        table.scrollIndicatorInsets = UIEdgeInsets(top: tablesTopInset, left: 0, bottom: 0, right: 0)
-        table.contentOffset = CGPoint(x: 0, y: -tablesTopInset)
+    /// 並びは2列グリッド: 左右の余白 8px、タイルの間隔 10px、
+    /// 先頭の上は 10px、下端は 12px (以前のカード一覧の余白と同じ)。
+    private func makeGridView(groupIndex: Int) -> UICollectionView {
+        let layout = UICollectionViewFlowLayout()
+        layout.minimumInteritemSpacing = 10
+        layout.minimumLineSpacing = 10
+        layout.sectionInset = UIEdgeInsets(top: 10, left: 8, bottom: 12, right: 8)
+        let grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        grid.tag = groupIndex
+        grid.dataSource = self
+        grid.delegate = self
+        grid.register(LiveChannelTileCell.self, forCellWithReuseIdentifier: LiveChannelTileCell.reuseID)
+        grid.backgroundColor = AppPalette.background
+        grid.contentInset = UIEdgeInsets(top: tablesTopInset, left: 0, bottom: 0, right: 0)
+        grid.scrollIndicatorInsets = UIEdgeInsets(top: tablesTopInset, left: 0, bottom: 0, right: 0)
+        grid.contentOffset = CGPoint(x: 0, y: -tablesTopInset)
         // 縦スクロールは、横ドラッグのしぐさ (受け枠の pagePan) が
         // 不成立になるまで待つ。横方向のときはページ送りが先に拾い、
         // 縦方向のときはこのしぐさが即座に不成立になってスクロールが始まる。
         // どのページが表示中になっても同じ決まりが要るため、作るたびに付ける。
-        table.panGestureRecognizer.require(toFail: pagePan)
-        configureEmptyState(for: table)
-        return table
+        grid.panGestureRecognizer.require(toFail: pagePan)
+        configureEmptyState(for: grid)
+        return grid
     }
 
     /// ピン留めの分類が空のときだけ、そのページの地に説明を出す
     /// (Web 版のピン留めタブの空表示と同じ文面・置き方)。
     /// それ以外のページ・ピン留めがあるときは何も出さない。
-    private func configureEmptyState(for table: UITableView) {
-        guard groups.indices.contains(table.tag),
-              groups[table.tag].type == Self.pinnedGroupType,
-              groups[table.tag].channels.isEmpty else {
-            table.backgroundView = nil
+    private func configureEmptyState(for grid: UICollectionView) {
+        guard groups.indices.contains(grid.tag),
+              groups[grid.tag].type == Self.pinnedGroupType,
+              groups[grid.tag].channels.isEmpty else {
+            grid.backgroundView = nil
             return
         }
         let container = UIView()
@@ -328,14 +329,20 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
             stack.trailingAnchor.constraint(
                 lessThanOrEqualTo: container.trailingAnchor, constant: -24),
         ])
-        table.backgroundView = container
+        grid.backgroundView = container
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         // ページ切り替えの最中は枠をドラッグ／アニメーション側が動かすため触らない。
         guard !isPageTransitioning else { return }
-        currentTableView.frame = pagerContainer.bounds
+        currentGridView.frame = pagerContainer.bounds
+        // 画面の幅が変わったら (回転など)、タイルの幅と高さを決め直す。
+        if lastPagerSize != pagerContainer.bounds.size {
+            lastPagerSize = pagerContainer.bounds.size
+            currentGridView.collectionViewLayout.invalidateLayout()
+            neighborGridView?.collectionViewLayout.invalidateLayout()
+        }
     }
 
     /// 番組表への浮きボタン。Web 版のテレビ画面 (TV/Home.vue) の
@@ -532,26 +539,26 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         // タップでも、ドラッグと同じ滑る動きで移る。新しいページは先頭から出す。
         let step = target > selectedGroupIndex ? 1 : -1
         isPageTransitioning = true
-        currentTableView.isScrollEnabled = false
+        currentGridView.isScrollEnabled = false
         let width = pagerContainer.bounds.width
-        let neighbor = makeTableView(groupIndex: target)
+        let neighbor = makeGridView(groupIndex: target)
         neighbor.isScrollEnabled = false
         neighbor.frame = CGRect(
             x: CGFloat(step) * width, y: 0,
             width: width, height: pagerContainer.bounds.height)
         pagerContainer.addSubview(neighbor)
-        neighborTableView = neighbor
+        neighborGridView = neighbor
         pageDrag = PageDrag(
             targetIndex: target, step: step, startHeaderHidden: currentHeaderHidden())
         UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut], animations: {
-            self.currentTableView.frame.origin.x = -CGFloat(step) * width
+            self.currentGridView.frame.origin.x = -CGFloat(step) * width
             neighbor.frame.origin.x = 0
             self.highlightLeadingConstraint?.constant = CGFloat(target) * 90
             // 新しいページは先頭から出るため、ロゴ帯も先頭の位置に戻す。
             self.headerTopConstraint?.constant = 0
             self.view.layoutIfNeeded()
         }, completion: { _ in
-            self.finalizeCategorySwitch(toTable: neighbor, index: target)
+            self.finalizeCategorySwitch(toGrid: neighbor, index: target)
             self.pageDrag = nil
         })
     }
@@ -607,18 +614,18 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         let step = directionX < 0 ? 1 : -1
         let target = selectedGroupIndex + step
         isPageTransitioning = true
-        currentTableView.isScrollEnabled = false
+        currentGridView.isScrollEnabled = false
         var drag = PageDrag(
             targetIndex: nil, step: step, startHeaderHidden: currentHeaderHidden())
         if groups.indices.contains(target) {
             let width = pagerContainer.bounds.width
-            let neighbor = makeTableView(groupIndex: target)
+            let neighbor = makeGridView(groupIndex: target)
             neighbor.isScrollEnabled = false
             neighbor.frame = CGRect(
                 x: CGFloat(step) * width, y: 0,
                 width: width, height: pagerContainer.bounds.height)
             pagerContainer.addSubview(neighbor)
-            neighborTableView = neighbor
+            neighborGridView = neighbor
             drag.targetIndex = target
         }
         pageDrag = drag
@@ -641,8 +648,8 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
                 tx = rawX * 0.25
             }
             let progress = min(max(toward / width, 0), 1)
-            currentTableView.frame.origin.x = tx
-            neighborTableView?.frame.origin.x = CGFloat(drag.step) * width + tx
+            currentGridView.frame.origin.x = tx
+            neighborGridView?.frame.origin.x = CGFloat(drag.step) * width + tx
             // 下線は今の項目と隣の項目の間を、進み具合に応じて滑る。
             highlightLeadingConstraint?.constant =
                 (CGFloat(selectedGroupIndex) + CGFloat(drag.step) * progress) * 90
@@ -652,7 +659,7 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         } else {
             // 端: 隣が無いので、少しだけ動いて止まる。
             tx = max(-44, min(44, rawX * 0.2))
-            currentTableView.frame.origin.x = tx
+            currentGridView.frame.origin.x = tx
         }
     }
 
@@ -675,15 +682,15 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
     /// 戻る場合は今のページと下線・ロゴ帯を開始時点の状態まで、それぞれ滑らせる。
     private func animatePageSlide(complete: Bool, drag: PageDrag) {
         let width = pagerContainer.bounds.width
-        let neighbor = neighborTableView
+        let neighbor = neighborGridView
         UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut], animations: {
             if complete, let neighbor, let target = drag.targetIndex {
-                self.currentTableView.frame.origin.x = -CGFloat(drag.step) * width
+                self.currentGridView.frame.origin.x = -CGFloat(drag.step) * width
                 neighbor.frame.origin.x = 0
                 self.highlightLeadingConstraint?.constant = CGFloat(target) * 90
                 self.headerTopConstraint?.constant = 0
             } else {
-                self.currentTableView.frame.origin.x = 0
+                self.currentGridView.frame.origin.x = 0
                 if let neighbor {
                     neighbor.frame.origin.x = CGFloat(drag.step) * width
                 }
@@ -693,11 +700,11 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
             self.view.layoutIfNeeded()
         }, completion: { _ in
             if complete, let neighbor, let target = drag.targetIndex {
-                self.finalizeCategorySwitch(toTable: neighbor, index: target)
+                self.finalizeCategorySwitch(toGrid: neighbor, index: target)
             } else {
                 neighbor?.removeFromSuperview()
-                self.neighborTableView = nil
-                self.currentTableView.isScrollEnabled = true
+                self.neighborGridView = nil
+                self.currentGridView.isScrollEnabled = true
                 self.isPageTransitioning = false
             }
             self.pageDrag = nil
@@ -707,17 +714,17 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
     /// ページの入れ替えの後片付け。隣だったページを今のページにし、
     /// 引っ張り直しの下準備と、帯の中で選ばれている項目が見える位置への
     /// スクロールを付け直す。
-    private func finalizeCategorySwitch(toTable newTable: UITableView, index: Int) {
-        let old = currentTableView
+    private func finalizeCategorySwitch(toGrid newGrid: UICollectionView, index: Int) {
+        let old = currentGridView
         old?.refreshControl = nil
         old?.removeFromSuperview()
-        currentTableView = newTable
-        neighborTableView = nil
+        currentGridView = newGrid
+        neighborGridView = nil
         selectedGroupIndex = index
-        configureEmptyState(for: newTable)
-        newTable.isScrollEnabled = true
-        newTable.refreshControl = refreshControl
-        newTable.frame = pagerContainer.bounds
+        configureEmptyState(for: newGrid)
+        newGrid.isScrollEnabled = true
+        newGrid.refreshControl = refreshControl
+        newGrid.frame = pagerContainer.bounds
         updateCategoryHighlight(animated: false)
         scrollCategoryBarToSelected()
         updateHeaderPosition()
@@ -755,7 +762,7 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
 
     /// いまのページのスクロールで、ロゴ帯がどれだけ隠れているか (0〜ロゴ帯の高さ)。
     private func currentHeaderHidden() -> CGFloat {
-        let scrolled = currentTableView.contentOffset.y + tablesTopInset
+        let scrolled = currentGridView.contentOffset.y + tablesTopInset
         return min(max(scrolled, 0), SPHeaderView.height)
     }
 
@@ -767,7 +774,7 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         // ページ切り替えの最中は、ヘッダーの位置はドラッグ／アニメーション側が受け持つ。
-        guard scrollView === currentTableView, !isPageTransitioning else { return }
+        guard scrollView === currentGridView, !isPageTransitioning else { return }
         updateHeaderPosition()
     }
 
@@ -777,15 +784,15 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         categoryBar.isHidden = groups.isEmpty
         categoryBarHeightConstraint?.constant = categoryBarHeight
         headerHeightConstraint?.constant = SPHeaderView.height + categoryBarHeight
-        for table in [currentTableView, neighborTableView].compactMap({ $0 }) {
-            let oldTop = table.contentInset.top
+        for grid in [currentGridView, neighborGridView].compactMap({ $0 }) {
+            let oldTop = grid.contentInset.top
             let newTop = tablesTopInset
             guard oldTop != newTop else { continue }
-            let wasAtTop = table.contentOffset.y <= -oldTop + 0.5
-            table.contentInset.top = newTop
-            table.scrollIndicatorInsets.top = newTop
+            let wasAtTop = grid.contentOffset.y <= -oldTop + 0.5
+            grid.contentInset.top = newTop
+            grid.scrollIndicatorInsets.top = newTop
             if wasAtTop {
-                table.contentOffset.y = -newTop
+                grid.contentOffset.y = -newTop
             }
         }
         updateHeaderPosition()
@@ -955,9 +962,9 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         rebuildCategoryControl()
         // 分類の並びが変わっていた場合に備え、表示中のページの番号を
         // 選択中の項目に付け直してから読み直す。
-        currentTableView.tag = selectedGroupIndex
-        currentTableView.reloadData()
-        configureEmptyState(for: currentTableView)
+        currentGridView.tag = selectedGroupIndex
+        currentGridView.reloadData()
+        configureEmptyState(for: currentGridView)
         scrollCategoryBarToSelected()
         updateHeaderMetrics()
     }
@@ -1042,32 +1049,32 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
         return 0
     }
 
-    // MARK: - UITableViewDataSource
+    // MARK: - UICollectionViewDataSource
 
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        channels(forGroupAt: tableView.tag).count
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        channels(forGroupAt: collectionView.tag).count
     }
 
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(
-            withIdentifier: LiveChannelCell.reuseID, for: indexPath) as! LiveChannelCell
-        let channel = channels(forGroupAt: tableView.tag)[indexPath.row]
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(
+            withReuseIdentifier: LiveChannelTileCell.reuseID, for: indexPath) as! LiveChannelTileCell
+        let channel = channels(forGroupAt: collectionView.tag)[indexPath.item]
         let isPinned = SyncedSettingsStore.shared.current.pinnedChannelIDs.contains(channel.id)
         cell.configure(with: channel, isPinned: isPinned)
         cell.onPinToggle = { [weak self] in self?.togglePin(for: channel) }
-        // ロゴはキャッシュにあればその場で出し、無ければ行ごとに後から読み込む
+        // ロゴはキャッシュにあればその場で出し、無ければタイルごとに後から読み込む
         // (一覧の表示をロゴの取得で待たせない)。
         if let logo = logoCache.object(forKey: channel.id as NSString) {
             cell.setLogo(logo)
         } else {
-            loadLogo(for: channel, at: indexPath, in: tableView)
+            loadLogo(for: channel, at: indexPath, in: collectionView)
         }
         return cell
     }
 
-    /// 局ロゴを取ってきて、表示中の行がまだ同じ局ならその場で反映する。
-    /// 取れなかった局 (ロゴ無しなど) は文字だけの行のままにし、再取得もしない。
-    private func loadLogo(for channel: LiveChannel, at indexPath: IndexPath, in tableView: UITableView) {
+    /// 局ロゴを取ってきて、表示中のタイルがまだ同じ局ならその場で反映する。
+    /// 取れなかった局 (ロゴ無しなど) は地だけのままにし、再取得もしない。
+    private func loadLogo(for channel: LiveChannel, at indexPath: IndexPath, in grid: UICollectionView) {
         guard !failedLogoIDs.contains(channel.id),
               !logoLoadingIDs.contains(channel.id) else { return }
         logoLoadingIDs.insert(channel.id)
@@ -1080,21 +1087,36 @@ final class LiveListViewController: UIViewController, UITableViewDataSource, UIT
                 return
             }
             self.logoCache.setObject(image, forKey: channel.id as NSString)
-            // カテゴリ切り替えなどで行の対応が変わっていたら反映しない
-            // (次にその行が表示されるときにキャッシュから出る)。
-            let channels = self.channels(forGroupAt: tableView.tag)
-            guard channels.indices.contains(indexPath.row),
-                  channels[indexPath.row].id == channel.id,
-                  let cell = tableView.cellForRow(at: indexPath) as? LiveChannelCell else { return }
+            // カテゴリ切り替えなどでタイルの対応が変わっていたら反映しない
+            // (次にそのタイルが表示されるときにキャッシュから出る)。
+            let channels = self.channels(forGroupAt: grid.tag)
+            guard channels.indices.contains(indexPath.item),
+                  channels[indexPath.item].id == channel.id,
+                  let cell = grid.cellForItem(at: indexPath) as? LiveChannelTileCell else { return }
             cell.setLogo(image)
         }
     }
 
-    // MARK: - UITableViewDelegate
+    // MARK: - UICollectionViewDelegateFlowLayout
 
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        let channel = channels(forGroupAt: tableView.tag)[indexPath.row]
+    /// タイルの大きさ。幅は「画面幅 − 左右の余白 (8+8) − 列の間隔 (10)」の
+    /// 半分、高さはタイル側の組み立てから決める。
+    func collectionView(_ collectionView: UICollectionView,
+                        layout collectionViewLayout: UICollectionViewLayout,
+                        sizeForItemAt indexPath: IndexPath) -> CGSize {
+        let channels = channels(forGroupAt: collectionView.tag)
+        let available = collectionView.bounds.width - 16
+        let width = floor((available - 10) / 2)
+        guard channels.indices.contains(indexPath.item) else {
+            return CGSize(width: width, height: width)
+        }
+        return CGSize(
+            width: width,
+            height: LiveChannelTileCell.tileHeight(for: channels[indexPath.item], tileWidth: width))
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        let channel = channels(forGroupAt: collectionView.tag)[indexPath.item]
         // チューナーに空きがなく受信中でもないチャンネルは視聴できないため、
         // 再生画面へは移らず理由を知らせる (Web 版と同じ。チューナー
         // 使用中のチャンネル表示のトグルがオンのときだけ)。
@@ -1513,6 +1535,319 @@ final class LiveChannelCell: UITableViewCell {
         guard let start = program.startDate, let end = program.endDate, end > start else { return 0 }
         let elapsed = Date().timeIntervalSince(start)
         return min(max(elapsed / end.timeIntervalSince(start), 0), 1)
+    }
+
+    /// 局ロゴを出す。取れなかった局では呼ばれず、地だけのままになる。
+    func setLogo(_ image: UIImage) {
+        logoView.image = image
+    }
+}
+
+/// 生放送一覧のタイル (2列グリッドの1件)。上の面に局ロゴを大きく置き、
+/// その下にチャンネル名、いまの番組名 (太字・最大2行)、時刻、勢いと
+/// 視聴数を小さい文字で並べる。下端に進み具合のバー、右上の隅に
+/// ピン留めの小さいボタンを置く。次の番組はタイルには出さない
+/// (再生画面で見られる)。
+final class LiveChannelTileCell: UICollectionViewCell {
+    static let reuseID = "LiveChannelTileCell"
+
+    // 組み立ての寸法 (tileHeight と共用)。
+    private static let paddingTop: CGFloat = 10
+    private static let paddingBottom: CGFloat = 12
+    private static let paddingSide: CGFloat = 10
+    private static let logoHeight: CGFloat = 54
+    private static let statusRowHeight: CGFloat = 14
+    private static let nameFont = UIFont.scaledSystemFont(ofSize: 12.5)
+    private static let titleFont = UIFont.scaledSystemFont(ofSize: 13, weight: .bold)
+    private static let timeFont = UIFont.scaledSystemFont(ofSize: 11)
+    private static let statusFont = UIFont.scaledSystemFont(ofSize: 10.5)
+    private static let noticeFont = UIFont.scaledSystemFont(ofSize: 11, weight: .bold)
+
+    /// タイルの高さ。幅から中身の幅を決め、番組名の行数 (最大2行) と
+    /// チューナー使用中の案内の有無で決める。他の要素は固定の高さ。
+    static func tileHeight(for channel: LiveChannel, tileWidth: CGFloat) -> CGFloat {
+        let contentWidth = tileWidth - paddingSide * 2
+        var height = paddingTop + logoHeight
+        height += 8 + nameFont.lineHeight
+        if AppEdition.tunerInUseEnabled && !channel.isTunerViewable {
+            height += 5 + noticeFont.lineHeight * 2
+        }
+        if let present = channel.program_present {
+            let attributed = decoratedProgramTitle(
+                present.title, font: titleFont, textColor: .black)
+            let measured = attributed.boundingRect(
+                with: CGSize(width: contentWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height
+            let lines = measured <= titleFont.lineHeight * 1.2 ? 1 : 2
+            height += 5 + CGFloat(lines) * titleFont.lineHeight
+            if !programTimeText(present).isEmpty {
+                height += 2 + timeFont.lineHeight
+            }
+        }
+        height += 5 + statusRowHeight
+        height += paddingBottom
+        return ceil(height)
+    }
+
+    /// Web 版の ProgramUtils.getProgramProgress と同じ計算
+    /// (LiveChannelCell と同じ)。
+    private static func programProgress(_ program: LiveProgram) -> Double {
+        guard let start = program.startDate, let end = program.endDate, end > start else { return 0 }
+        let elapsed = Date().timeIntervalSince(start)
+        return min(max(elapsed / end.timeIntervalSince(start), 0), 1)
+    }
+
+    /// Web 版の ProgramUtils.getProgramTime (時刻のみ) と同じ形
+    /// (LiveChannelCell と同じ計算)。
+    private static func programTimeText(_ program: LiveProgram) -> String {
+        guard let start = program.startDate, let end = program.endDate else { return "" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        formatter.locale = Locale(identifier: "ja_JP")
+        return TimeFormat.apply28HourClock("\(formatter.string(from: start)) ～ \(formatter.string(from: end))")
+    }
+
+    private let cardView = UIView()
+    private let logoFace = UIView()
+    private let logoView = UIImageView()
+    private let nameLabel = UILabel()
+    private let tunerUnavailableWrap = UIView()
+    private let tunerUnavailableLabel = UILabel()
+    private let presentTitleLabel = UILabel()
+    private let presentTimeLabel = UILabel()
+    private let forceIconView = UIImageView()
+    private let forceLabel = UILabel()
+    private let viewersIconView = UIImageView()
+    private let viewersLabel = UILabel()
+    private let forceGroup = UIStackView()
+    private let viewersGroup = UIStackView()
+    private let progressView = LiveProgressView()
+    private let pinButton = RippleButton()
+    var onPinToggle: (() -> Void)?
+    /// 押したときの波紋 (カード一覧と同じ部品)。
+    private let ripple = RippleSurface()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        cardView.backgroundColor = AppPalette.panel
+        cardView.layer.cornerRadius = 11
+        cardView.clipsToBounds = true
+        cardView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(cardView)
+
+        // ロゴの面。局ごとに縦横比が違うロゴを、面の中で収まる
+        // 大きさで出す (前後は余白 4px)。読み込まれるまでの地は
+        // カード一覧と同じ gray。
+        logoFace.backgroundColor = AppPalette.placeholder
+        logoFace.layer.cornerRadius = 6
+        logoFace.clipsToBounds = true
+        logoFace.translatesAutoresizingMaskIntoConstraints = false
+        logoView.contentMode = .scaleAspectFit
+        logoView.translatesAutoresizingMaskIntoConstraints = false
+        logoFace.addSubview(logoView)
+
+        nameLabel.font = Self.nameFont
+        nameLabel.textColor = AppPalette.text
+        nameLabel.numberOfLines = 1
+        nameLabel.lineBreakMode = .byTruncatingTail
+
+        // チューナー使用中の案内はカード一覧と同じ文面・色。
+        // タイルの幅では1行に収まらないため、最大2行にする。
+        tunerUnavailableLabel.text = "チューナー使用中のため視聴できません"
+        tunerUnavailableLabel.font = Self.noticeFont
+        tunerUnavailableLabel.textColor = AppPalette.warning
+        tunerUnavailableLabel.numberOfLines = 2
+        tunerUnavailableLabel.translatesAutoresizingMaskIntoConstraints = false
+        tunerUnavailableWrap.addSubview(tunerUnavailableLabel)
+        tunerUnavailableWrap.isHidden = true
+        NSLayoutConstraint.activate([
+            tunerUnavailableLabel.topAnchor.constraint(equalTo: tunerUnavailableWrap.topAnchor),
+            tunerUnavailableLabel.bottomAnchor.constraint(equalTo: tunerUnavailableWrap.bottomAnchor),
+            tunerUnavailableLabel.leadingAnchor.constraint(equalTo: tunerUnavailableWrap.leadingAnchor),
+            tunerUnavailableLabel.trailingAnchor.constraint(equalTo: tunerUnavailableWrap.trailingAnchor),
+        ])
+
+        presentTitleLabel.font = Self.titleFont
+        presentTitleLabel.textColor = AppPalette.text
+        presentTitleLabel.numberOfLines = 2
+        presentTitleLabel.lineBreakMode = .byTruncatingTail
+
+        presentTimeLabel.font = Self.timeFont
+        presentTimeLabel.textColor = AppPalette.metaText
+        presentTimeLabel.numberOfLines = 1
+
+        // 勢い・視聴数は小さい文字で1行に収める。アイコンが意味を
+        // 担うため、文字は値だけにする (読み上げ用には正式な
+        // 文面を付ける)。
+        forceLabel.font = Self.statusFont
+        forceLabel.textColor = AppPalette.metaText
+        viewersLabel.font = Self.statusFont
+        viewersLabel.textColor = AppPalette.metaText
+        forceIconView.contentMode = .scaleAspectFit
+        viewersIconView.contentMode = .scaleAspectFit
+        forceGroup.axis = .horizontal
+        forceGroup.alignment = .center
+        forceGroup.spacing = 3
+        forceGroup.addArrangedSubview(forceIconView)
+        forceGroup.addArrangedSubview(forceLabel)
+        viewersGroup.axis = .horizontal
+        viewersGroup.alignment = .center
+        viewersGroup.spacing = 3
+        viewersGroup.addArrangedSubview(viewersIconView)
+        viewersGroup.addArrangedSubview(viewersLabel)
+        let statusRow = UIStackView(arrangedSubviews: [forceGroup, viewersGroup])
+        statusRow.axis = .horizontal
+        statusRow.alignment = .center
+        statusRow.spacing = 12
+
+        let mainStack = UIStackView(arrangedSubviews: [
+            logoFace, nameLabel, tunerUnavailableWrap,
+            presentTitleLabel, presentTimeLabel, statusRow,
+        ])
+        mainStack.axis = .vertical
+        mainStack.spacing = 5
+        mainStack.setCustomSpacing(8, after: logoFace)
+        mainStack.setCustomSpacing(2, after: presentTitleLabel)
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(mainStack)
+
+        progressView.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(progressView)
+
+        // ピン留めのボタンはタイルの右上の隅に重ねる。ロゴの色に
+        // 埋もれないよう、薄い黒の丸い地を敷く。
+        pinButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_fluent_pin_20_filled", pointSize: 18,
+                                        fallbackSystemName: "pin.fill"),
+            for: .normal)
+        pinButton.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        pinButton.layer.cornerRadius = 16
+        pinButton.addTarget(self, action: #selector(pinButtonTapped), for: .touchUpInside)
+        pinButton.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(pinButton)
+
+        // 波紋の入れ物はカードの一番上に重ねる (操作は受けない)。
+        cardView.addSubview(ripple.container)
+
+        NSLayoutConstraint.activate([
+            cardView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            mainStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: Self.paddingTop),
+            mainStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: Self.paddingSide),
+            mainStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -Self.paddingSide),
+            logoFace.heightAnchor.constraint(equalToConstant: Self.logoHeight),
+            logoView.topAnchor.constraint(equalTo: logoFace.topAnchor, constant: 4),
+            logoView.bottomAnchor.constraint(equalTo: logoFace.bottomAnchor, constant: -4),
+            logoView.leadingAnchor.constraint(equalTo: logoFace.leadingAnchor, constant: 4),
+            logoView.trailingAnchor.constraint(equalTo: logoFace.trailingAnchor, constant: -4),
+            forceIconView.widthAnchor.constraint(equalToConstant: 10),
+            forceIconView.heightAnchor.constraint(equalToConstant: 11),
+            viewersIconView.widthAnchor.constraint(equalToConstant: 13),
+            viewersIconView.heightAnchor.constraint(equalToConstant: 12),
+            statusRow.heightAnchor.constraint(equalToConstant: Self.statusRowHeight),
+            progressView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+            progressView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+            progressView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
+            progressView.heightAnchor.constraint(equalToConstant: 4),
+            pinButton.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 4),
+            pinButton.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -4),
+            pinButton.widthAnchor.constraint(equalToConstant: 32),
+            pinButton.heightAnchor.constraint(equalToConstant: 32),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        ripple.update(bounds: cardView.bounds, cornerRadius: cardView.layer.cornerRadius)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        guard let touch = touches.first else { return }
+        ripple.startRipple(at: touch.location(in: cardView))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        ripple.endRipple()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        ripple.cancelRipple()
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        logoView.image = nil
+        progressView.ratio = 0
+        onPinToggle = nil
+        tunerUnavailableWrap.isHidden = true
+        cardView.alpha = 1
+    }
+
+    @objc private func pinButtonTapped() {
+        onPinToggle?()
+    }
+
+    func configure(with channel: LiveChannel, isPinned: Bool) {
+        // チューナー使用中で視聴できない局は、カード一覧と同じく
+        // 全体を薄くして案内を出す。
+        let tunerUnavailable = AppEdition.tunerInUseEnabled && !channel.isTunerViewable
+        tunerUnavailableWrap.isHidden = !tunerUnavailable
+        cardView.alpha = tunerUnavailable ? 0.55 : 1
+        pinButton.tintColor = isPinned
+            ? UIColor(red: 0xFF / 255, green: 0x70 / 255, blue: 0x88 / 255, alpha: 1)
+            : .white
+        pinButton.accessibilityLabel = isPinned ? "ピン留めを外す" : "ピン留めする"
+        if let number = channel.channel_number, !number.isEmpty {
+            nameLabel.text = "Ch: \(number) \(channel.name)"
+        } else {
+            nameLabel.text = channel.name
+        }
+        // 勢い (段階で色が変わるのはカード一覧と同じ)。
+        let force = channel.jikkyo_force
+        forceLabel.text = "\(force.map(String.init) ?? "--") コメ/分"
+        forceGroup.accessibilityLabel = "勢い: \(force.map(String.init) ?? "--") コメ/分"
+        let forceColor: UIColor
+        switch force ?? 0 {
+        case 500...: forceColor = UIColor(red: 0xE7 / 255, green: 0x55 / 255, blue: 0x6E / 255, alpha: 1)
+        case 200...: forceColor = UIColor(red: 0xE7 / 255, green: 0x6B / 255, blue: 0x55 / 255, alpha: 1)
+        case 100...: forceColor = UIColor(red: 0xE7 / 255, green: 0xA3 / 255, blue: 0x55 / 255, alpha: 1)
+        default: forceColor = AppPalette.metaText
+        }
+        forceLabel.textColor = forceColor
+        forceIconView.image = UIImage.bundledTemplateIcon(
+            named: "ic_fa_fire", size: CGSize(width: 10, height: 11),
+            fallbackSystemName: "flame.fill"
+        )?.withTintColor(forceColor, renderingMode: .alwaysOriginal)
+        viewersLabel.text = "\(channel.viewer_count ?? 0)"
+        viewersGroup.accessibilityLabel = "視聴数: \(channel.viewer_count ?? 0)"
+        viewersIconView.image = UIImage.bundledTemplateIcon(
+            named: "ic_fa_eye", size: CGSize(width: 13, height: 12),
+            fallbackSystemName: "eye.fill"
+        )?.withTintColor(AppPalette.metaText, renderingMode: .alwaysOriginal)
+
+        if let present = channel.program_present {
+            presentTitleLabel.attributedText = decoratedProgramTitle(
+                present.title, font: Self.titleFont, textColor: AppPalette.text)
+            presentTitleLabel.isHidden = false
+            presentTimeLabel.text = Self.programTimeText(present)
+            presentTimeLabel.isHidden = presentTimeLabel.text?.isEmpty ?? true
+            progressView.isHidden = false
+            progressView.ratio = Self.programProgress(present)
+        } else {
+            presentTitleLabel.isHidden = true
+            presentTimeLabel.isHidden = true
+            progressView.isHidden = true
+        }
     }
 
     /// 局ロゴを出す。取れなかった局では呼ばれず、地だけのままになる。
