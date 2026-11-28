@@ -3619,21 +3619,23 @@ final class VideoCell: UITableViewCell {
     private static let mylistCheckImage = VideoCell.mylistIcon(named: "ic_mylist_check")
     private static let mylistTrashImage = VideoCell.mylistIcon(named: "ic_mylist_trash")
 
-    /// 縦向きの三点の絵。SF Symbol の「ellipsis」は横向きしか
-    /// 無いため、90度回して縦向きにしたものを使う。
+    /// 縦向きの三点の絵。以前は SF Symbol の「ellipsis」を
+    /// 90度回して使っていたが、実機では十字のような形に崩れて
+    /// 読めたため、丸を3つ縦に並べて描いた絵に替えた (YouTube の
+    /// 「⋮」と同じ、普通の縦の3点)。色はボタン側の色指定に
+    /// 付いてくるよう型 (template) で出す。
     private static let verticalEllipsisImage: UIImage? = {
-        let configuration = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
-        guard let base = UIImage(systemName: "ellipsis", withConfiguration: configuration)
-        else { return nil }
-        let rotatedSize = CGSize(width: base.size.height, height: base.size.width)
-        let renderer = UIGraphicsImageRenderer(size: rotatedSize)
+        let size = CGSize(width: 20, height: 20)
+        let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { _ in
-            guard let context = UIGraphicsGetCurrentContext() else { return }
-            context.translateBy(x: rotatedSize.width / 2, y: rotatedSize.height / 2)
-            context.rotate(by: .pi / 2)
-            base.draw(in: CGRect(
-                x: -base.size.width / 2, y: -base.size.height / 2,
-                width: base.size.width, height: base.size.height))
+            UIColor.black.setFill()
+            let radius: CGFloat = 2.1
+            for centerY in [4.5, 10, 15.5] as [CGFloat] {
+                let rect = CGRect(
+                    x: size.width / 2 - radius, y: centerY - radius,
+                    width: radius * 2, height: radius * 2)
+                UIBezierPath(ovalIn: rect).fill()
+            }
         }.withRenderingMode(.alwaysTemplate)
     }()
 
