@@ -530,7 +530,7 @@ final class ReservationCell: UITableViewCell {
         selectionStyle = .none
 
         cardView.backgroundColor = AppPalette.panel
-        cardView.layer.cornerRadius = 11
+        cardView.layer.cornerRadius = 12
         cardView.clipsToBounds = true
         cardView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(cardView)
@@ -610,7 +610,7 @@ final class ReservationCell: UITableViewCell {
         logoView.contentMode = .scaleAspectFill
         logoView.clipsToBounds = true
         logoView.backgroundColor = AppPalette.placeholder
-        logoView.layer.cornerRadius = 2
+        logoView.layer.cornerRadius = 4
         logoView.isHidden = true
         logoView.translatesAutoresizingMaskIntoConstraints = false
         channelLabel.font = .scaledSystemFont(ofSize: 11.5)

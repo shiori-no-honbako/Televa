@@ -222,7 +222,7 @@ final class SettingsCategoryViewController: UIViewController {
     private func makeGroupSurface(rows: [SettingsListRowView]) -> UIView {
         let surface = UIView()
         surface.backgroundColor = AppPalette.panel
-        surface.layer.cornerRadius = 10
+        surface.layer.cornerRadius = 12
         surface.clipsToBounds = true
         let stack = UIStackView(arrangedSubviews: rows)
         stack.axis = .vertical

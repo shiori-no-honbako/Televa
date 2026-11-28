@@ -553,7 +553,7 @@ enum SettingsGroupedListForm {
         let surface = UIView()
         surface.tag = settingsGroupSurfaceTag
         surface.backgroundColor = AppPalette.panel
-        surface.layer.cornerRadius = 10
+        surface.layer.cornerRadius = 12
         surface.clipsToBounds = true
         let inner = UIStackView()
         inner.axis = .vertical

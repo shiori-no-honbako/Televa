@@ -1569,7 +1569,7 @@ final class PlayerViewController: UIViewController {
         // 時刻を出す (Web 版プレイヤーのシークバーのプレビューと同じ出方)。
         // シーク中だけ出し、タイル画像が届くまでは時刻だけ出す。
         seekPreviewView.backgroundColor = UIColor.black.withAlphaComponent(0.78)
-        seekPreviewView.layer.cornerRadius = 6
+        seekPreviewView.layer.cornerRadius = 8
         seekPreviewView.clipsToBounds = true
         seekPreviewView.isHidden = true
         seekPreviewView.translatesAutoresizingMaskIntoConstraints = false
@@ -1753,7 +1753,7 @@ final class PlayerViewController: UIViewController {
         // ハイライト横断再生の印 (Web 版と同じく映像の左上)。
         // 横断再生の対象になっている間だけ出す。
         reelBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.65)
-        reelBadgeView.layer.cornerRadius = 6
+        reelBadgeView.layer.cornerRadius = 8
         reelBadgeView.isHidden = true
         reelBadgeView.translatesAutoresizingMaskIntoConstraints = false
         reelBadgeLabel.font = .scaledSystemFont(ofSize: 12.5, weight: .semibold)
@@ -2019,7 +2019,7 @@ final class PlayerViewController: UIViewController {
         logoImageView.backgroundColor = AppPalette.placeholder
         logoImageView.contentMode = .scaleAspectFill
         logoImageView.clipsToBounds = true
-        logoImageView.layer.cornerRadius = 3
+        logoImageView.layer.cornerRadius = 4
         if let channel = program.channel {
             channelLabel.text = channel.channel_number.map { "Ch: \($0) \(channel.name)" } ?? channel.name
         } else {

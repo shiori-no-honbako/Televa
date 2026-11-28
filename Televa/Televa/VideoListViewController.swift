@@ -2799,7 +2799,7 @@ final class VideoCell: UITableViewCell {
         // Web 版の一覧の面 (grid) と同じ 8px。どの角を丸くするかは
         // 面の中での位置で付け替える (configureGroupPosition)。
         cardView.backgroundColor = AppPalette.panel
-        cardView.layer.cornerRadius = 14
+        cardView.layer.cornerRadius = 12
         cardView.clipsToBounds = true
         cardView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(cardView)
@@ -2829,7 +2829,7 @@ final class VideoCell: UITableViewCell {
         logoView.contentMode = .scaleAspectFill
         logoView.clipsToBounds = true
         logoView.backgroundColor = AppPalette.placeholder
-        logoView.layer.cornerRadius = 2
+        logoView.layer.cornerRadius = 4
         logoView.isHidden = true
         logoView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -3115,7 +3115,7 @@ final class VideoCell: UITableViewCell {
         statusBadge.font = .scaledSystemFont(ofSize: 10.5, weight: .bold)
         statusBadge.textColor = AppPalette.text.withAlphaComponent(0.85)
         statusBadge.backgroundColor = AppPalette.panel.withAlphaComponent(0.9)
-        statusBadge.layer.cornerRadius = 2
+        statusBadge.layer.cornerRadius = 4
         statusBadge.clipsToBounds = true
         statusBadge.textInsets = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
         statusBadge.textAlignment = .center
@@ -3129,7 +3129,7 @@ final class VideoCell: UITableViewCell {
         durationBadge.font = .scaledSystemFont(ofSize: 10.5)
         durationBadge.textColor = .white
         durationBadge.backgroundColor = UIColor.black.withAlphaComponent(0.7)
-        durationBadge.layer.cornerRadius = 2
+        durationBadge.layer.cornerRadius = 4
         durationBadge.clipsToBounds = true
         durationBadge.textInsets = UIEdgeInsets(top: 3, left: 4, bottom: 3, right: 4)
         durationBadge.textAlignment = .center
@@ -3141,7 +3141,7 @@ final class VideoCell: UITableViewCell {
     /// 枠は warning の 45%、文字と鍵は warning 色、11px 太字。
     private func configureProtectBadge() {
         protectBadge.backgroundColor = UIColor.black.withAlphaComponent(0.82)
-        protectBadge.layer.cornerRadius = 3
+        protectBadge.layer.cornerRadius = 4
         protectBadge.layer.borderWidth = 1
         protectBadge.layer.borderColor = AppPalette.warning.withAlphaComponent(0.45).cgColor
         protectBadge.clipsToBounds = true
@@ -3278,7 +3278,7 @@ final class VideoCell: UITableViewCell {
         unwatchedBadge.font = .scaledSystemFont(ofSize: 11, weight: .bold)
         unwatchedBadge.textColor = .white
         unwatchedBadge.backgroundColor = AppPalette.accent
-        unwatchedBadge.layer.cornerRadius = 3
+        unwatchedBadge.layer.cornerRadius = 4
         unwatchedBadge.clipsToBounds = true
         unwatchedBadge.textInsets = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
         unwatchedBadge.textAlignment = .center
@@ -3344,7 +3344,7 @@ final class VideoCell: UITableViewCell {
     func configureGroupPosition(_ position: GroupPosition) {
         // [AltDesign] Every row is its own card: all corners rounded, gap above, no divider.
         _ = position
-        cardView.layer.cornerRadius = 14
+        cardView.layer.cornerRadius = 12
         cardView.layer.maskedCorners = [
             .layerMinXMinYCorner, .layerMaxXMinYCorner,
             .layerMinXMaxYCorner, .layerMaxXMaxYCorner,

@@ -1024,7 +1024,7 @@ final class LiveChannelCell: UITableViewCell {
         // カードは Web 版 (スマホ縦) どおり角丸 11px、面は background-lighten-1。
         // 進み具合バーを下端で切り抜くため clipsToBounds が要る。
         cardView.backgroundColor = AppPalette.panel
-        cardView.layer.cornerRadius = 11
+        cardView.layer.cornerRadius = 12
         cardView.clipsToBounds = true
         cardView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(cardView)
@@ -1459,7 +1459,7 @@ final class LiveChannelTileCell: UICollectionViewCell {
         backgroundColor = .clear
 
         cardView.backgroundColor = AppPalette.panel
-        cardView.layer.cornerRadius = 11
+        cardView.layer.cornerRadius = 12
         cardView.clipsToBounds = true
         cardView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(cardView)
@@ -1468,7 +1468,7 @@ final class LiveChannelTileCell: UICollectionViewCell {
         // 大きさで出す (前後は余白 4px)。読み込まれるまでの地は
         // カード一覧と同じ gray。
         logoFace.backgroundColor = AppPalette.placeholder
-        logoFace.layer.cornerRadius = 6
+        logoFace.layer.cornerRadius = 4
         logoFace.clipsToBounds = true
         logoFace.translatesAutoresizingMaskIntoConstraints = false
         logoView.contentMode = .scaleAspectFit

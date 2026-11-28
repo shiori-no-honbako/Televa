@@ -360,7 +360,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         sortButton.setTitleColor(AppPalette.text, for: .normal)
         sortButton.titleLabel?.font = .scaledSystemFont(ofSize: 13)
         sortButton.backgroundColor = AppPalette.pressed
-        sortButton.layer.cornerRadius = 6
+        sortButton.layer.cornerRadius = 14
         sortButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 8)
         sortButton.setImage(
             UIImage(systemName: "chevron.down",

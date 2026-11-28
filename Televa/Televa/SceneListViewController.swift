@@ -321,7 +321,7 @@ final class SceneListViewController: UIViewController {
         let container = SeekRowView()
         let imageView = UIImageView()
         imageView.backgroundColor = .black
-        imageView.layer.cornerRadius = 6
+        imageView.layer.cornerRadius = 8
         imageView.clipsToBounds = true
         imageView.contentMode = .scaleToFill
         imageView.image = chapterImage(tileIndex: chapter.tileIndex)

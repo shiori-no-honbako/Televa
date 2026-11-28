@@ -78,7 +78,7 @@ final class CommentSearchViewController: UIViewController {
 
         // 検索の入力欄。
         searchField.backgroundColor = AppPalette.panel
-        searchField.layer.cornerRadius = 6
+        searchField.layer.cornerRadius = 8
         searchField.textColor = AppPalette.text
         searchField.font = .scaledSystemFont(ofSize: 14)
         searchField.attributedPlaceholder = NSAttributedString(

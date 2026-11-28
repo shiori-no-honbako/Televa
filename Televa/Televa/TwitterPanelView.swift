@@ -277,7 +277,7 @@ final class TwitterPanelView: UIView {
         fallbackSystemName: String, action: Selector
     ) {
         button.backgroundColor = AppPalette.pressed
-        button.layer.cornerRadius = 6
+        button.layer.cornerRadius = 13
         button.heightAnchor.constraint(equalToConstant: 26).isActive = true
         button.addTarget(self, action: action, for: .touchUpInside)
         let iconView = UIImageView()
@@ -347,7 +347,7 @@ final class TwitterPanelView: UIView {
         headerBottomLine.translatesAutoresizingMaskIntoConstraints = false
         headerContainer.addSubview(headerBottomLine)
         searchWrapper.backgroundColor = AppPalette.pressed
-        searchWrapper.layer.cornerRadius = 5
+        searchWrapper.layer.cornerRadius = 8
         searchWrapper.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let searchIconView = UIImageView()
         searchIconView.image = UIImage.bundledTemplateIcon(
@@ -533,7 +533,7 @@ final class TwitterPanelView: UIView {
         // ハッシュタグの行・本文・操作の行を置く)。
         let formContainer = UIView()
         formCard.backgroundColor = AppPalette.panel
-        formCard.layer.cornerRadius = 6
+        formCard.layer.cornerRadius = 12
         formCard.translatesAutoresizingMaskIntoConstraints = false
         formContainer.addSubview(formCard)
         NSLayoutConstraint.activate([
@@ -582,7 +582,7 @@ final class TwitterPanelView: UIView {
         // 入力・編集・削除と並べ替えの取っ手を持ち、行を押すと
         // その内容がハッシュタグ欄へ入って閉じる。
         hashtagListContainer.backgroundColor = AppPalette.pressed
-        hashtagListContainer.layer.cornerRadius = 7
+        hashtagListContainer.layer.cornerRadius = 8
         hashtagListContainer.layer.shadowColor = UIColor.black.cgColor
         hashtagListContainer.layer.shadowOpacity = 0.53
         hashtagListContainer.layer.shadowRadius = 4
@@ -679,12 +679,12 @@ final class TwitterPanelView: UIView {
         // 添付数・投稿ボタン)。送信先のボタンは紐付けアカウントの
         // ときだけ出す。
         accountButton.backgroundColor = AppPalette.pressed
-        accountButton.layer.cornerRadius = 5
+        accountButton.layer.cornerRadius = 8
         accountButton.heightAnchor.constraint(equalToConstant: 30).isActive = true
         accountButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
         accountIconView.contentMode = .scaleAspectFill
         accountIconView.clipsToBounds = true
-        accountIconView.layer.cornerRadius = 5
+        accountIconView.layer.cornerRadius = 8
         accountIconView.backgroundColor = AppPalette.placeholder
         accountIconView.isUserInteractionEnabled = false
         accountIconView.translatesAutoresizingMaskIntoConstraints = false
@@ -723,7 +723,7 @@ final class TwitterPanelView: UIView {
                 equalTo: accountButton.centerYAnchor),
         ])
         postTargetButton.backgroundColor = AppPalette.pressed
-        postTargetButton.layer.cornerRadius = 5
+        postTargetButton.layer.cornerRadius = 8
         postTargetButton.widthAnchor.constraint(equalToConstant: 30).isActive = true
         postTargetButton.heightAnchor.constraint(equalToConstant: 30).isActive = true
         postTargetButton.isHidden = true
@@ -2238,7 +2238,7 @@ private final class PostButton: UIButton {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        layer.cornerRadius = 5
+        layer.cornerRadius = 8
         clipsToBounds = true
         gradientLayer.colors = [
             AppPalette.twitter.cgColor, AppPalette.bluesky.cgColor]
@@ -2341,7 +2341,7 @@ private final class HashtagRowCell: UITableViewCell, UITextFieldDelegate {
         contentView.backgroundColor = AppPalette.pressed
         hashtagTextField.font = .scaledSystemFont(ofSize: 12.5)
         hashtagTextField.textColor = AppPalette.twitterLighten2
-        hashtagTextField.layer.cornerRadius = 2
+        hashtagTextField.layer.cornerRadius = 8
         hashtagTextField.autocorrectionType = .no
         hashtagTextField.returnKeyType = .done
         hashtagTextField.delegate = self
@@ -2484,7 +2484,7 @@ private final class TweetCell: UITableViewCell {
         imagesStack.spacing = 4
         imagesStack.distribution = .fillEqually
         quoteView.backgroundColor = AppPalette.panel
-        quoteView.layer.cornerRadius = 6
+        quoteView.layer.cornerRadius = 8
         quoteView.layer.borderWidth = 1
         quoteView.layer.borderColor = AppPalette.pressed.cgColor
         quoteLabel.font = .scaledSystemFont(ofSize: 12)
@@ -2589,7 +2589,7 @@ private final class TweetCell: UITableViewCell {
             let imageView = UIImageView()
             imageView.contentMode = .scaleAspectFill
             imageView.clipsToBounds = true
-            imageView.layer.cornerRadius = 6
+            imageView.layer.cornerRadius = 8
             imageView.backgroundColor = AppPalette.placeholder
             imageView.heightAnchor.constraint(equalToConstant: 72).isActive = true
             TwitterPanelView.loadExternalImage(urlString: urlString, into: imageView)
@@ -2656,7 +2656,7 @@ private final class CapturePickCell: UICollectionViewCell {
         super.init(frame: frame)
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
-        imageView.layer.cornerRadius = 6
+        imageView.layer.cornerRadius = 8
         imageView.backgroundColor = AppPalette.placeholder
         imageView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(imageView)
@@ -2700,7 +2700,7 @@ private final class CapturePickCell: UICollectionViewCell {
             orderBadge.isHidden = false
             contentView.layer.borderWidth = 2
             contentView.layer.borderColor = AppPalette.accent.cgColor
-            contentView.layer.cornerRadius = 6
+            contentView.layer.cornerRadius = 8
         } else {
             orderBadge.isHidden = true
             contentView.layer.borderWidth = 0

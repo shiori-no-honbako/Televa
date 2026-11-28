@@ -201,7 +201,7 @@ private final class CaptureTileCell: UICollectionViewCell {
         captionBadge.font = .scaledSystemFont(ofSize: 10, weight: .semibold)
         captionBadge.textColor = .white
         captionBadge.backgroundColor = UIColor.black.withAlphaComponent(0.65)
-        captionBadge.layer.cornerRadius = 3
+        captionBadge.layer.cornerRadius = 4
         captionBadge.clipsToBounds = true
         captionBadge.textAlignment = .center
         captionBadge.translatesAutoresizingMaskIntoConstraints = false

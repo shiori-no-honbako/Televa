@@ -979,7 +979,7 @@ final class SettingsViewController: UIViewController {
         field.backgroundColor = AppPalette.background
         field.layer.borderWidth = 1
         field.layer.borderColor = AppPalette.fieldBorder.cgColor
-        field.layer.cornerRadius = 4
+        field.layer.cornerRadius = 8
         field.textColor = AppPalette.text
         field.font = .scaledSystemFont(ofSize: 16)
         field.tintColor = AppPalette.accent
@@ -1126,7 +1126,7 @@ final class SettingsViewController: UIViewController {
         button.backgroundColor = AppPalette.background
         button.layer.borderWidth = 1
         button.layer.borderColor = AppPalette.fieldBorder.cgColor
-        button.layer.cornerRadius = 4
+        button.layer.cornerRadius = 8
         button.setTitleColor(AppPalette.text, for: .normal)
         button.titleLabel?.font = .scaledSystemFont(ofSize: 16)
         // 右の余白は、右端に留める矢印の分 (12 + 12 + 8) を空ける。

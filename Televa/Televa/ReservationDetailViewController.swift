@@ -286,7 +286,7 @@ final class ReservationDetailViewController: UIViewController {
         logoView.contentMode = .scaleAspectFill
         logoView.clipsToBounds = true
         logoView.backgroundColor = AppPalette.placeholder
-        logoView.layer.cornerRadius = 2
+        logoView.layer.cornerRadius = 4
         logoView.isHidden = logoView.image == nil
         logoView.translatesAutoresizingMaskIntoConstraints = false
         if !logoSizeConstraintsConfigured {
@@ -646,7 +646,7 @@ final class ReservationDetailViewController: UIViewController {
         label.numberOfLines = 0
         let container = UIView()
         container.backgroundColor = color.withAlphaComponent(0.18)
-        container.layer.cornerRadius = 6
+        container.layer.cornerRadius = 12
         container.layer.borderWidth = 1
         container.layer.borderColor = color.withAlphaComponent(0.7).cgColor
         label.translatesAutoresizingMaskIntoConstraints = false

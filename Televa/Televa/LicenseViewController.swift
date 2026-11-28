@@ -89,7 +89,7 @@ final class LicenseViewController: SettingsDetailViewController {
     private func makeRow(_ component: Component) -> UIButton {
         let button = RippleButton()
         button.backgroundColor = AppPalette.panel
-        button.layer.cornerRadius = 6
+        button.layer.cornerRadius = 8
         button.heightAnchor.constraint(equalToConstant: 62).isActive = true
 
         let nameLabel = UILabel()

@@ -461,7 +461,7 @@ final class MyPageViewController: UIViewController {
         section.translatesAutoresizingMaskIntoConstraints = false
         let card = UIView()
         card.backgroundColor = AppPalette.panel
-        card.layer.cornerRadius = 16
+        card.layer.cornerRadius = 12
         card.addSubview(section)
         NSLayoutConstraint.activate([
             section.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
@@ -845,7 +845,7 @@ final class EntryButtonView: UIControl {
     init(icon: UIImage?, title: String) {
         super.init(frame: .zero)
         backgroundView.backgroundColor = AppPalette.panel
-        backgroundView.layer.cornerRadius = 10
+        backgroundView.layer.cornerRadius = 12
         backgroundView.isUserInteractionEnabled = false
         backgroundView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(backgroundView)

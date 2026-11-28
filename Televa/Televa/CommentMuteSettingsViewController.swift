@@ -203,7 +203,7 @@ final class CommentMuteSettingsViewController: SettingsDetailViewController {
         row.alignment = .center
         row.spacing = 10
         row.backgroundColor = AppPalette.panel
-        row.layer.cornerRadius = 6
+        row.layer.cornerRadius = 12
         row.isLayoutMarginsRelativeArrangement = true
         row.layoutMargins = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         return row

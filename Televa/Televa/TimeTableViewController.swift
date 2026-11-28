@@ -925,7 +925,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
                 dateLabel.textColor = UIColor.white.withAlphaComponent(0.9)
                 dateLabel.textAlignment = .center
                 dateLabel.backgroundColor = UIColor.white.withAlphaComponent(0.15)
-                dateLabel.layer.cornerRadius = 2
+                dateLabel.layer.cornerRadius = 4
                 dateLabel.clipsToBounds = true
                 block.addSubview(dateLabel)
                 labelY += 18

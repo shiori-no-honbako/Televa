@@ -813,7 +813,7 @@ final class LivePlayerViewController: UIViewController {
         logoImageView.backgroundColor = AppPalette.placeholder
         logoImageView.contentMode = .scaleAspectFill
         logoImageView.clipsToBounds = true
-        logoImageView.layer.cornerRadius = 3
+        logoImageView.layer.cornerRadius = 4
         channelNumberLabel.text = channel.channel_number.map { "Ch: \($0)" } ?? "Ch: --"
         channelNumberLabel.textColor = AppPalette.text
         channelNumberLabel.font = .scaledSystemFont(ofSize: 16.5)
