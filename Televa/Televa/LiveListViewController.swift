@@ -953,8 +953,8 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             showNotice("チューナーに空きがないため、このチャンネルは視聴できません。録画中のチャンネルは視聴できます。")
             return
         }
-        let player = LivePlayerFactory.makePlayer(channel: channel)
-        navigationController?.pushViewController(player, animated: true)
+        // 生放送も録画と同じく常駐の入れ物で開く (小さい窓にできる)。
+        openLivePlayer(LivePlayerFactory.makePlayer(channel: channel))
     }
 }
 

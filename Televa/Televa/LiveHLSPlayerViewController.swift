@@ -81,6 +81,22 @@ final class LiveHLSPlayerViewController: UIViewController {
     private var itemStatusObservation: NSKeyValueObservation?
     private var didFallback = false
 
+    /// 小さい窓へ移る「⌄」ボタン。映像の左上に重ねて出す (録画・
+    /// VLC の画面と同じ置き場所)。AVPlayerViewController 自前の
+    /// 操作の出し入れとは同期できないため、入れ物の中で開かれて
+    /// いる間は出したままにする。
+    private let minimizeOverlayButton = UIButton(type: .system)
+    /// 常駐の入れ物 (ミニプレーヤー) へ、再生・一時停止の状態が
+    /// 変わったことを知らせるための受け口。
+    var miniPlayerPlayStateDidChange: (() -> Void)?
+    /// 常駐の入れ物へ、小さい窓への切り替えを頼むための受け口。
+    /// 入れ物側が用意する。「⌄」が押されたときに呼ぶ。
+    var miniPlayerMinimizeRequested: (() -> Void)? {
+        didSet { refreshMinimizeOverlayButton() }
+    }
+    /// 小さい窓の間かどうか。入れ物側が切り替えのたびに知らせる。
+    var miniPlayerIsMiniAppearance = false
+
     private let messageLabel: UILabel = {
         let label = UILabel()
         label.textColor = .white
@@ -108,8 +124,9 @@ final class LiveHLSPlayerViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // 再生は常に1つだけにそろえる (従来の再生画面と同じ片付け)。
-        mainTabBarController?.closeMiniPlayerSession()
+        // 再生は常に1つだけにそろえるのは、開く側 (常駐の入れ物が
+        // 前の再生を片付けてから出す) が担う。この画面自身が
+        // 入れ物の中で開かれる場合もあるため、ここでは片付けない。
         view.backgroundColor = .black
 
         let playerViewController = AVPlayerViewController()
@@ -135,7 +152,46 @@ final class LiveHLSPlayerViewController: UIViewController {
             messageLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
         ])
 
+        // 小さい窓へ移る「⌄」ボタン (映像の左上、録画・VLC の画面と
+        // 同じ置き場所)。入れ物の中で開かれている間だけ出す。
+        minimizeOverlayButton.setImage(
+            UIImage(systemName: "chevron.down",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)),
+            for: .normal)
+        minimizeOverlayButton.tintColor = .white
+        minimizeOverlayButton.accessibilityLabel = "小さい窓にする"
+        minimizeOverlayButton.addTarget(self, action: #selector(minimizeOverlayTapped), for: .touchUpInside)
+        minimizeOverlayButton.translatesAutoresizingMaskIntoConstraints = false
+        if let layer = minimizeOverlayButton.imageView?.layer {
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.55
+            layer.shadowRadius = 2.5
+            layer.shadowOffset = CGSize(width: 0, height: 1)
+        }
+        minimizeOverlayButton.isHidden = true
+        view.addSubview(minimizeOverlayButton)
+        NSLayoutConstraint.activate([
+            minimizeOverlayButton.topAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            minimizeOverlayButton.leadingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            minimizeOverlayButton.widthAnchor.constraint(equalToConstant: 44),
+            minimizeOverlayButton.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        refreshMinimizeOverlayButton()
+
         startPlayback()
+    }
+
+    /// 映像の左上の「⌄」の出し分け。出せるのは、小さい窓への
+    /// 受け口がある (入れ物の中で開かれている) ときだけ。
+    private func refreshMinimizeOverlayButton() {
+        minimizeOverlayButton.isHidden = miniPlayerMinimizeRequested == nil
+            || miniPlayerIsMiniAppearance
+    }
+
+    @objc private func minimizeOverlayTapped() {
+        miniPlayerMinimizeRequested?()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -236,5 +292,54 @@ final class LiveHLSPlayerViewController: UIViewController {
     private func showMessage(_ text: String) {
         messageLabel.text = text
         messageLabel.isHidden = false
+    }
+}
+
+// MARK: - 常駐の入れ物 (ミニプレーヤー) からの読み取り口
+
+extension LiveHLSPlayerViewController: MiniPlayerPlayable {
+    /// 実際に映像が描かれている範囲 (自分の view の座標系)。
+    /// AVPlayerViewController が報告する映像の範囲を使う。
+    /// まだ再生が始まっていないなどで取れないときは、画面全体で代用する。
+    var miniPlayerPictureRect: CGRect {
+        if let playerViewController, playerViewController.view.superview != nil {
+            let rect = playerViewController.videoBounds
+            if rect.width > 1, rect.height > 1 {
+                return playerViewController.view.convert(rect, to: view)
+            }
+        }
+        return view.bounds
+    }
+
+    /// 全画面は AVPlayerViewController 側の表示に任せており、
+    /// この画面自体は全画面の状態を持たない。
+    var miniPlayerIsFullscreen: Bool { false }
+
+    /// いま再生中かどうか (小さい窓のボタンの絵の出し分け用)。
+    var miniPlayerIsPlaying: Bool {
+        (player?.rate ?? 0) != 0
+    }
+
+    /// 小さい窓の再生/一時停止ボタンから呼ばれる操作。
+    func miniPlayerTogglePlayPause() {
+        guard let player else { return }
+        if player.rate != 0 {
+            player.pause()
+        } else {
+            player.play()
+        }
+        miniPlayerPlayStateDidChange?()
+    }
+
+    /// 小さい窓へ移ったこと・広げた状態へ戻ったことを、入れ物側から
+    /// 知らせる受け口。小さい窓の間は知らせ文を隠し、「⌄」も畳む
+    /// (中身への操作は入れ物側で止めている)。
+    func miniPlayerSetMiniAppearance(_ mini: Bool) {
+        guard mini != miniPlayerIsMiniAppearance else { return }
+        miniPlayerIsMiniAppearance = mini
+        if mini {
+            messageLabel.isHidden = true
+        }
+        refreshMinimizeOverlayButton()
     }
 }

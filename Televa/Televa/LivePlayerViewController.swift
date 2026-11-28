@@ -58,11 +58,12 @@ final class LivePlayerViewController: UIViewController {
     /// 全画面のときだけ出す。
     private let fsTopGradient = GradientView(direction: .top)
     private let fsTopBar = UIStackView()
-    /// 操作の帯の右端に出す時計 (時:分:秒のみ)。出す範囲は端末の
+    /// 映像の右上に重ねて出す時計 (時:分:秒のみ)。出す範囲は端末の
     /// 設定「再生画面の時計を表示する範囲」で決まる。生放送では
     /// 放送時の時刻と現在時刻が同じため、常に現在時刻を出す
     /// (同期設定の「元の放送時刻を再生位置に合わせて表示」は
-    /// 録画側だけに効く)。
+    /// 録画側だけに効く)。出し入れは操作帯と一緒に透明度で行い、
+    /// 映像の左上の「⌄」とそろえる (setControlsVisible)。
     private let clockLabel = UILabel()
     private var clockTimer: Timer?
     private let fsNameLabel = UILabel()
@@ -129,6 +130,23 @@ final class LivePlayerViewController: UIViewController {
     /// 操作帯の出し入れ (録画再生と同じ作り)。
     private var controlsVisible = true
     private var hideTimer: Timer?
+    /// 小さい窓へ移る「⌄」ボタン。映像の左上に重ねて出し、操作帯と
+    /// 一緒に透明度で出し入れする (録画再生と同じ置き場所・扱い)。
+    /// 小さい窓への受け口が無い開き方 (入れ物を介さない押し込み)
+    /// では出さない。
+    private let minimizeOverlayButton = UIButton(type: .system)
+    /// 常駐の入れ物 (ミニプレーヤー) へ、再生・一時停止の状態が
+    /// 変わったことを知らせるための受け口 (録画再生と同じ)。
+    var miniPlayerPlayStateDidChange: (() -> Void)?
+    /// 常駐の入れ物へ、小さい窓への切り替えを頼むための受け口。
+    /// 入れ物側が用意する。「⌄」が押されたときに呼ぶ。
+    var miniPlayerMinimizeRequested: (() -> Void)? {
+        didSet { refreshMinimizeOverlayButton() }
+    }
+    /// 小さい窓の間かどうか。入れ物側が切り替えのたびに知らせる。
+    var miniPlayerIsMiniAppearance = false
+    /// 小さい窓へ移るときに隠した情報欄の元の出し分けの控え。
+    private var miniPlayerOverlayHiddenStates: [(view: UIView, wasHidden: Bool)] = []
 
 #if canImport(MobileVLCKit)
     private var vlcPlayer: VLCMediaPlayer?
@@ -337,12 +355,9 @@ final class LivePlayerViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // 再生は常に1つだけにそろえる。録画の小さい窓が残って
-        // いたら、この画面が開く時点で止めて片付ける (小さい窓が
-        // この画面の上に浮いたまま、再生が2つ重なって見えるのを
-        // 防ぐ)。生放送を開く経路はすべてこの画面を通るため、
-        // ここで一括して片付ける。
-        mainTabBarController?.closeMiniPlayerSession()
+        // 再生は常に1つだけにそろえるのは、開く側 (常駐の入れ物が
+        // 前の再生を片付けてから出す) が担う。この画面自身が
+        // 入れ物の中で開かれる場合もあるため、ここでは片付けない。
         view.backgroundColor = AppPalette.background
         // 生放送の文字スーパーは、字幕の設定のテレビ側の項目に従う
         // (Web 版の生放送の扱いと同じ)。
@@ -636,16 +651,12 @@ final class LivePlayerViewController: UIViewController {
             captureNoticeLabel.leadingAnchor.constraint(equalTo: captureNoticeView.leadingAnchor, constant: 12),
             captureNoticeLabel.trailingAnchor.constraint(equalTo: captureNoticeView.trailingAnchor, constant: -12),
         ])
-        let controlsRow = UIStackView(arrangedSubviews: [liveTimeLabel, UIView(), restartButton, captureButton, captionButton, commentButton, settingsButton, fullscreenEnterButton, clockLabel])
+        let controlsRow = UIStackView(arrangedSubviews: [liveTimeLabel, UIView(), restartButton, captureButton, captionButton, commentButton, settingsButton, fullscreenEnterButton])
         controlsRow.axis = .horizontal
         // 本家はボタンの箱 (40pt) がそのまま並んで間隔を決める
         // ため、並び自体の間隔は置かない。
         controlsRow.spacing = 0
         controlsRow.alignment = .center
-        // 帯の右端の時計。全画面でも操作の帯と一緒に出る。
-        controlsRow.setCustomSpacing(10, after: fullscreenEnterButton)
-        clockLabel.font = .scaledMonospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        clockLabel.textColor = AppPalette.text
         controlsRow.translatesAutoresizingMaskIntoConstraints = false
 
         bottomGradient.translatesAutoresizingMaskIntoConstraints = false
@@ -724,8 +735,53 @@ final class LivePlayerViewController: UIViewController {
             fsTopBar.trailingAnchor.constraint(equalTo: videoArea.safeAreaLayoutGuide.trailingAnchor, constant: -12),
         ])
 
-        // 操作の帯の右端の時計 (並びへの組み込みは操作帯の組み立て
-        // 側)。1秒ごとに表示を合わせる。
+        // 小さい窓へ移る「⌄」ボタン。映像の左上に重ねて出す
+        // (録画再生と同じ)。操作帯と一緒に透明度で出し入れし、
+        // 小さい窓への受け口が無い開き方では出さない (出し分けは
+        // refreshMinimizeOverlayButton)。
+        minimizeOverlayButton.setImage(
+            UIImage(systemName: "chevron.down",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)),
+            for: .normal)
+        minimizeOverlayButton.tintColor = .white
+        minimizeOverlayButton.accessibilityLabel = "小さい窓にする"
+        minimizeOverlayButton.addTarget(self, action: #selector(minimizeOverlayTapped), for: .touchUpInside)
+        minimizeOverlayButton.translatesAutoresizingMaskIntoConstraints = false
+        if let layer = minimizeOverlayButton.imageView?.layer {
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.55
+            layer.shadowRadius = 2.5
+            layer.shadowOffset = CGSize(width: 0, height: 1)
+        }
+        minimizeOverlayButton.isHidden = true
+        videoArea.addSubview(minimizeOverlayButton)
+        NSLayoutConstraint.activate([
+            minimizeOverlayButton.topAnchor.constraint(
+                equalTo: videoArea.safeAreaLayoutGuide.topAnchor, constant: 8),
+            minimizeOverlayButton.leadingAnchor.constraint(
+                equalTo: videoArea.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            minimizeOverlayButton.widthAnchor.constraint(equalToConstant: 44),
+            minimizeOverlayButton.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        refreshMinimizeOverlayButton()
+
+        // 時計は映像の右上に重ねて出す (操作の帯には入れない)。
+        // 左上の「⌄」と高さをそろえ、出し入れも操作帯と一緒に
+        // 透明度で行う (setControlsVisible)。文字の大きさと色は、
+        // 帯の左端の番組時刻とそろえる。
+        clockLabel.font = .scaledMonospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        clockLabel.textColor = AppPalette.text
+        clockLabel.shadowColor = UIColor.black.withAlphaComponent(0.65)
+        clockLabel.shadowOffset = CGSize(width: 0, height: 1)
+        clockLabel.isUserInteractionEnabled = false
+        clockLabel.translatesAutoresizingMaskIntoConstraints = false
+        videoArea.addSubview(clockLabel)
+        NSLayoutConstraint.activate([
+            clockLabel.centerYAnchor.constraint(equalTo: minimizeOverlayButton.centerYAnchor),
+            clockLabel.trailingAnchor.constraint(
+                equalTo: videoArea.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+        ])
+        // 1秒ごとに表示を合わせる。
         updateClockLabel()
         clockTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.updateClockLabel()
@@ -2040,6 +2096,21 @@ final class LivePlayerViewController: UIViewController {
         // 状態が変わるときだけ動かす。
         guard visible != controlsVisible else { return }
         controlsVisible = visible
+        applyControlsVisibility()
+        if isFullscreen {
+            setNeedsStatusBarAppearanceUpdate()
+        }
+        if !visible {
+            hideTimer?.invalidate()
+            hideTimer = nil
+        }
+    }
+
+    /// 操作の重ね物へ、いまの出し分けを反映する。小さい窓の間は、
+    /// 操作帯の状態が「出す」でも重ね物は一切出さない (録画再生と
+    /// 同じ扱い。小さい窓の操作は入れ物側の専用ボタンだけにする)。
+    private func applyControlsVisibility() {
+        let visible = controlsVisible && !miniPlayerIsMiniAppearance
         UIView.animate(withDuration: 0.25) {
             self.bottomGradient.alpha = visible ? 1 : 0
             self.controlsContainer.alpha = visible ? 1 : 0
@@ -2048,6 +2119,11 @@ final class LivePlayerViewController: UIViewController {
             // (全画面でないときは隠したままなので、透明度は効かない)。
             self.fsTopGradient.alpha = visible ? 1 : 0
             self.fsTopBar.alpha = visible ? 1 : 0
+            // 映像の左上の「⌄」と右上の時計も、操作帯と一緒に
+            // 透明度で出し入れする (「⌄」を隠すかどうか自体は
+            // refreshMinimizeOverlayButton が決める)。
+            self.minimizeOverlayButton.alpha = visible ? 1 : 0
+            self.clockLabel.alpha = visible ? 1 : 0
             // 全画面の間は、リモコンの浮きボタンも操作類と一緒に
             // 出し入れする (通常画面では常に出したまま)。
             if self.isFullscreen {
@@ -2057,14 +2133,27 @@ final class LivePlayerViewController: UIViewController {
         controlsContainer.isUserInteractionEnabled = visible
         playPauseButton.isUserInteractionEnabled = visible
         fsTopBar.isUserInteractionEnabled = visible
+        minimizeOverlayButton.isUserInteractionEnabled = visible
+            && miniPlayerMinimizeRequested != nil && !isFullscreen
         if isFullscreen {
             remoteFloatingButton.isUserInteractionEnabled = visible
-            setNeedsStatusBarAppearanceUpdate()
         }
-        if !visible {
-            hideTimer?.invalidate()
-            hideTimer = nil
-        }
+    }
+
+    /// 映像の左上の「⌄」の出し分け。出せるのは、小さい窓への
+    /// 受け口があり、全画面でないときだけ (全画面では上部帯の
+    /// 終了ボタンが左上にあるため、重ねない)。濃さと受け付けは
+    /// 操作帯の出し分け (applyControlsVisibility) に合わせる。
+    private func refreshMinimizeOverlayButton() {
+        minimizeOverlayButton.isHidden = miniPlayerMinimizeRequested == nil || isFullscreen
+        let shown = controlsVisible && !miniPlayerIsMiniAppearance
+        minimizeOverlayButton.alpha = shown ? 1 : 0
+        minimizeOverlayButton.isUserInteractionEnabled = shown
+            && miniPlayerMinimizeRequested != nil && !isFullscreen
+    }
+
+    @objc private func minimizeOverlayTapped() {
+        miniPlayerMinimizeRequested?()
     }
 
     /// 再生中だけ、しばらく触らなければ操作帯を消すタイマーを仕掛け直す。
@@ -2840,6 +2929,7 @@ final class LivePlayerViewController: UIViewController {
         } else {
             playStream()
         }
+        miniPlayerPlayStateDidChange?()
         scheduleHideControls()
 #endif
     }
@@ -3651,6 +3741,8 @@ final class LivePlayerViewController: UIViewController {
 #endif
         guard !isFullscreen else { return }
         isFullscreen = true
+        // 「⌄」は全画面では出さない (上部帯の終了ボタンと重なるため)。
+        refreshMinimizeOverlayButton()
         // 開いていたリモコンのパネルは閉じる (置き場所が通常画面の
         // 前提のため。全画面では浮きボタンから出し直せる)。
         // ドラッグのずらしも既定へ戻す。
@@ -3718,6 +3810,8 @@ final class LivePlayerViewController: UIViewController {
         // 下寄せ、横向きでは映像の下へ固定) へ戻す。
         applySettingsPanelPlacement()
         updateFullscreenEnterButton()
+        // 「⌄」は通常画面に戻ったら出し直す。
+        refreshMinimizeOverlayButton()
         setNeedsStatusBarAppearanceUpdate()
         restoreOrientationAfterFullscreen()
         view.setNeedsLayout()
@@ -3739,6 +3833,83 @@ final class LivePlayerViewController: UIViewController {
             scheduleHideControls()
         }
 #endif
+    }
+}
+
+// MARK: - 常駐の入れ物 (ミニプレーヤー) からの読み取り口
+
+extension LivePlayerViewController: MiniPlayerPlayable {
+    /// 実際に映像が描かれている範囲 (自分の view の座標系)。
+    /// VLC の描画先 (videoView) のうち、映像が描かれる子ビューの
+    /// 枠を使う (録画再生の VLC 経路と同じ取り方)。取る手段が
+    /// 無いときは描画先の枠で代用する。
+    var miniPlayerPictureRect: CGRect {
+        for subview in videoView.subviews {
+            let rect = videoView.convert(subview.frame, to: view)
+            if rect.width > 1, rect.height > 1 { return rect }
+        }
+        return videoView.convert(videoView.bounds, to: view)
+    }
+
+    /// 全画面の最中かどうか。
+    var miniPlayerIsFullscreen: Bool { isFullscreen }
+
+    /// いま再生中かどうか (小さい窓のボタンの絵の出し分け用)。
+    var miniPlayerIsPlaying: Bool {
+#if canImport(MobileVLCKit)
+        return vlcPlayer?.isPlaying ?? false
+#else
+        return false
+#endif
+    }
+
+    /// 小さい窓の再生/一時停止ボタンから呼ばれる操作。
+    /// 画面側の真ん中のボタンと同じ処理に集約する。
+    func miniPlayerTogglePlayPause() {
+        togglePlayPause()
+    }
+
+    /// 小さい窓へ移ったこと・広げた状態へ戻ったことを、入れ物側から
+    /// 知らせる受け口 (録画再生と同じ扱い)。小さい窓の間は、
+    /// 開いていたパネルを閉じ、情報欄を丸ごと隠し、操作の重ね物も
+    /// 一切出さない。字幕とコメントの重ね物は対象外で、小さい窓
+    /// でも従来どおり出す。
+    func miniPlayerSetMiniAppearance(_ mini: Bool) {
+        guard mini != miniPlayerIsMiniAppearance else { return }
+        miniPlayerIsMiniAppearance = mini
+        if mini {
+            // パネルや設定が開いたまま小さい窓になると破綻するため、
+            // 先に閉じる。選択中のパネルは番組情報へ戻す (保存は
+            // しない。小窓化のたびに既定が書き換わらないように)。
+            if openPanel != nil {
+                selectedPanelTab = .program
+                closePanelIfNeeded()
+            }
+            if settingsPanelOpen || cropPanelOpen {
+                closeSettingsPanel()
+            }
+            hideRemotePanelImmediately()
+            captureNoticeDismissWork?.cancel()
+            captureNoticeDismissWork = nil
+            captureNoticeView.alpha = 0
+            // 情報欄は丸ごと隠す (切り取りの誤差が残っても、映像
+            // より下の物は窓に入らない)。
+            miniPlayerOverlayHiddenStates = [
+                scrollView, remoteFloatingButton,
+            ].map { (view: $0, wasHidden: $0.isHidden) }
+            for entry in miniPlayerOverlayHiddenStates {
+                entry.view.isHidden = true
+            }
+            // 操作の重ね物も、小さい窓の間は一切出さない (出し分け
+            // の状態自体は変えず、反映だけ止める)。
+            applyControlsVisibility()
+        } else {
+            for entry in miniPlayerOverlayHiddenStates {
+                entry.view.isHidden = entry.wasHidden
+            }
+            miniPlayerOverlayHiddenStates = []
+            applyControlsVisibility()
+        }
     }
 }
 
@@ -3770,6 +3941,7 @@ extension LivePlayerViewController: VLCMediaPlayerDelegate {
                 }
             }
             self.refreshPlayPauseIcon()
+            self.miniPlayerPlayStateDidChange?()
             self.updateCaptureButton()
             self.updateCommentClock()
             self.updateNowPlaying()

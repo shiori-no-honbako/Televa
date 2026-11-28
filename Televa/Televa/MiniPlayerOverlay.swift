@@ -1,6 +1,31 @@
 import UIKit
 
-/// 録画再生を、タブ全体の上に居続けさせるための入れ物。
+/// 小さい窓の入れ物に載る再生画面の共通の受け口。
+/// 録画 (PlayerViewController) と生放送 (VLCKit の画面と、HLS の
+/// AVPlayer の画面) で、入れ物側が要る読み取りと操作だけをそろえる。
+/// 入れ物はこの受け口だけを見て動き、再生画面の種類は区別しない。
+protocol MiniPlayerPlayable: UIViewController {
+    /// 実際に映像が描かれている範囲 (自分の view の座標系)。
+    /// 入れ物が小さい窓の切り取りを合わせる測り先。
+    var miniPlayerPictureRect: CGRect { get }
+    /// 全画面の最中かどうか (全画面の間は小さい窓への引っ張りを
+    /// 受け付けないために使う)。
+    var miniPlayerIsFullscreen: Bool { get }
+    /// いま再生中かどうか (小さい窓のボタンの絵の出し分け用)。
+    var miniPlayerIsPlaying: Bool { get }
+    /// 小さい窓の再生/一時停止ボタンから呼ばれる操作。
+    func miniPlayerTogglePlayPause()
+    /// 小さい窓へ移ったこと・広げた状態へ戻ったことを、入れ物側から
+    /// 知らせる受け口。
+    func miniPlayerSetMiniAppearance(_ mini: Bool)
+    /// 再生・一時停止の状態が変わったことの知らせ先 (入れ物が付ける)。
+    var miniPlayerPlayStateDidChange: (() -> Void)? { get set }
+    /// 映像の左上の「⌄」が押されたときの知らせ先 (入れ物が付ける)。
+    /// 受け口が無い開き方 (入れ物を介さない) では「⌄」自体を出さない。
+    var miniPlayerMinimizeRequested: (() -> Void)? { get set }
+}
+
+/// 再生画面を、タブ全体の上に居続けさせるための入れ物。
 ///
 /// 今までは再生画面を各タブのナビゲーションへ押し込む作りで、
 /// 画面を閉じたりタブを離れたりすると再生が止まっていた。
@@ -33,7 +58,7 @@ final class MiniPlayerOverlayController: NSObject {
     /// 入れ物が生きている (再生画面を持っている) かどうか。
     var isActive: Bool { navigationController != nil }
     /// いま前面に出ている再生画面 (向きの申告の転送先などに使う)。
-    var topPlayerViewController: PlayerViewController? { currentPlayer }
+    var topPlayerViewController: MiniPlayerPlayable? { currentPlayer }
 
     private weak var host: MainTabBarController?
     /// 外側の枠。影だけを担い、中身は clipView で切り取る。
@@ -44,8 +69,9 @@ final class MiniPlayerOverlayController: NSObject {
     private let miniCloseButton = UIButton(type: .system)
     private var navigationController: UINavigationController?
     /// いま前面に出ている再生画面。操作の知らせ先と、映像の枠の
-    /// 測り先。前の話・次の話で再生画面が積まれたら付け替える。
-    private weak var currentPlayer: PlayerViewController?
+    /// 測り先。前の話・次の話やチャンネル切り替えで再生画面が
+    /// 積まれたり入れ替わったりしたら付け替える。
+    private weak var currentPlayer: MiniPlayerPlayable?
 
     /// 映像そのものが描かれている範囲の位置と大きさ (再生画面の
     /// ナビゲーションの座標系)。測り先は映像の入れ物ではなく、
@@ -225,7 +251,7 @@ final class MiniPlayerOverlayController: NSObject {
 
     /// 再生画面を入れ物で開く。すでに別の再生があれば、先に
     /// 片付けてから (前の再生は止まる) 新しい方を広げた状態で出す。
-    func present(player: PlayerViewController, host: MainTabBarController) {
+    func present(player: MiniPlayerPlayable, host: MainTabBarController) {
         self.host = host
         if isActive {
             removeSession()
@@ -616,7 +642,7 @@ final class MiniPlayerOverlayController: NSObject {
     }
 
     /// 前面の再生画面への知らせ先を付け替える。
-    private func bindPlayer(_ player: PlayerViewController?) {
+    private func bindPlayer(_ player: MiniPlayerPlayable?) {
         currentPlayer?.miniPlayerPlayStateDidChange = nil
         currentPlayer?.miniPlayerMinimizeRequested = nil
         if let old = currentPlayer, old !== player {
@@ -1066,7 +1092,7 @@ extension MiniPlayerOverlayController: UIGestureRecognizerDelegate {
         // 開いている間) は対象外。
         guard !player.miniPlayerIsFullscreen,
               let navigation = navigationController,
-              navigation.topViewController is PlayerViewController else { return false }
+              navigation.topViewController is MiniPlayerPlayable else { return false }
         let location = gestureRecognizer.location(in: navigation.view)
         guard videoRectInNavView.contains(location) else { return false }
         let velocity = panGesture.velocity(in: navigation.view)
@@ -1109,7 +1135,7 @@ extension MiniPlayerOverlayController: UINavigationControllerDelegate {
         didShow viewController: UIViewController,
         animated: Bool
     ) {
-        bindPlayer(viewController as? PlayerViewController ?? navigationController.viewControllers.last as? PlayerViewController)
+        bindPlayer(viewController as? MiniPlayerPlayable ?? navigationController.viewControllers.last as? MiniPlayerPlayable)
         // 積まれた先が再生画面でない画面 (シリーズ詳細など) の間は、
         // 引っ張りの測り先がずれるため、広げた状態で測り直しておく。
         if !isMini {
@@ -1126,8 +1152,14 @@ extension MainTabBarController {
         miniPlayerOverlay.present(player: player, host: self)
     }
 
-    /// 小さい窓で残っている録画の再生を止めて片付ける。
-    /// 生放送など、別の再生を開くときに呼ぶ (再生は常に1つだけ)。
+    /// 生放送の再生画面を、常駐の入れ物で開く。録画と同じ入れ物で、
+    /// 開くときに残っていた再生は入れ物側で片付ける (再生は常に1つ)。
+    func presentLivePlayer(_ player: MiniPlayerPlayable) {
+        miniPlayerOverlay.present(player: player, host: self)
+    }
+
+    /// 小さい窓で残っている再生を止めて片付ける。
+    /// 別の再生を開くときに呼ぶ (再生は常に1つだけ)。
     func closeMiniPlayerSession() {
         miniPlayerOverlay.closeSession()
     }
@@ -1140,6 +1172,18 @@ extension UIViewController {
     func openRecordedPlayer(_ player: PlayerViewController) {
         if let main = mainTabBarController {
             main.presentRecordedPlayer(player)
+        } else {
+            navigationController?.pushViewController(player, animated: true)
+        }
+    }
+
+    /// 生放送の再生を開く。録画と同じく、タブの中の画面からは常駐の
+    /// 入れ物で開き (小さい窓にできる)、入れ物の持ち主にたどり
+    /// 着けない場所では今までどおり自分のナビゲーションへ押し込む。
+    func openLivePlayer(_ player: UIViewController) {
+        if let main = mainTabBarController,
+           let playable = player as? MiniPlayerPlayable {
+            main.presentLivePlayer(playable)
         } else {
             navigationController?.pushViewController(player, animated: true)
         }

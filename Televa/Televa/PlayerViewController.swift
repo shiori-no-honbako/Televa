@@ -543,11 +543,13 @@ final class PlayerViewController: UIViewController {
     /// 外したため、映像の左上に重ねて出す。操作帯と一緒に
     /// 透明度で出し入れする (applyControlsVisibility)。
     private let minimizeOverlayButton = UIButton(type: .system)
-    /// 操作の帯の右端に出す時計 (時:分:秒のみ)。出す範囲は端末の
+    /// 映像の右上に重ねて出す時計 (時:分:秒のみ)。出す範囲は端末の
     /// 設定「再生画面の時計を表示する範囲」で決まる。同期設定の
     /// 「元の放送時刻を再生位置に合わせて表示」がオンのときだけ、
     /// 現在時刻ではなく放送時の時刻 (録画開始時刻+再生位置) を出す。
     /// 切り替えは設定側が担い、時計自体はタップを受けない。
+    /// 出し入れは操作帯と一緒に透明度で行い、映像の左上の「⌄」と
+    /// そろえる (applyControlsVisibility)。
     private let clockLabel = UILabel()
     private var clockTimer: Timer?
     /// 映像の右下に重ねる全画面ボタン (Web 版と同じ置き場所のアイコン)。
@@ -1533,17 +1535,12 @@ final class PlayerViewController: UIViewController {
         // 下の帯の並び: 左に時刻表示 [現在時刻 / 全体の長さ]、右に
         // [再起動・撮影・字幕切り替え・コメント切り替え・設定・小窓再生・全画面]。
         // 全画面でも同じ並び (この行は全画面と共用)。
-        let rightGroup = UIStackView(arrangedSubviews: [restartButton, captureButton, captionButton, commentButton, settingsButton, pipButton, fullscreenEnterButton, clockLabel])
+        let rightGroup = UIStackView(arrangedSubviews: [restartButton, captureButton, captionButton, commentButton, settingsButton, pipButton, fullscreenEnterButton])
         rightGroup.axis = .horizontal
         // 本家はボタンの箱 (40pt) がそのまま並んで間隔を決める
         // ため、並び自体の間隔は置かない。
         rightGroup.spacing = 0
         rightGroup.alignment = .center
-        // 帯の右端の時計。全画面でも操作の帯と一緒に出る。
-        // 時刻表示 (左端) と同じ文字の大きさ・色にそろえる。
-        rightGroup.setCustomSpacing(10, after: fullscreenEnterButton)
-        clockLabel.font = .scaledMonospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        clockLabel.textColor = AppPalette.text
 
         let transportRow = UIStackView(arrangedSubviews: [playbackTimeLabel, rightGroup])
         transportRow.axis = .horizontal
@@ -1863,8 +1860,24 @@ final class PlayerViewController: UIViewController {
         ])
         refreshMinimizeOverlayButton()
 
-        // 操作の帯の右端の時計 (並びへの組み込みは操作帯の組み立て
-        // 側)。1秒ごとに表示を合わせる。
+        // 時計は映像の右上に重ねて出す (操作の帯には入れない)。
+        // 左上の「⌄」と高さをそろえ、出し入れも操作帯と一緒に
+        // 透明度で行う (applyControlsVisibility)。文字の大きさと
+        // 色は、時刻表示 (帯の左端) とそろえる。明るい映像の上でも
+        // 読めるよう、文字に軽い影を付ける (「⌄」の絵の影と同じ考え)。
+        clockLabel.font = .scaledMonospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        clockLabel.textColor = AppPalette.text
+        clockLabel.shadowColor = UIColor.black.withAlphaComponent(0.65)
+        clockLabel.shadowOffset = CGSize(width: 0, height: 1)
+        clockLabel.isUserInteractionEnabled = false
+        clockLabel.translatesAutoresizingMaskIntoConstraints = false
+        videoContainer.addSubview(clockLabel)
+        NSLayoutConstraint.activate([
+            clockLabel.centerYAnchor.constraint(equalTo: minimizeOverlayButton.centerYAnchor),
+            clockLabel.trailingAnchor.constraint(
+                equalTo: videoContainer.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+        ])
+        // 1秒ごとに表示を合わせる。
         updateClockLabel()
         clockTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.updateClockLabel()
@@ -4828,6 +4841,10 @@ final class PlayerViewController: UIViewController {
             // 入れする (隠すかどうか自体は
             // refreshMinimizeOverlayButton が決める)。
             self.minimizeOverlayButton.alpha = shown ? 1 : 0
+            // 映像の右上の時計も、操作帯と一緒に透明度で出し入れ
+            // する (出すかどうか自体は表示範囲の設定が決め、
+            // updateClockLabel が isHidden で持つ)。
+            self.clockLabel.alpha = shown ? 1 : 0
         }
         if animated {
             UIView.animate(withDuration: 0.25, animations: updates)
@@ -6982,7 +6999,7 @@ private final class CommentListCell: UITableViewCell {
 
 // MARK: - 常駐の入れ物 (ミニプレーヤー) からの読み取り口
 
-extension PlayerViewController {
+extension PlayerViewController: MiniPlayerPlayable {
     /// 映像の入れ物。入れ物側が、小さい窓で映像の部分だけを
     /// 切り取るための測り先として使う。
     var miniPlayerVideoView: UIView { videoContainer }

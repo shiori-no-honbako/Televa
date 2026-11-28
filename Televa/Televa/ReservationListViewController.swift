@@ -452,8 +452,8 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         // 再生画面を積む (戻ると詳細に戻る)。
         detail.onWatchRequested = { [weak self] channel in
             guard let self else { return }
-            let player = LivePlayerFactory.makePlayer(channel: channel)
-            self.navigationController?.pushViewController(player, animated: true)
+            // 生放送も録画と同じく常駐の入れ物で開く (小さい窓にできる)。
+            self.openLivePlayer(LivePlayerFactory.makePlayer(channel: channel))
         }
         navigationController?.pushViewController(detail, animated: true)
     }

@@ -677,8 +677,9 @@ final class ReservationDetailViewController: UIViewController {
         if let onWatchRequested {
             onWatchRequested(liveChannel)
         } else {
-            let player = LivePlayerFactory.makePlayer(channel: liveChannel)
-            navigationController?.pushViewController(player, animated: true)
+            // 生放送も録画と同じく常駐の入れ物で開く (小さい窓に
+            // できる)。入れ物にたどり着けない場所では押し込みに落ちる。
+            openLivePlayer(LivePlayerFactory.makePlayer(channel: liveChannel))
         }
     }
 
