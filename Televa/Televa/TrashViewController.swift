@@ -141,6 +141,20 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 幅が変わったら合わせ直すために持つ。
     private var noteHeaderWidth: CGFloat = 0
     private let tableView = UITableView(frame: .zero, style: .plain)
+    /// グリッド表示 (2列) のコレクション。一覧と中身・並び・選択を
+    /// 共用し、表示だけを切り替える。
+    private let gridLayout = UICollectionViewFlowLayout()
+    private lazy var collectionView = UICollectionView(
+        frame: .zero, collectionViewLayout: gridLayout)
+    /// グリッド表示かどうか。画面ごとに端末へ覚える
+    /// (録画一覧のフィルタと同じ流儀)。
+    private var isGridMode = UserDefaults.standard.bool(
+        forKey: "Televa.Trash.DisplayGrid")
+    /// 一覧／グリッドの切り替えボタン (選択の行の左端)。
+    private let displayToggleButton = RippleButton()
+    /// 説明文の入れ物の高さ (一覧の幅に合わせた値)。グリッドでは
+    /// コレクションの先頭の高さとして使う。
+    private var noteHeaderHeight: CGFloat = 0
     private let refreshControl = UIRefreshControl()
     private let statusLabel = UILabel()
     /// 選択中の下部に固定で出す操作帯とその中身。
@@ -284,6 +298,26 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         tableView.panGestureRecognizer.require(toFail: dragSelectionGesture)
         view.addSubview(tableView)
 
+        // グリッド表示 (2列)。録画一覧と同じ組み方で、セルは
+        // 録画一覧と共用のグリッド用セルを使う。なぞり選択は
+        // 一覧表示のときだけ (グリッドではタップで付け外しする)。
+        gridLayout.minimumInteritemSpacing = 12
+        gridLayout.minimumLineSpacing = 12
+        gridLayout.sectionInset = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        collectionView.dataSource = self
+        collectionView.delegate = self
+        collectionView.register(
+            VideoGridCell.self, forCellWithReuseIdentifier: VideoGridCell.reuseID)
+        collectionView.register(
+            CollectionHostView.self,
+            forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
+            withReuseIdentifier: CollectionHostView.reuseID)
+        collectionView.backgroundColor = AppPalette.background
+        collectionView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 10, right: 0)
+        collectionView.translatesAutoresizingMaskIntoConstraints = false
+        collectionView.isHidden = true
+        view.addSubview(collectionView)
+
         statusLabel.textAlignment = .center
         statusLabel.textColor = AppPalette.secondaryText
         statusLabel.numberOfLines = 0
@@ -295,11 +329,17 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            collectionView.topAnchor.constraint(equalTo: selectRowView.bottomAnchor),
+            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            collectionView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             statusLabel.centerXAnchor.constraint(equalTo: tableView.centerXAnchor),
             statusLabel.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
             statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
             statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
         ])
+        // 端末に覚えてある表示 (一覧／グリッド) を反映する。
+        applyDisplayMode()
     }
 
     override func viewDidLayoutSubviews() {
@@ -313,12 +353,16 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 説明文を一覧の先頭 (一緒にスクロールする側) へ載せる。
     /// 文が変わったときと、一覧の幅が変わったときに呼ぶ。
     /// 文が無いときは高さを 0 にして、先頭を詰める。
+    /// グリッド表示のときは、コレクションの先頭に載せるため、
+    /// テーブル側からは外し、高さだけを覚えておく。
     private func layoutNoteHeader() {
         let width = tableView.bounds.width
         guard width > 0 else { return }
         noteHeaderWidth = width
+        let oldHeight = noteHeaderHeight
         if (noteLabel.text ?? "").isEmpty {
             noteContainerView.frame = CGRect(x: 0, y: 0, width: width, height: 0)
+            noteHeaderHeight = 0
         } else {
             let size = noteContainerView.systemLayoutSizeFitting(
                 CGSize(width: width,
@@ -327,8 +371,12 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
                 verticalFittingPriority: .fittingSizeLevel)
             noteContainerView.frame = CGRect(
                 x: 0, y: 0, width: width, height: size.height)
+            noteHeaderHeight = size.height
         }
-        tableView.tableHeaderView = noteContainerView
+        tableView.tableHeaderView = isGridMode ? nil : noteContainerView
+        if isGridMode, oldHeight != noteHeaderHeight {
+            gridLayout.invalidateLayout()
+        }
     }
 
     /// 見出し帯 (設定まわりの画面・視聴履歴と同じ形)。
@@ -407,11 +455,21 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         })
     }
 
-    /// 「選択する」のピルの行を作る。管理者で、ゴミ箱が空でない
-    /// ときだけ出す (出し分けは updateControlsVisibility)。
+    /// 「選択する」のピルと、一覧／グリッドの切り替えの行を作る。
+    /// 行自体はゴミ箱が空でないときだけ出し、「選択する」のピルは
+    /// その中でも管理者のときだけ出す (出し分けは
+    /// updateControlsVisibility)。
     private func buildSelectRow() {
         selectRowView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(selectRowView)
+        // 一覧／グリッドの切り替えは行の左端に置く (録画一覧と同じ)。
+        displayToggleButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
+        displayToggleButton.layer.cornerRadius = 14
+        displayToggleButton.layer.borderWidth = 1
+        displayToggleButton.layer.borderColor = AppPalette.fieldBorder.cgColor
+        displayToggleButton.addTarget(self, action: #selector(toggleDisplayMode), for: .touchUpInside)
+        displayToggleButton.translatesAutoresizingMaskIntoConstraints = false
+        selectRowView.addSubview(displayToggleButton)
         selectButton.setTitle("選択する", for: .normal)
         selectButton.setTitleColor(AppPalette.text, for: .normal)
         selectButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
@@ -428,6 +486,8 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             selectRowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             selectRowView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             selectRowHeightConstraint!,
+            displayToggleButton.leadingAnchor.constraint(equalTo: selectRowView.leadingAnchor, constant: 16),
+            displayToggleButton.centerYAnchor.constraint(equalTo: selectRowView.centerYAnchor),
             selectButton.trailingAnchor.constraint(equalTo: selectRowView.trailingAnchor, constant: -16),
             selectButton.centerYAnchor.constraint(equalTo: selectRowView.centerYAnchor),
         ])
@@ -578,7 +638,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
                 + "アカウントの設定でログインしてください。"
             noteLabel.text = nil
             layoutNoteHeader()
-            tableView.reloadData()
+            reloadContent()
             refreshControl.endRefreshing()
             return
         }
@@ -609,7 +669,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
                         + "アカウントの設定でログインし直してください。"
                     self.noteLabel.text = nil
                     self.layoutNoteHeader()
-                    self.tableView.reloadData()
+                    self.reloadContent()
                 } else if self.items.isEmpty {
                     self.statusLabel.text = "読み込めませんでした。\n接続先とネットワークを確認してください。"
                 }
@@ -648,7 +708,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         }
         updateControlsVisibility()
         layoutNoteHeader()
-        tableView.reloadData()
+        reloadContent()
     }
 
     /// 並び替えを適用した写しを作る (Web 版と同じ規則)。
@@ -666,11 +726,13 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     }
 
     /// 並び替え・選択まわりの出し分けを現在の状態に合わせる。
-    /// 「選択する」のピルは管理者で、ゴミ箱が空でないときだけ出す。
+    /// 切り替えの行はゴミ箱が空でないときだけ出し、その中の
+    /// 「選択する」のピルは管理者のときだけ出す。
     private func updateControlsVisibility() {
-        let showsSelectRow = isAdminUser && !items.isEmpty
+        let showsSelectRow = !items.isEmpty
         selectRowView.isHidden = !showsSelectRow
         selectRowHeightConstraint?.constant = showsSelectRow ? 38 : 0
+        selectButton.isHidden = !isAdminUser
         bulkBar.isHidden = !isSelectionMode
         if isSelectionMode {
             // 操作帯は一覧より前面に出す (組み立て順では一覧が後から
@@ -679,6 +741,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         }
         // 選択中は、操作帯の分だけ一覧の下に余白を空ける (Web 版と同じ)。
         tableView.contentInset.bottom = isSelectionMode ? Self.bulkBarHeight + 10 : 10
+        collectionView.contentInset.bottom = isSelectionMode ? Self.bulkBarHeight + 10 : 10
         updateBulkBar()
     }
 
@@ -736,15 +799,27 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 選択中でないときは今までどおり何もしない (再生画面へは移らない)。
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: false)
-        guard isSelectionMode, displayItems.indices.contains(indexPath.row) else { return }
-        let id = displayItems[indexPath.row].program.id
+        toggleSelection(atRow: indexPath.row)
+    }
+
+    /// 選択中に項目を選んだときの付け外し (一覧・グリッド共用)。
+    /// 表示中の両方のセルの印を合わせる。
+    private func toggleSelection(atRow row: Int) {
+        guard isSelectionMode, displayItems.indices.contains(row) else { return }
+        let id = displayItems[row].program.id
         if selectedIDs.contains(id) {
             selectedIDs.remove(id)
         } else {
             selectedIDs.insert(id)
         }
-        if let cell = tableView.cellForRow(at: indexPath) as? VideoCell {
-            cell.configureSelection(active: true, selected: selectedIDs.contains(id))
+        let selected = selectedIDs.contains(id)
+        if let cell = tableView.cellForRow(
+            at: IndexPath(row: row, section: 0)) as? VideoCell {
+            cell.configureSelection(active: true, selected: selected)
+        }
+        if let cell = collectionView.cellForItem(
+            at: IndexPath(item: row, section: 0)) as? VideoGridCell {
+            cell.configureSelection(active: true, selected: selected)
         }
         updateBulkBar()
     }
@@ -962,10 +1037,15 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             } else {
                 selectedIDs.remove(id)
             }
-            if let index = displayItems.firstIndex(where: { $0.program.id == id }),
-               let cell = tableView.cellForRow(
-                   at: IndexPath(row: index, section: 0)) as? VideoCell {
-                cell.configureSelection(active: true, selected: target)
+            if let index = displayItems.firstIndex(where: { $0.program.id == id }) {
+                if let cell = tableView.cellForRow(
+                    at: IndexPath(row: index, section: 0)) as? VideoCell {
+                    cell.configureSelection(active: true, selected: target)
+                }
+                if let cell = collectionView.cellForItem(
+                    at: IndexPath(item: index, section: 0)) as? VideoGridCell {
+                    cell.configureSelection(active: true, selected: target)
+                }
             }
         }
         dragRangeIDs = newRange
@@ -1000,6 +1080,16 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// ある番組は仮の絵のままにならない。控えが無いときだけサーバーへ
     /// 取りに行く。
     private func loadThumbnail(for program: RecordedProgram, into cell: VideoCell) {
+        if let cached = thumbnailCache.object(forKey: NSNumber(value: program.id)) {
+            cell.setThumbnail(cached)
+            return
+        }
+        fetchThumbnail(videoID: program.id, isRetry: false)
+    }
+
+    /// グリッドのセルへサムネイルを出す (一覧のセルと同じ手順。
+    /// 番組 ID の照合はセルの configure で済んでいる)。
+    private func loadThumbnail(for program: RecordedProgram, intoGridCell cell: VideoGridCell) {
         if let cached = thumbnailCache.object(forKey: NSNumber(value: program.id)) {
             cell.setThumbnail(cached)
             return
@@ -1049,11 +1139,20 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
 
     /// 取れたサムネイルを、いまその番組を表示しているセルへ出す。
     /// セルが使い回されて別の番組に変わっていたら出さない。
+    /// 一覧とグリッドの両方のセルへ出す (隠れている側はセルが
+    /// 無いので何も起きない)。
     private func applyThumbnail(_ image: UIImage, videoID: Int) {
-        guard let row = thumbnailRow(videoID: videoID),
-              let cell = tableView.cellForRow(at: IndexPath(row: row, section: 0)) as? VideoCell,
-              cell.thumbnailProgramID == videoID else { return }
-        cell.setThumbnail(image)
+        guard let row = thumbnailRow(videoID: videoID) else { return }
+        if let cell = tableView.cellForRow(
+            at: IndexPath(row: row, section: 0)) as? VideoCell,
+           cell.thumbnailProgramID == videoID {
+            cell.setThumbnail(image)
+        }
+        if let cell = collectionView.cellForItem(
+            at: IndexPath(item: row, section: 0)) as? VideoGridCell,
+           cell.thumbnailProgramID == videoID {
+            cell.setThumbnail(image)
+        }
     }
 
     /// いま表示しているデータの中で、その番組の行を探す。
@@ -1147,6 +1246,53 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         }
     }
 
+    // MARK: - 表示の切り替え (一覧／グリッド)
+
+    /// 切り替えボタンの見た目を、いまの表示に合わせる。
+    /// 絵は「切り替え先」の形にする (録画一覧と同じ)。
+    private func updateDisplayToggleButton() {
+        let name = isGridMode ? "list.bullet" : "square.grid.2x2"
+        displayToggleButton.setImage(
+            UIImage(systemName: name,
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))?
+                .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal),
+            for: .normal)
+        displayToggleButton.accessibilityLabel = isGridMode
+            ? "一覧表示に切り替える" : "グリッド表示に切り替える"
+    }
+
+    @objc private func toggleDisplayMode() {
+        isGridMode.toggle()
+        UserDefaults.standard.set(isGridMode, forKey: "Televa.Trash.DisplayGrid")
+        applyDisplayMode()
+    }
+
+    /// 表示の切り替えを画面へ反映する。引っ張って更新は
+    /// いま見えている側へ付け替え、切り替えた先は先頭から出す。
+    private func applyDisplayMode() {
+        tableView.isHidden = isGridMode
+        collectionView.isHidden = !isGridMode
+        if isGridMode {
+            tableView.refreshControl = nil
+            collectionView.refreshControl = refreshControl
+        } else {
+            collectionView.refreshControl = nil
+            tableView.refreshControl = refreshControl
+        }
+        updateDisplayToggleButton()
+        layoutNoteHeader()
+        reloadContent()
+        let activeScrollView: UIScrollView = isGridMode ? collectionView : tableView
+        activeScrollView.setContentOffset(.zero, animated: false)
+    }
+
+    /// 一覧とグリッドの両方を読み直す (隠れている側も合わせておき、
+    /// 切り替えたときに古い表示が残らないようにする)。
+    private func reloadContent() {
+        tableView.reloadData()
+        collectionView.reloadData()
+    }
+
     // MARK: - 複数選択とまとめて操作
 
     /// 「選択する／選択を終える」のピルの切り替え。
@@ -1161,7 +1307,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             dragSelectionGesture.isEnabled = true
             selectButton.setTitle("選択を終える", for: .normal)
             updateControlsVisibility()
-            tableView.reloadData()
+            reloadContent()
         }
     }
 
@@ -1173,20 +1319,20 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         selectedIDs = []
         selectButton.setTitle("選択する", for: .normal)
         updateControlsVisibility()
-        tableView.reloadData()
+        reloadContent()
     }
 
     @objc private func selectAllItems() {
         guard !isBulkRunning else { return }
         selectedIDs = Set(items.map { $0.program.id })
-        tableView.reloadData()
+        reloadContent()
         updateBulkBar()
     }
 
     @objc private func clearSelection() {
         guard !isBulkRunning else { return }
         selectedIDs = []
-        tableView.reloadData()
+        reloadContent()
         updateBulkBar()
     }
 
@@ -1298,5 +1444,74 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)
+    }
+}
+
+// MARK: - グリッド表示 (コレクション)
+
+extension TrashViewController: UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        displayItems.count
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(
+            withReuseIdentifier: VideoGridCell.reuseID, for: indexPath) as! VideoGridCell
+        let item = displayItems[indexPath.item]
+        cell.configure(with: item.program)
+        cell.configureTrash(
+            notice: "あと \(item.remainingDays) 日で完全に削除されます",
+            // 選択中はカードごとのボタンを隠す (一覧と同じ)。
+            showsActions: isAdminUser && !isSelectionMode,
+            onRestore: { [weak self] in self?.restore(item: item) },
+            onDelete: { [weak self] in self?.confirmDelete(item: item) }
+        )
+        cell.configureSelection(
+            active: isSelectionMode,
+            selected: selectedIDs.contains(item.program.id))
+        loadThumbnail(for: item.program, intoGridCell: cell)
+        return cell
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        viewForSupplementaryElementOfKind kind: String,
+        at indexPath: IndexPath
+    ) -> UICollectionReusableView {
+        let wrapper = collectionView.dequeueReusableSupplementaryView(
+            ofKind: kind, withReuseIdentifier: CollectionHostView.reuseID,
+            for: indexPath) as! CollectionHostView
+        // 先頭には説明文 (一覧と共用の入れ物) を載せる。
+        wrapper.host(
+            [(noteContainerView, noteHeaderHeight)],
+            width: collectionView.bounds.width)
+        return wrapper
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        // 一覧と同じく、選択中の付け外しだけ (再生画面へは移らない)。
+        toggleSelection(atRow: indexPath.item)
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        layout collectionViewLayout: UICollectionViewLayout,
+        sizeForItemAt indexPath: IndexPath
+    ) -> CGSize {
+        let contentWidth = max(0, collectionView.bounds.width - 32)
+        let itemWidth = max(0, floor((contentWidth - 12) / 2))
+        return CGSize(
+            width: itemWidth,
+            height: VideoGridCell.height(
+                forWidth: itemWidth, showsNotice: true,
+                showsActions: isAdminUser && !isSelectionMode))
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        layout collectionViewLayout: UICollectionViewLayout,
+        referenceSizeForHeaderInSection section: Int
+    ) -> CGSize {
+        CGSize(width: 0, height: noteHeaderHeight)
     }
 }

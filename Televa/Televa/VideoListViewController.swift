@@ -209,6 +209,41 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 一覧の下に置くページ送り (テーブルの末尾に付ける)。
     private let bottomPaginationView = PaginationView()
     private var bottomPaginationFooter: UIView?
+    /// グリッド表示 (2列) の一覧。テーブルとデータ・選択・ページ
+    /// 送りを共用し、表示の切り替えで出し替える。
+    private let gridLayout = UICollectionViewFlowLayout()
+    private lazy var collectionView = UICollectionView(
+        frame: .zero, collectionViewLayout: gridLayout)
+    /// いまグリッド表示かどうか。表示状態 (ページ・並び順・
+    /// フィルタ) と一緒に端末へ保存する (saveViewState)。
+    private var isGridMode = false
+    /// 表示切り替えのボタン (見出し行の右側、選択のピルの左隣)。
+    private let displayToggleButton = RippleButton()
+    /// オフライン表示のときにグリッド表示の先頭へ出す知らせ
+    /// (テーブルの区切り見出しと同じ文面)。グリッドでのみ使う。
+    private lazy var offlineNoticeView: UIView = {
+        let container = UIView()
+        container.backgroundColor = AppPalette.background
+        let label = UILabel()
+        label.text = "オフラインのため、ダウンロード済みのみ表示しています"
+        label.font = .scaledSystemFont(ofSize: 12.5)
+        label.textColor = AppPalette.metaText
+        label.textAlignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            label.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 16),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -16),
+        ])
+        return container
+    }()
+
+    /// いま表示している一覧 (テーブルかグリッドか)。
+    private var activeScrollView: UIScrollView {
+        isGridMode ? collectionView : tableView
+    }
     private let refreshControl = UIRefreshControl()
     private let statusLabel = UILabel()
 
@@ -424,6 +459,16 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         selectButton.translatesAutoresizingMaskIntoConstraints = false
         selectButton.isHidden = true
         listHeaderView.addSubview(selectButton)
+        // 表示切り替えのボタン (一覧⇔グリッド)。フィルタと同じ
+        // 形のピルで、見出し行の右側 (選択のピルの左隣) に置く。
+        // 絵は、いまの表示ではなく切り替え先を出す。
+        displayToggleButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
+        displayToggleButton.layer.cornerRadius = 14
+        displayToggleButton.layer.borderWidth = 1
+        displayToggleButton.layer.borderColor = AppPalette.fieldBorder.cgColor
+        displayToggleButton.addTarget(self, action: #selector(toggleDisplayMode), for: .touchUpInside)
+        displayToggleButton.translatesAutoresizingMaskIntoConstraints = false
+        listHeaderView.addSubview(displayToggleButton)
         // 前回保存した表示状態 (ページ・並び順・両フィルタ) を復元する。
         restoreViewState()
         if startsAtFirstPage {
@@ -496,6 +541,31 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         tableView.addGestureRecognizer(dragSelectionGesture)
         tableView.panGestureRecognizer.require(toFail: dragSelectionGesture)
         view.addSubview(tableView)
+        // グリッド表示 (2列) の一覧。テーブルと同じ場所に重ね、
+        // 表示の切り替えで出し替える (applyDisplayMode)。
+        // 先頭まわりと下のページ送りは、区切りの見出し・末尾の
+        // 入れ物 (CollectionHostView) に載せてテーブルと共用する。
+        gridLayout.minimumInteritemSpacing = 12
+        gridLayout.minimumLineSpacing = 12
+        gridLayout.sectionInset = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        collectionView.dataSource = self
+        collectionView.delegate = self
+        collectionView.register(VideoGridCell.self, forCellWithReuseIdentifier: VideoGridCell.reuseID)
+        collectionView.register(SeriesGridCell.self, forCellWithReuseIdentifier: SeriesGridCell.reuseID)
+        collectionView.register(SectionLabelCell.self, forCellWithReuseIdentifier: SectionLabelCell.reuseID)
+        collectionView.register(
+            CollectionHostView.self,
+            forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
+            withReuseIdentifier: CollectionHostView.reuseID)
+        collectionView.register(
+            CollectionHostView.self,
+            forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter,
+            withReuseIdentifier: CollectionHostView.reuseID)
+        collectionView.backgroundColor = AppPalette.background
+        collectionView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 10, right: 0)
+        collectionView.translatesAutoresizingMaskIntoConstraints = false
+        collectionView.isHidden = true
+        view.addSubview(collectionView)
         // フィルタのボタンの置き場所の制約を用意する。有効化は
         // refreshHeadContainer で行う (installHeadContainer から呼ばれる
         // ため、呼ばれる前に用意しておく)。
@@ -533,18 +603,25 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             listTitleLabel.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
             countLabel.leadingAnchor.constraint(equalTo: listTitleLabel.trailingAnchor, constant: 12),
             countLabel.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
-            selectButton.trailingAnchor.constraint(equalTo: filterButton.leadingAnchor, constant: -8),
+            selectButton.trailingAnchor.constraint(equalTo: displayToggleButton.leadingAnchor, constant: -8),
             selectButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
             selectButton.leadingAnchor.constraint(greaterThanOrEqualTo: countLabel.trailingAnchor, constant: 8),
+            displayToggleButton.trailingAnchor.constraint(equalTo: filterButton.leadingAnchor, constant: -8),
+            displayToggleButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
             tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            collectionView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            collectionView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             statusLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             statusLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
             statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
         ])
+        applyDisplayMode()
         updatePagination()
         startOfflineObservers()
     }
@@ -684,6 +761,61 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             + PaginationView.preferredHeight
     }
 
+    // MARK: - 表示の切り替え (一覧⇔グリッド)
+
+    /// 表示切り替えのボタンの絵と説明を、いまの表示に合わせる。
+    /// 絵は切り替え先を出す (一覧のときはグリッドの絵)。
+    private func updateDisplayToggleButton() {
+        let symbol = isGridMode ? "list.bullet" : "square.grid.2x2"
+        displayToggleButton.setImage(
+            UIImage(systemName: symbol,
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))?
+                .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal),
+            for: .normal)
+        displayToggleButton.accessibilityLabel = isGridMode
+            ? "一覧表示に切り替える" : "グリッド表示に切り替える"
+    }
+
+    @objc private func toggleDisplayMode() {
+        isGridMode.toggle()
+        applyDisplayMode()
+        saveViewState()
+    }
+
+    /// いまの表示 (一覧かグリッドか) を画面へ反映する。
+    /// 表示中の一覧だけを出し、引っ張って更新と検索を閉じる
+    /// 端からのなぞりは表示中の一覧へ付け替える。先頭まわりと
+    /// 下のページ送りは、表示中の一覧の側へ載せ替える。
+    /// 切り替えた先では、先頭から見せる。
+    private func applyDisplayMode() {
+        tableView.isHidden = isGridMode
+        collectionView.isHidden = !isGridMode
+        if isGridMode {
+            tableView.refreshControl = nil
+            collectionView.refreshControl = refreshControl
+            tableView.removeGestureRecognizer(searchEdgePanGesture)
+            collectionView.addGestureRecognizer(searchEdgePanGesture)
+            tableView.tableFooterView = nil
+        } else {
+            collectionView.refreshControl = nil
+            tableView.refreshControl = refreshControl
+            collectionView.removeGestureRecognizer(searchEdgePanGesture)
+            tableView.addGestureRecognizer(searchEdgePanGesture)
+            tableView.tableFooterView = bottomPaginationFooter
+        }
+        updateDisplayToggleButton()
+        refreshHeadContainer()
+        reloadContent()
+        activeScrollView.setContentOffset(.zero, animated: false)
+    }
+
+    /// テーブルとグリッドの両方を組み直す。待機中の一覧も
+    /// 組み直しておき、切り替えた先で古い中身が残らないようにする。
+    private func reloadContent() {
+        tableView.reloadData()
+        collectionView.reloadData()
+    }
+
     /// 先頭まわり一式をテーブルの先頭に付ける。テーブルの先頭に付けたビューは
     /// 一覧と一緒にスクロールする (tableHeaderView の仕組み) ため、Web 版の
     /// スマホ縦と同じく先頭まわりがスクロールで流れていく形になる。
@@ -692,11 +824,25 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         refreshHeadContainer()
     }
 
-    /// 先頭まわり一式の並びと大きさを決め直して、テーブルへ付け直す。
-    /// 並びは、ロゴ帯 → 8px の余白 → 見出し行 (右端に選択とフィルタ)
-    /// → 上のページ送り。
+    /// 先頭まわり一式の並びと大きさを決め直して、表示中の一覧へ
+    /// 付け直す。並びは、ロゴ帯 → 8px の余白 → 見出し行 (右端に
+    /// 選択とフィルタ) → 上のページ送り。
     private func refreshHeadContainer() {
-        let width = tableView.bounds.width
+        layoutHeadContainer(width: max(tableView.bounds.width, collectionView.bounds.width))
+        if isGridMode {
+            // グリッド表示では、先頭まわりはコレクション先頭の
+            // 区切りの見出しに載せる (そちらで並び直すため、ここでは
+            // テーブルから外して、コレクションの組み直しを促すだけ)。
+            tableView.tableHeaderView = nil
+            gridLayout.invalidateLayout()
+        } else {
+            tableView.tableHeaderView = headContainerView
+        }
+    }
+
+    /// 先頭まわり一式の中身の並びと大きさだけを決める (載せる先は
+    /// refreshHeadContainer と、グリッド表示の見出しの入れ物が決める)。
+    private func layoutHeadContainer(width: CGFloat) {
         headerView.frame = CGRect(x: 0, y: 0, width: width, height: SPHeaderView.height)
         // フィルタのボタンは Web 版と同じく常に見出し行の右端。
         // ON 件数の印も一緒に付ける。
@@ -726,7 +872,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // 端からのなぞりで閉じる受け口は、検索欄が開いている間だけ。
         searchEdgePanGesture.isEnabled = isSearchBarOpen
         headContainerView.frame = CGRect(x: 0, y: 0, width: width, height: headContainerHeight)
-        tableView.tableHeaderView = headContainerView
     }
 
     /// 管理者かどうかを取り直す。ゴミ箱まわり (改造サーバー前提の機能) の
@@ -771,7 +916,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private func startOfflineObservers() {
         offlineChangeObserver.handler = { [weak self] in
             guard let self, !self.programs.isEmpty else { return }
-            if let visible = self.tableView.indexPathsForVisibleRows {
+            if self.isGridMode {
+                let visible = self.collectionView.indexPathsForVisibleItems
+                    .filter { $0.section == self.programsSection }
+                self.collectionView.reloadItems(at: visible)
+            } else if let visible = self.tableView.indexPathsForVisibleRows {
                 self.tableView.reloadRows(at: visible, with: .none)
             }
         }
@@ -800,22 +949,25 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         currentPage = 1
         statusLabel.text = ""
         refreshHeadContainer()
-        tableView.reloadData()
+        reloadContent()
         updatePagination()
         return true
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // テーブルの先頭に付けた先頭まわり一式は、幅と高さをテーブル幅に合わせ直す
-        // (tableHeaderView は枠の大きさで幅と高さが決まるため)。
-        let headSize = CGSize(width: tableView.bounds.width, height: headContainerHeight)
+        // 先頭まわり一式は、幅と高さを表示中の一覧の幅に合わせ直す
+        // (テーブルの先頭・グリッドの見出しのどちらに載せても、
+        // 枠の大きさで幅と高さが決まるため)。
+        let headSize = CGSize(width: activeScrollView.bounds.width, height: headContainerHeight)
         if headContainerView.frame.size != headSize {
             refreshHeadContainer()
         }
+        // グリッド表示では、下のページ送りの大きさはコレクションの
+        // 末尾の入れ物が決めるため、ここでは触らない。
+        guard !isGridMode, let footer = bottomPaginationFooter else { return }
         // テーブルの末尾に付けたページ送りは、幅と高さをテーブル幅に合わせ直す
         // (tableFooterView は枠の大きさで高さが決まるため)。
-        guard let footer = bottomPaginationFooter else { return }
         let size = CGSize(
             width: tableView.bounds.width,
             height: PaginationView.preferredHeight + Self.paginationFooterTopMargin)
@@ -1116,16 +1268,16 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // 一覧の中身が変わると「選択する」のピルの出し分けも変わるため、
         // 先頭まわりを組み直す。
         refreshHeadContainer()
-        tableView.reloadData()
+        reloadContent()
         if let anchor = pagerPositionAnchor {
             // 明示的なページ送りで「先頭へ移動」がオフのときは、
             // 先頭へは戻らず、操作したページ送りが画面内の同じ
             // 位置に残るようスクロール位置を合わせる。
             pagerPositionAnchor = nil
-            anchor.restore(in: tableView)
+            anchor.restore(in: activeScrollView)
         } else {
             // ページの切り替えでは一覧の先頭に戻る。
-            tableView.setContentOffset(.zero, animated: false)
+            activeScrollView.setContentOffset(.zero, animated: false)
         }
         updatePagination()
     }
@@ -1377,7 +1529,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             searchSeriesQuery = nil
             if !searchSeriesResults.isEmpty {
                 searchSeriesResults = []
-                tableView.reloadData()
+                reloadContent()
             }
             return
         }
@@ -1389,7 +1541,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             // 言葉が変わっていたら、遅れて着いた結果は使わない。
             guard self.searchText == query, self.searchSeriesQuery == query else { return }
             self.searchSeriesResults = response?.series_list ?? []
-            self.tableView.reloadData()
+            self.reloadContent()
         }
     }
 
@@ -1439,6 +1591,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             "order": sortOrder,
             "unwatched_only": unwatchedOnly,
             "protected_only": protectedOnly,
+            "display_grid": isGridMode,
         ]
         // スクロール位置は、そのページで取れた目印があるときだけ
         // 一緒に保存する (別のページの目印を持ち越さないため)。
@@ -1463,6 +1616,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         unwatchedOnly = state["unwatched_only"] as? Bool ?? false
         // 録画の保護がオフでは、保護中のみフィルタは無いものとして扱う。
         protectedOnly = AppEdition.protectionEnabled && (state["protected_only"] as? Bool ?? false)
+        isGridMode = state["display_grid"] as? Bool ?? false
         if let page = state["page"] as? Int, page > 1 {
             pendingRestorePage = page
         }
@@ -1483,6 +1637,19 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// いまのスクロール位置を目印として取り込む (画面の上端付近に
     /// 見えている先頭の録画と、その上端からのずれ)。
     private func captureScrollMarker() {
+        if isGridMode {
+            guard let first = collectionView.indexPathsForVisibleItems
+                    .filter({ $0.section == programsSection })
+                    .min(by: { $0.item < $1.item }),
+                  programs.indices.contains(first.item) else { return }
+            let rowTop = gridLayout.layoutAttributesForItem(at: first)?.frame.origin.y
+                ?? collectionView.contentOffset.y
+            scrollMarkerProgramID = programs[first.item].id
+            scrollMarkerOffset = collectionView.contentOffset.y - rowTop
+            scrollMarkerPage = currentPage
+            scrollFallbackTop = collectionView.contentOffset.y
+            return
+        }
         guard let first = tableView.indexPathsForVisibleRows?.first,
               first.section == programsSection,
               programs.indices.contains(first.row) else { return }
@@ -1496,7 +1663,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// スクロールに合わせて目印を取り直して保存する (間引きつき)。
     /// 読み込み中と復元の合わせ直し中は保存しない。
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard scrollView === tableView, scrollSaveEnabled, !isScrollRestoring else { return }
+        guard scrollView === tableView || scrollView === collectionView,
+              scrollSaveEnabled, !isScrollRestoring else { return }
         let now = Date().timeIntervalSince1970
         guard now - lastScrollSaveAt >= 0.25 else { return }
         lastScrollSaveAt = now
@@ -1506,7 +1674,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
 
     /// 利用者がスクロールを始めたら、復元の合わせ直しは取り消す。
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        guard scrollView === tableView, isScrollRestoring else { return }
+        guard scrollView === tableView || scrollView === collectionView,
+              isScrollRestoring else { return }
         scrollRestoreTimer?.invalidate()
         scrollRestoreTimer = nil
         isScrollRestoring = false
@@ -1551,13 +1720,20 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     ) {
         var target: CGFloat?
         if let row = programs.firstIndex(where: { $0.id == pending.programID }) {
-            target = tableView.rectForRow(at: IndexPath(row: row, section: programsSection)).origin.y + pending.offset
+            if isGridMode {
+                target = gridLayout.layoutAttributesForItem(
+                    at: IndexPath(item: row, section: programsSection))?
+                    .frame.origin.y + pending.offset
+            } else {
+                target = tableView.rectForRow(at: IndexPath(row: row, section: programsSection)).origin.y + pending.offset
+            }
         } else if pending.fallbackTop > 0 {
             target = pending.fallbackTop
         }
         guard let target else { return }
-        let maxY = max(tableView.contentSize.height - tableView.bounds.height, 0)
-        tableView.setContentOffset(
+        let scrollView = activeScrollView
+        let maxY = max(scrollView.contentSize.height - scrollView.bounds.height, 0)
+        scrollView.setContentOffset(
             CGPoint(x: 0, y: min(max(target, 0), maxY)), animated: false)
     }
 
@@ -1691,7 +1867,27 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                self.programs[indexPath.row].channel?.id == channelID {
                 cell.setLogo(image)
             }
+            // グリッドのセルはロゴを出さない (局名の文字だけ) ため、
+            // 反映は行のセルだけにする。
         }
+    }
+
+    /// すぐに出せるサムネイル。端末に控えがあればそれを、
+    /// ダウンロード済みの録画は端末内のサムネイルを先に使う
+    /// (オフライン表示でも絵が出るようにするため)。どちらも
+    /// 無いときは nil (サーバーへ取りに行く)。
+    private func localThumbnail(for program: RecordedProgram) -> UIImage? {
+        if let cached = thumbnailCache.object(forKey: NSNumber(value: program.id)) {
+            return cached
+        }
+        if let record = OfflineVideoLibrary.shared.record(videoID: program.id),
+           let url = OfflineVideoLibrary.shared.thumbnailURL(for: record),
+           let data = try? Data(contentsOf: url),
+           let image = UIImage(data: data) {
+            thumbnailCache.setObject(image, forKey: NSNumber(value: program.id))
+            return image
+        }
+        return nil
     }
 
     /// サムネイルをセルへ出す。端末に控えがあれば、その場でこのセルへ
@@ -1699,17 +1895,16 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// ある番組は仮の絵のままにならない。控えが無いときだけサーバーへ
     /// 取りに行く。
     private func loadThumbnail(for program: RecordedProgram, into cell: VideoCell) {
-        if let cached = thumbnailCache.object(forKey: NSNumber(value: program.id)) {
-            cell.setThumbnail(cached)
+        if let image = localThumbnail(for: program) {
+            cell.setThumbnail(image)
             return
         }
-        // ダウンロード済みの録画は、端末内のサムネイルを先に使う
-        // (オフライン表示でも絵が出るようにするため)。
-        if let record = OfflineVideoLibrary.shared.record(videoID: program.id),
-           let url = OfflineVideoLibrary.shared.thumbnailURL(for: record),
-           let data = try? Data(contentsOf: url),
-           let image = UIImage(data: data) {
-            thumbnailCache.setObject(image, forKey: NSNumber(value: program.id))
+        fetchThumbnail(videoID: program.id, isRetry: false)
+    }
+
+    /// グリッドのセルへサムネイルを出す (決め方は行のセルと同じ)。
+    private func loadThumbnail(for program: RecordedProgram, intoGridCell cell: VideoGridCell) {
+        if let image = localThumbnail(for: program) {
             cell.setThumbnail(image)
             return
         }
@@ -1758,11 +1953,18 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
 
     /// 取れたサムネイルを、いまその番組を表示しているセルへ出す。
     /// セルが使い回されて別の番組に変わっていたら出さない。
+    /// 一覧とグリッドの両方へ反映する。
     private func applyThumbnail(_ image: UIImage, videoID: Int) {
-        guard let row = thumbnailRow(videoID: videoID),
-              let cell = tableView.cellForRow(at: IndexPath(row: row, section: programsSection)) as? VideoCell,
-              cell.thumbnailProgramID == videoID else { return }
-        cell.setThumbnail(image)
+        guard let row = thumbnailRow(videoID: videoID) else { return }
+        let indexPath = IndexPath(row: row, section: programsSection)
+        if let cell = tableView.cellForRow(at: indexPath) as? VideoCell,
+           cell.thumbnailProgramID == videoID {
+            cell.setThumbnail(image)
+        }
+        if let cell = collectionView.cellForItem(at: indexPath) as? VideoGridCell,
+           cell.thumbnailProgramID == videoID {
+            cell.setThumbnail(image)
+        }
     }
 
     /// いま表示しているデータの中で、その番組の行を探す。
@@ -1776,14 +1978,25 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         tableView.deselectRow(at: indexPath, animated: true)
         // 検索のシリーズの区切りの行は、シリーズの詳細へ進む。
         if showsSearchSeriesSection, indexPath.section == 0 {
-            guard searchSeriesResults.indices.contains(indexPath.row) else { return }
-            navigationController?.pushViewController(
-                SeriesDetailViewController(seriesID: searchSeriesResults[indexPath.row].id),
-                animated: true)
+            handleSeriesTap(row: indexPath.row)
             return
         }
-        guard programs.indices.contains(indexPath.row) else { return }
-        let program = programs[indexPath.row]
+        handleProgramTap(row: indexPath.row)
+    }
+
+    /// シリーズの行を選んだときの動き (一覧・グリッド共用)。
+    private func handleSeriesTap(row: Int) {
+        guard searchSeriesResults.indices.contains(row) else { return }
+        navigationController?.pushViewController(
+            SeriesDetailViewController(seriesID: searchSeriesResults[row].id),
+            animated: true)
+    }
+
+    /// 録画のカードを選んだときの動き (一覧・グリッド共用)。
+    /// 選択中は選択の付け外し、それ以外は再生画面へ進む。
+    private func handleProgramTap(row: Int) {
+        guard programs.indices.contains(row) else { return }
+        let program = programs[row]
         if isSelectionMode {
             // 選択中は、カードを選ぶと選択の付け外しになる (ゴミ箱と同じ)。
             if selectedProgramsByID[program.id] != nil {
@@ -1791,7 +2004,12 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             } else {
                 selectedProgramsByID[program.id] = program
             }
+            let indexPath = IndexPath(row: row, section: programsSection)
             if let cell = tableView.cellForRow(at: indexPath) as? VideoCell {
+                cell.configureSelection(
+                    active: true, selected: selectedProgramsByID[program.id] != nil)
+            }
+            if let cell = collectionView.cellForItem(at: indexPath) as? VideoGridCell {
                 cell.configureSelection(
                     active: true, selected: selectedProgramsByID[program.id] != nil)
             }
@@ -2262,7 +2480,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             dragSelectionGesture.isEnabled = true
             selectButton.setTitle("選択を終える", for: .normal)
             updateSelectionChrome()
-            tableView.reloadData()
+            reloadContent()
         }
     }
 
@@ -2275,7 +2493,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         selectedProgramsByID = [:]
         selectButton.setTitle("選択する", for: .normal)
         updateSelectionChrome()
-        tableView.reloadData()
+        reloadContent()
     }
 
     /// 選択まわりの出し分け (操作帯と一覧下の余白) を現在の状態に合わせる。
@@ -2289,6 +2507,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         }
         // 選択中は、操作帯の分だけ一覧の下に余白を空ける (ゴミ箱と同じ)。
         tableView.contentInset.bottom = isSelectionMode ? Self.bulkBarHeight + 10 : 10
+        collectionView.contentInset.bottom = isSelectionMode ? Self.bulkBarHeight + 10 : 10
         updateBulkBar()
     }
 
@@ -2321,14 +2540,14 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         for program in programs {
             selectedProgramsByID[program.id] = program
         }
-        tableView.reloadData()
+        reloadContent()
         updateBulkBar()
     }
 
     @objc private func clearSelection() {
         guard !isBulkRunning else { return }
         selectedProgramsByID = [:]
-        tableView.reloadData()
+        reloadContent()
         updateBulkBar()
     }
 
@@ -2615,20 +2834,49 @@ struct PagerPositionAnchor {
     /// スクロール位置をずらす (収まる範囲に丸める)。行の高さの
     /// 見積もりとの差などで完全には戻らない場合があるため、
     /// あくまで「可能な範囲で保つ」ための合わせ直し。
-    func restore(in tableView: UITableView) {
-        tableView.layoutIfNeeded()
+    func restore(in scrollView: UIScrollView) {
+        scrollView.layoutIfNeeded()
         let frame = pager.convert(pager.bounds, to: nil)
         guard frame.height > 0 else { return }
         let delta = frame.minY - windowTop
         guard delta != 0 else { return }
-        let minY = -tableView.adjustedContentInset.top
+        let minY = -scrollView.adjustedContentInset.top
         let maxY = max(
-            tableView.contentSize.height - tableView.bounds.height
-                + tableView.adjustedContentInset.bottom,
+            scrollView.contentSize.height - scrollView.bounds.height
+                + scrollView.adjustedContentInset.bottom,
             minY)
-        let newY = min(max(tableView.contentOffset.y + delta, minY), maxY)
-        tableView.setContentOffset(
-            CGPoint(x: tableView.contentOffset.x, y: newY), animated: false)
+        let newY = min(max(scrollView.contentOffset.y + delta, minY), maxY)
+        scrollView.setContentOffset(
+            CGPoint(x: scrollView.contentOffset.x, y: newY), animated: false)
+    }
+}
+
+/// グリッド表示で、コレクションの区切りの見出し・末尾に、
+/// テーブルと共用する部品 (先頭まわり一式、下のページ送り、
+/// オフラインの知らせ) を載せるための入れ物。載せる部品は
+/// 表示の切り替えで載せ替えるため、使い回しのたびに中身を
+/// 空にしてから載せ直す。
+final class CollectionHostView: UICollectionReusableView {
+    static let reuseID = "CollectionHostView"
+
+    /// 部品を上から順に載せる (高さは部品ごとに渡す)。
+    func host(_ parts: [(view: UIView, height: CGFloat)], width: CGFloat) {
+        for subview in subviews {
+            subview.removeFromSuperview()
+        }
+        var y: CGFloat = 0
+        for part in parts {
+            part.view.frame = CGRect(x: 0, y: y, width: width, height: part.height)
+            addSubview(part.view)
+            y += part.height
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        for subview in subviews {
+            subview.removeFromSuperview()
+        }
     }
 }
 
@@ -3467,7 +3715,7 @@ final class VideoCell: UITableViewCell {
     /// 読めたため、丸を3つ縦に並べて描いた絵に替えた (YouTube の
     /// 「⋮」と同じ、普通の縦の3点)。色はボタン側の色指定に
     /// 付いてくるよう型 (template) で出す。
-    private static let verticalEllipsisImage: UIImage? = {
+    static let verticalEllipsisImage: UIImage? = {
         let size = CGSize(width: 20, height: 20)
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { _ in
@@ -3620,7 +3868,7 @@ final class VideoCell: UITableViewCell {
 
     /// 録画中の状態表示 (赤い丸 7px + 間隔 4px + 「録画中・追いかけ再生」)。
     /// 文言は本番 Web 版のカードに合わせた。
-    private static let recordingStatusText: NSAttributedString = {
+    static let recordingStatusText: NSAttributedString = {
         let font = UIFont.scaledSystemFont(ofSize: 10.5, weight: .bold)
         let attributed = NSMutableAttributedString()
         attributed.append(NSAttributedString(string: "●", attributes: [
@@ -3645,10 +3893,751 @@ final class VideoCell: UITableViewCell {
     }
 }
 
+/// 録画のグリッド表示 (2列) の1件。録画一覧とゴミ箱で共用する。
+/// 行のカード (VideoCell) と同じ組み方を2列の幅にしたもの:
+/// 上にサムネイル (16:9)、下に題名・局・日付の要点。
+/// 状態の印は行のカードと同じ重ね方 (右上に状態、右下に長さ、
+/// 左下に保護中・未視聴、下端に見た割合のバー、ダウンロードの印)。
+/// 局ロゴは出さず、局名の文字だけにする。
+final class VideoGridCell: UICollectionViewCell {
+    static let reuseID = "VideoGridCell"
+
+    /// サムネイルの下の文字の領域の高さ (題名2行 + 局の行 +
+    /// 日付の行 + 間隔と上下の余白)。
+    private static let textHeight: CGFloat = 102
+    /// ゴミ箱の知らせの行を出すときの追加の高さ。
+    private static let noticeExtraHeight: CGFloat = 20
+    /// ゴミ箱の操作の行を出すときの追加の高さ。
+    private static let actionsExtraHeight: CGFloat = 38
+
+    /// セルの高さ (幅から決まる。サムネイルは 16:9)。
+    static func height(forWidth width: CGFloat, showsNotice: Bool, showsActions: Bool) -> CGFloat {
+        var height = width * 9 / 16 + textHeight
+        if showsNotice { height += noticeExtraHeight }
+        if showsActions { height += actionsExtraHeight }
+        return height
+    }
+
+    private let cardView = UIView()
+    private let thumbnailView = UIImageView()
+    /// このセルがいま表示している番組の ID。サムネイルの読み込みが
+    /// 終わったときに、セルが使い回されて別の番組に変わっていたら
+    /// 画像を出さないための照合に使う (行のセルと同じ)。
+    private(set) var thumbnailProgramID: Int?
+    private let titleLabel = UILabel()
+    private let channelLabel = UILabel()
+    /// 容量の表示。局名の行の右端に出す (値が無い番組では隠す)。
+    private let fileSizeLabel = UILabel()
+    private let dateLabel = UILabel()
+    private let statusBadge = BadgeLabel()
+    private let durationBadge = BadgeLabel()
+    private let offlineBadgeView = UIView()
+    private let offlineBadgeIcon = UIImageView()
+    private let offlineCenterView = UIView()
+    private let offlineCenterRing = CircularProgressView()
+    private let offlineCenterStack = UIStackView()
+    private let offlineCenterIcon = UIImageView()
+    private let offlineCenterTextLabel = UILabel()
+    private let offlineCenterSubLabel = UILabel()
+    private var durationBadgeTrailingConstraint: NSLayoutConstraint?
+    private let protectBadge = BadgeLabel()
+    private let unwatchedBadge = BadgeLabel()
+    private var unwatchedBottomConstraint: NSLayoutConstraint?
+    private let progressView = WatchedProgressView()
+    private var progressDuration: Double = 0
+    private var progressFallbackRatio: Double?
+    /// 視聴履歴の控えが更新されたら、表示中のバーをその場で
+    /// 出し直すための観測。セルの破棄時に外す。
+    private var historyProgressObserver: NSObjectProtocol?
+    /// 複数選択のときにサムネイルの左上に出す選択の印。
+    private let selectionMarkView = UIView()
+    private let selectionCheckView = UIImageView()
+    /// 題名の右端に出す「⋮」ボタン (行のセルと同じ)。
+    private let menuButton = UIButton(type: .system)
+    /// メニューの中身の作り手。画面側がセルの設定時に渡す。
+    private var cardMenuProvider: (() -> UIMenu?)?
+    /// 本文の右端の制約。「⋮」ボタンを出すときは、その分だけ内側へ寄せる。
+    private var textStackTrailingConstraint: NSLayoutConstraint?
+    /// ゴミ箱だけで出す追加の行 (「あと○日で完全に削除されます」)。
+    private let noticeLabel = UILabel()
+    /// ゴミ箱だけで出す操作の行 (復元する／完全に削除のボタン)。
+    private let actionRow = UIStackView()
+    private let restoreButton = RippleButton()
+    private let deleteButton = RippleButton()
+    private var onTrashRestore: (() -> Void)?
+    private var onTrashDelete: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        cardView.backgroundColor = AppPalette.panel
+        cardView.layer.cornerRadius = 12
+        cardView.clipsToBounds = true
+        cardView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(cardView)
+
+        thumbnailView.contentMode = .scaleAspectFill
+        thumbnailView.clipsToBounds = true
+        thumbnailView.backgroundColor = AppPalette.placeholder
+        thumbnailView.translatesAutoresizingMaskIntoConstraints = false
+
+        // 題名は行のカードと同じ (15px の太字、行間 1.4、最大2行)。
+        // 高さは2行分に固定し、短い題名でも下の行の位置が
+        // セルごとにずれないようにする。
+        titleLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = AppPalette.text
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        // 局名と日付は行のカードと同じ大きさ。
+        channelLabel.font = .scaledSystemFont(ofSize: 12.5)
+        channelLabel.textColor = AppPalette.metaText
+        channelLabel.numberOfLines = 1
+        channelLabel.lineBreakMode = .byTruncatingTail
+        channelLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        fileSizeLabel.font = .scaledSystemFont(ofSize: 11)
+        fileSizeLabel.textColor = AppPalette.metaText
+        fileSizeLabel.numberOfLines = 1
+        fileSizeLabel.isHidden = true
+        fileSizeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        fileSizeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        dateLabel.font = .scaledSystemFont(ofSize: 12)
+        dateLabel.textColor = AppPalette.metaText
+        dateLabel.numberOfLines = 1
+        dateLabel.lineBreakMode = .byTruncatingTail
+
+        let metaRow = UIStackView(arrangedSubviews: [channelLabel, fileSizeLabel])
+        metaRow.axis = .horizontal
+        metaRow.alignment = .center
+        metaRow.spacing = 8
+        metaRow.translatesAutoresizingMaskIntoConstraints = false
+
+        // ゴミ箱用の追加行 (行のセルと同じ見た目)。
+        noticeLabel.font = .scaledSystemFont(ofSize: 11.5)
+        noticeLabel.textColor = AppPalette.error
+        noticeLabel.numberOfLines = 1
+        noticeLabel.lineBreakMode = .byTruncatingTail
+        noticeLabel.isHidden = true
+        restoreButton.setTitle("復元する", for: .normal)
+        restoreButton.setTitleColor(AppPalette.text, for: .normal)
+        restoreButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+        restoreButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        restoreButton.layer.cornerRadius = 4
+        restoreButton.layer.borderWidth = 1
+        restoreButton.layer.borderColor = AppPalette.fieldBorder.cgColor
+        restoreButton.addTarget(self, action: #selector(trashRestoreTapped), for: .touchUpInside)
+        deleteButton.setTitle("完全に削除", for: .normal)
+        deleteButton.setTitleColor(.white, for: .normal)
+        deleteButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+        deleteButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        deleteButton.layer.cornerRadius = 4
+        deleteButton.backgroundColor = AppPalette.error
+        deleteButton.addTarget(self, action: #selector(trashDeleteTapped), for: .touchUpInside)
+        let actionSpacer = UIView()
+        actionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        actionRow.addArrangedSubview(actionSpacer)
+        actionRow.addArrangedSubview(restoreButton)
+        actionRow.addArrangedSubview(deleteButton)
+        actionRow.axis = .horizontal
+        actionRow.alignment = .center
+        actionRow.spacing = 8
+        actionRow.isHidden = true
+
+        let textStack = UIStackView(
+            arrangedSubviews: [titleLabel, metaRow, dateLabel, noticeLabel, actionRow])
+        textStack.axis = .vertical
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.setCustomSpacing(4, after: titleLabel)
+        textStack.setCustomSpacing(2, after: metaRow)
+        textStack.setCustomSpacing(4, after: dateLabel)
+        textStack.setCustomSpacing(8, after: noticeLabel)
+
+        configureStatusBadge()
+        configureDurationBadge()
+        configureProtectBadge()
+        configureUnwatchedBadge()
+        configureOfflineBadge()
+        progressView.isHidden = true
+        progressView.translatesAutoresizingMaskIntoConstraints = false
+        historyProgressObserver = NotificationCenter.default.addObserver(
+            forName: .watchedHistoryProgressDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.updateProgressBar()
+        }
+
+        // 「⋮」ボタン (行のセルと同じ作り)。
+        menuButton.setImage(VideoCell.verticalEllipsisImage, for: .normal)
+        menuButton.tintColor = AppPalette.metaText
+        menuButton.accessibilityLabel = "番組の操作"
+        menuButton.showsMenuAsPrimaryAction = true
+        menuButton.menu = UIMenu(children: [
+            UIDeferredMenuElement.uncached { [weak self] completion in
+                completion(self?.cardMenuProvider?()?.children ?? [])
+            },
+        ])
+        menuButton.isHidden = true
+        menuButton.translatesAutoresizingMaskIntoConstraints = false
+
+        // 選択の印は丸 (26px)。行のセルと同じ見た目で、
+        // サムネイルの左上に重ねる。
+        selectionMarkView.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        selectionMarkView.layer.cornerRadius = 13
+        selectionMarkView.layer.borderWidth = 1.5
+        selectionMarkView.layer.borderColor = UIColor.white.cgColor
+        selectionMarkView.isHidden = true
+        selectionMarkView.translatesAutoresizingMaskIntoConstraints = false
+        selectionCheckView.image = UIImage(
+            systemName: "checkmark",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))?
+            .withTintColor(.white, renderingMode: .alwaysOriginal)
+        selectionCheckView.contentMode = .center
+        selectionCheckView.isHidden = true
+        selectionCheckView.translatesAutoresizingMaskIntoConstraints = false
+        selectionMarkView.addSubview(selectionCheckView)
+
+        cardView.addSubview(thumbnailView)
+        cardView.addSubview(textStack)
+        cardView.addSubview(selectionMarkView)
+        cardView.addSubview(statusBadge)
+        cardView.addSubview(durationBadge)
+        cardView.addSubview(progressView)
+        cardView.addSubview(unwatchedBadge)
+        cardView.addSubview(protectBadge)
+        cardView.addSubview(offlineBadgeView)
+        cardView.addSubview(offlineCenterView)
+        cardView.addSubview(menuButton)
+
+        textStackTrailingConstraint = textStack.trailingAnchor.constraint(
+            equalTo: cardView.trailingAnchor, constant: -10)
+        textStackTrailingConstraint?.isActive = true
+        durationBadgeTrailingConstraint = durationBadge.trailingAnchor.constraint(
+            equalTo: thumbnailView.trailingAnchor, constant: -4)
+        durationBadgeTrailingConstraint?.isActive = true
+        NSLayoutConstraint.activate([
+            cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            cardView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            thumbnailView.topAnchor.constraint(equalTo: cardView.topAnchor),
+            thumbnailView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+            thumbnailView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+            thumbnailView.heightAnchor.constraint(
+                equalTo: thumbnailView.widthAnchor, multiplier: 9.0 / 16.0),
+            titleLabel.heightAnchor.constraint(equalToConstant: 50),
+            textStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
+            textStack.topAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: 8),
+            menuButton.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -4),
+            menuButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            menuButton.widthAnchor.constraint(equalToConstant: 28),
+            menuButton.heightAnchor.constraint(equalToConstant: 28),
+            selectionMarkView.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor, constant: 8),
+            selectionMarkView.topAnchor.constraint(equalTo: thumbnailView.topAnchor, constant: 8),
+            selectionMarkView.widthAnchor.constraint(equalToConstant: 26),
+            selectionMarkView.heightAnchor.constraint(equalToConstant: 26),
+            selectionCheckView.centerXAnchor.constraint(equalTo: selectionMarkView.centerXAnchor),
+            selectionCheckView.centerYAnchor.constraint(equalTo: selectionMarkView.centerYAnchor),
+            selectionCheckView.widthAnchor.constraint(equalToConstant: 16),
+            selectionCheckView.heightAnchor.constraint(equalToConstant: 16),
+            statusBadge.topAnchor.constraint(equalTo: thumbnailView.topAnchor, constant: 4),
+            statusBadge.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor, constant: -4),
+            durationBadge.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -4),
+            offlineBadgeView.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -4),
+            offlineBadgeView.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor, constant: -4),
+            offlineBadgeView.widthAnchor.constraint(equalToConstant: 20),
+            offlineBadgeView.heightAnchor.constraint(equalToConstant: 20),
+            offlineBadgeIcon.centerXAnchor.constraint(equalTo: offlineBadgeView.centerXAnchor),
+            offlineBadgeIcon.centerYAnchor.constraint(equalTo: offlineBadgeView.centerYAnchor),
+            offlineBadgeIcon.widthAnchor.constraint(equalToConstant: 13),
+            offlineBadgeIcon.heightAnchor.constraint(equalToConstant: 13),
+            offlineCenterView.centerXAnchor.constraint(equalTo: thumbnailView.centerXAnchor),
+            offlineCenterView.centerYAnchor.constraint(equalTo: thumbnailView.centerYAnchor),
+            offlineCenterView.widthAnchor.constraint(equalToConstant: 52),
+            offlineCenterView.heightAnchor.constraint(equalToConstant: 52),
+            offlineCenterRing.leadingAnchor.constraint(equalTo: offlineCenterView.leadingAnchor),
+            offlineCenterRing.trailingAnchor.constraint(equalTo: offlineCenterView.trailingAnchor),
+            offlineCenterRing.topAnchor.constraint(equalTo: offlineCenterView.topAnchor),
+            offlineCenterRing.bottomAnchor.constraint(equalTo: offlineCenterView.bottomAnchor),
+            offlineCenterStack.centerXAnchor.constraint(equalTo: offlineCenterView.centerXAnchor),
+            offlineCenterStack.centerYAnchor.constraint(equalTo: offlineCenterView.centerYAnchor),
+            unwatchedBadge.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor, constant: 4),
+            protectBadge.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -4),
+            protectBadge.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor, constant: 4),
+            progressView.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor),
+            progressView.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor),
+            progressView.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor),
+            progressView.heightAnchor.constraint(equalToConstant: 3),
+        ])
+        unwatchedBottomConstraint = unwatchedBadge.bottomAnchor.constraint(
+            equalTo: thumbnailView.bottomAnchor, constant: -8)
+        unwatchedBottomConstraint?.isActive = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let historyProgressObserver {
+            NotificationCenter.default.removeObserver(historyProgressObserver)
+        }
+    }
+
+    // 押したときの反応は行のセルと同じく、カードの地を薄く変えるだけ。
+    override var isHighlighted: Bool {
+        didSet {
+            cardView.backgroundColor = isHighlighted ? AppPalette.pressed : AppPalette.panel
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        thumbnailProgramID = nil
+        progressDuration = 0
+        progressFallbackRatio = nil
+        thumbnailView.image = nil
+        statusBadge.isHidden = true
+        durationBadge.text = nil
+        offlineBadgeView.isHidden = true
+        offlineCenterView.isHidden = true
+        durationBadgeTrailingConstraint?.constant = -4
+        protectBadge.isHidden = true
+        unwatchedBadge.isHidden = true
+        progressView.isHidden = true
+        fileSizeLabel.text = nil
+        fileSizeLabel.isHidden = true
+        noticeLabel.text = nil
+        noticeLabel.isHidden = true
+        actionRow.isHidden = true
+        onTrashRestore = nil
+        onTrashDelete = nil
+        configureCardMenu(nil)
+        selectionMarkView.isHidden = true
+        selectionCheckView.isHidden = true
+    }
+
+    /// 状態ピル (サムネイル右上)。行のセルと同じ寸法。
+    private func configureStatusBadge() {
+        statusBadge.font = .scaledSystemFont(ofSize: 10.5, weight: .bold)
+        statusBadge.textColor = AppPalette.text.withAlphaComponent(0.85)
+        statusBadge.backgroundColor = AppPalette.panel.withAlphaComponent(0.9)
+        statusBadge.layer.cornerRadius = 4
+        statusBadge.clipsToBounds = true
+        statusBadge.textInsets = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
+        statusBadge.textAlignment = .center
+        statusBadge.isHidden = true
+        statusBadge.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    /// 長さの表示 (サムネイル右下)。行のセルと同じ寸法。
+    private func configureDurationBadge() {
+        durationBadge.font = .scaledSystemFont(ofSize: 10.5)
+        durationBadge.textColor = .white
+        durationBadge.backgroundColor = UIColor.black.withAlphaComponent(0.7)
+        durationBadge.layer.cornerRadius = 4
+        durationBadge.clipsToBounds = true
+        durationBadge.textInsets = UIEdgeInsets(top: 3, left: 4, bottom: 3, right: 4)
+        durationBadge.textAlignment = .center
+        durationBadge.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    /// 保護中ピル (サムネイル左下)。行のセルと同じ寸法。
+    private func configureProtectBadge() {
+        protectBadge.backgroundColor = UIColor.black.withAlphaComponent(0.82)
+        protectBadge.layer.cornerRadius = 4
+        protectBadge.layer.borderWidth = 1
+        protectBadge.layer.borderColor = AppPalette.warning.withAlphaComponent(0.45).cgColor
+        protectBadge.clipsToBounds = true
+        protectBadge.textInsets = UIEdgeInsets(top: 3, left: 5, bottom: 3, right: 5)
+        protectBadge.textAlignment = .center
+        protectBadge.isHidden = true
+        protectBadge.translatesAutoresizingMaskIntoConstraints = false
+
+        let font = UIFont.scaledSystemFont(ofSize: 11, weight: .bold)
+        let attributed = NSMutableAttributedString()
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+        if let lock = UIImage(systemName: "lock.fill", withConfiguration: symbolConfig)?
+            .withTintColor(AppPalette.warning, renderingMode: .alwaysOriginal) {
+            let attachment = NSTextAttachment()
+            attachment.image = lock
+            attachment.bounds = CGRect(x: 0, y: -1.5, width: 11, height: 13)
+            attributed.append(NSAttributedString(attachment: attachment))
+            attributed.append(NSAttributedString(string: " "))
+        }
+        attributed.append(NSAttributedString(string: "保護中", attributes: [
+            .font: font,
+            .foregroundColor: AppPalette.warning,
+        ]))
+        protectBadge.attributedText = attributed
+    }
+
+    /// 未視聴ピル (サムネイル左下)。行のセルと同じ寸法。
+    private func configureUnwatchedBadge() {
+        unwatchedBadge.text = "未視聴"
+        unwatchedBadge.font = .scaledSystemFont(ofSize: 11, weight: .bold)
+        unwatchedBadge.textColor = .white
+        unwatchedBadge.backgroundColor = AppPalette.accent
+        unwatchedBadge.layer.cornerRadius = 4
+        unwatchedBadge.clipsToBounds = true
+        unwatchedBadge.textInsets = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
+        unwatchedBadge.textAlignment = .center
+        unwatchedBadge.isHidden = true
+        unwatchedBadge.translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    /// ダウンロード済みの印と、ダウンロード中・変換中の進み具合の
+    /// 重ね表示を用意する (行のセルと同じ組み立て)。
+    private func configureOfflineBadge() {
+        offlineBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        offlineBadgeView.layer.cornerRadius = 10
+        offlineBadgeView.clipsToBounds = true
+        offlineBadgeView.isHidden = true
+        offlineBadgeView.translatesAutoresizingMaskIntoConstraints = false
+        offlineBadgeIcon.image = UIImage(
+            systemName: "arrow.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold))?
+            .withTintColor(.white, renderingMode: .alwaysOriginal)
+        offlineBadgeIcon.contentMode = .center
+        offlineBadgeIcon.translatesAutoresizingMaskIntoConstraints = false
+        offlineBadgeView.addSubview(offlineBadgeIcon)
+
+        offlineCenterView.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        offlineCenterView.layer.cornerRadius = 26
+        offlineCenterView.clipsToBounds = true
+        offlineCenterView.isHidden = true
+        offlineCenterView.isUserInteractionEnabled = false
+        offlineCenterView.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterRing.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterView.addSubview(offlineCenterRing)
+        offlineCenterIcon.image = UIImage(
+            systemName: "arrow.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold))?
+            .withTintColor(.white, renderingMode: .alwaysOriginal)
+        offlineCenterIcon.contentMode = .center
+        offlineCenterIcon.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterTextLabel.font = .scaledSystemFont(ofSize: 13, weight: .bold)
+        offlineCenterTextLabel.textColor = .white
+        offlineCenterTextLabel.textAlignment = .center
+        offlineCenterTextLabel.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterSubLabel.font = .scaledSystemFont(ofSize: 8.5, weight: .bold)
+        offlineCenterSubLabel.textColor = .white
+        offlineCenterSubLabel.textAlignment = .center
+        offlineCenterSubLabel.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterStack.axis = .vertical
+        offlineCenterStack.alignment = .center
+        offlineCenterStack.spacing = 1
+        offlineCenterStack.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterStack.addArrangedSubview(offlineCenterIcon)
+        offlineCenterStack.addArrangedSubview(offlineCenterTextLabel)
+        offlineCenterStack.addArrangedSubview(offlineCenterSubLabel)
+        offlineCenterView.addSubview(offlineCenterStack)
+    }
+
+    /// ダウンロードの印を設定する (行のセルと同じ出し分け)。
+    func configureOfflineBadge(downloaded: Bool, phase: OfflineDownloadPhase?) {
+        var showsBadge = false
+        var showsCenter = false
+        offlineCenterIcon.isHidden = true
+        offlineCenterTextLabel.isHidden = true
+        offlineCenterSubLabel.isHidden = true
+        if downloaded {
+            showsBadge = true
+        } else if let phase {
+            switch phase {
+            case .downloading(let fraction):
+                offlineCenterRing.fraction = fraction
+                offlineCenterIcon.isHidden = false
+                showsCenter = true
+            case .converting(let progress):
+                offlineCenterRing.fraction = (progress ?? 0) / 100
+                if let progress {
+                    offlineCenterTextLabel.font = .scaledSystemFont(ofSize: 13, weight: .bold)
+                    offlineCenterTextLabel.text = "\(Int(progress))%"
+                    offlineCenterSubLabel.text = "変換中"
+                    offlineCenterSubLabel.isHidden = false
+                } else {
+                    offlineCenterTextLabel.font = .scaledSystemFont(ofSize: 10, weight: .bold)
+                    offlineCenterTextLabel.text = "変換中"
+                }
+                offlineCenterTextLabel.isHidden = false
+                showsCenter = true
+            case .waitingConversion:
+                offlineCenterRing.fraction = 0
+                offlineCenterIcon.isHidden = false
+                offlineCenterSubLabel.text = "変換待ち"
+                offlineCenterSubLabel.isHidden = false
+                showsCenter = true
+            case .failed:
+                break
+            }
+        }
+        offlineBadgeView.isHidden = !showsBadge
+        offlineCenterView.isHidden = !showsCenter
+        durationBadgeTrailingConstraint?.constant = showsBadge ? -28 : -4
+    }
+
+    /// 複数選択の印を設定する (行のセルと同じ出し分け)。
+    func configureSelection(active: Bool, selected: Bool) {
+        selectionMarkView.isHidden = !active
+        selectionCheckView.isHidden = !(active && selected)
+        selectionMarkView.backgroundColor = selected
+            ? AppPalette.accent : UIColor.black.withAlphaComponent(0.45)
+        selectionMarkView.layer.borderColor = selected
+            ? AppPalette.accent.cgColor : UIColor.white.cgColor
+    }
+
+    /// 「⋮」ボタンと、そのメニューの中身の作り手を設定する
+    /// (行のセルと同じ)。
+    func configureCardMenu(_ provider: (() -> UIMenu?)?) {
+        cardMenuProvider = provider
+        menuButton.isHidden = provider == nil
+        textStackTrailingConstraint?.constant = provider == nil ? -10 : -36
+    }
+
+    /// ゴミ箱用の追加表示を設定する (行のセルと同じ)。
+    func configureTrash(
+        notice: String?,
+        showsActions: Bool,
+        onRestore: (() -> Void)?,
+        onDelete: (() -> Void)?
+    ) {
+        noticeLabel.text = notice
+        noticeLabel.isHidden = notice == nil
+        actionRow.isHidden = !showsActions
+        onTrashRestore = onRestore
+        onTrashDelete = onDelete
+    }
+
+    @objc private func trashRestoreTapped() {
+        onTrashRestore?()
+    }
+
+    @objc private func trashDeleteTapped() {
+        onTrashDelete?()
+    }
+
+    /// セルに番組を出す。要点だけにするため、説明文と局ロゴは
+    /// 出さず、日付は短い形にする。それ以外 (状態・長さ・保護中・
+    /// 未視聴・見た割合) は行のセルと同じ。
+    func configure(with program: RecordedProgram) {
+        thumbnailProgramID = program.id
+        titleLabel.attributedText = decoratedProgramTitle(
+            program.title, font: titleLabel.font, textColor: AppPalette.text,
+            lineHeightMultiple: 1.4)
+        // 局名行は行のカードどおり「Ch: 番号 局名」。
+        if let channel = program.channel {
+            if let number = channel.channel_number, !number.isEmpty {
+                channelLabel.text = "Ch: \(number) \(channel.name)"
+            } else {
+                channelLabel.text = channel.name
+            }
+        } else {
+            channelLabel.text = "チャンネル情報なし"
+        }
+        // 日付の要点は短い形 (「11/25 (水) 22:00 (45分)」)。
+        // 録画期間が取れていればそちら、無ければ放送時刻を使う。
+        let start = program.recorded_video.recordingStartDate ?? program.startDate
+        let dateText = TimeFormat.shortDateTime(start)
+        dateLabel.text = dateText.isEmpty ? ""
+            : "\(dateText) (\(TimeFormat.minutesText(durationSeconds: program.recorded_video.duration))分)"
+        // 容量は局名の行の右端に出す (行のセルと同じ)。
+        if let fileSizeText = program.recorded_video.fileSizeText {
+            fileSizeLabel.text = fileSizeText
+            fileSizeLabel.isHidden = false
+        } else {
+            fileSizeLabel.text = nil
+            fileSizeLabel.isHidden = true
+        }
+        // 状態ピル (右上)。行のセルと同じ優先順。
+        if program.isRecording {
+            statusBadge.attributedText = VideoCell.recordingStatusText
+            statusBadge.isHidden = false
+        } else if program.recorded_video.status == "AnalysisFailed" {
+            statusBadge.attributedText = nil
+            statusBadge.text = "メタデータ解析失敗"
+            statusBadge.isHidden = false
+        } else if program.isPartiallyRecorded {
+            statusBadge.attributedText = nil
+            statusBadge.text = "⚠️ 一部のみ録画"
+            statusBadge.isHidden = false
+        } else {
+            statusBadge.isHidden = true
+        }
+        durationBadge.text = TimeFormat.hms(program.recorded_video.duration)
+        // 録画中と解析失敗のときは、サムネイルと本文を薄くする。
+        let dimmed = program.isRecording || program.recorded_video.status == "AnalysisFailed"
+        thumbnailView.alpha = dimmed ? 0.65 : 1
+        titleLabel.alpha = dimmed ? 0.65 : 1
+        // 保護中ピルは録画の保護のトグルがオンのときだけ出す。
+        let showsProtected = AppEdition.protectionEnabled && program.isProtected
+        protectBadge.isHidden = !showsProtected
+        unwatchedBadge.isHidden = !program.isUnwatched
+        unwatchedBottomConstraint?.constant = showsProtected ? -30 : -8
+        progressDuration = program.recorded_video.duration
+        progressFallbackRatio = program.watched_ratio
+        updateProgressBar()
+    }
+
+    /// 進捗バーの割合を決めて出す (行のセルと同じ手順)。
+    private func updateProgressBar() {
+        let ratio: Double?
+        if let id = thumbnailProgramID,
+           let historyRatio = WatchedHistoryProgressStore.shared.ratio(
+               videoID: id, duration: progressDuration) {
+            ratio = historyRatio
+        } else {
+            ratio = progressFallbackRatio
+        }
+        if let ratio, ratio > 0 {
+            progressView.ratio = ratio
+            progressView.isHidden = false
+        } else {
+            progressView.isHidden = true
+        }
+    }
+
+    func setThumbnail(_ image: UIImage) {
+        thumbnailView.image = image
+    }
+}
+
+// MARK: - グリッド表示 (コレクション)
+
+extension VideoListViewController: UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    func numberOfSections(in collectionView: UICollectionView) -> Int {
+        // テーブルと同じ区切り (検索でシリーズが見つかったときだけ
+        // 先頭にシリーズの区切りを足す)。
+        showsSearchSeriesSection ? 2 : 1
+    }
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        if showsSearchSeriesSection, section == 0 {
+            // 先頭に「シリーズ」の見出しのセルを1つ置く。
+            return searchSeriesResults.count + 1
+        }
+        return programs.count
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        if showsSearchSeriesSection, indexPath.section == 0 {
+            if indexPath.item == 0 {
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: SectionLabelCell.reuseID,
+                    for: indexPath) as! SectionLabelCell
+                cell.configure(text: "シリーズ")
+                return cell
+            }
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: SeriesGridCell.reuseID,
+                for: indexPath) as! SeriesGridCell
+            cell.configure(with: searchSeriesResults[indexPath.item - 1])
+            return cell
+        }
+        let cell = collectionView.dequeueReusableCell(
+            withReuseIdentifier: VideoGridCell.reuseID,
+            for: indexPath) as! VideoGridCell
+        let program = programs[indexPath.item]
+        cell.configure(with: program)
+        cell.configureOfflineBadge(
+            downloaded: OfflineVideoLibrary.shared.contains(videoID: program.id),
+            phase: OfflineDownloadManager.shared.phase(for: program.id))
+        cell.configureSelection(
+            active: isSelectionMode,
+            selected: selectedProgramsByID[program.id] != nil)
+        // 「⋮」ボタン。選択中は出さない (行のセルと同じ)。
+        cell.configureCardMenu(isSelectionMode ? nil : { [weak self] in
+            self?.cardMenu(for: program)
+        })
+        loadThumbnail(for: program, intoGridCell: cell)
+        return cell
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        viewForSupplementaryElementOfKind kind: String,
+        at indexPath: IndexPath
+    ) -> UICollectionReusableView {
+        let wrapper = collectionView.dequeueReusableSupplementaryView(
+            ofKind: kind, withReuseIdentifier: CollectionHostView.reuseID,
+            for: indexPath) as! CollectionHostView
+        if kind == UICollectionView.elementKindSectionHeader {
+            // 先頭まわり一式を載せる。幅はコレクションの幅で並び直す。
+            layoutHeadContainer(width: collectionView.bounds.width)
+            var parts: [(view: UIView, height: CGFloat)] = [
+                (headContainerView, headContainerHeight),
+            ]
+            if isOfflineFallback {
+                parts.append((offlineNoticeView, 34))
+            }
+            wrapper.host(parts, width: collectionView.bounds.width)
+        } else if let footer = bottomPaginationFooter {
+            // 下のページ送り (テーブルと共用の部品) を載せる。
+            wrapper.host(
+                [(footer, PaginationView.preferredHeight + Self.paginationFooterTopMargin)],
+                width: collectionView.bounds.width)
+        }
+        return wrapper
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        if showsSearchSeriesSection, indexPath.section == 0 {
+            // 先頭の見出しのセル (item 0) は選んでも何もしない。
+            guard indexPath.item > 0 else { return }
+            handleSeriesTap(row: indexPath.item - 1)
+            return
+        }
+        handleProgramTap(row: indexPath.item)
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        layout collectionViewLayout: UICollectionViewLayout,
+        sizeForItemAt indexPath: IndexPath
+    ) -> CGSize {
+        let contentWidth = max(0, collectionView.bounds.width - 32)
+        if showsSearchSeriesSection, indexPath.section == 0 {
+            if indexPath.item == 0 {
+                return CGSize(width: contentWidth, height: SeriesSectionHeader.height)
+            }
+            return CGSize(width: contentWidth, height: SeriesGridCell.height)
+        }
+        let itemWidth = max(0, floor((contentWidth - 12) / 2))
+        return CGSize(
+            width: itemWidth,
+            height: VideoGridCell.height(
+                forWidth: itemWidth, showsNotice: false, showsActions: false))
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        layout collectionViewLayout: UICollectionViewLayout,
+        referenceSizeForHeaderInSection section: Int
+    ) -> CGSize {
+        guard section == 0 else { return .zero }
+        return CGSize(
+            width: 0,
+            height: headContainerHeight + (isOfflineFallback ? 34 : 0))
+    }
+
+    func collectionView(
+        _ collectionView: UICollectionView,
+        layout collectionViewLayout: UICollectionViewLayout,
+        referenceSizeForFooterInSection section: Int
+    ) -> CGSize {
+        // 下のページ送りは最後の区切りの末尾にだけ付ける。
+        let lastSection = (showsSearchSeriesSection ? 2 : 1) - 1
+        guard section == lastSection else { return .zero }
+        return CGSize(
+            width: 0,
+            height: PaginationView.preferredHeight + Self.paginationFooterTopMargin)
+    }
+}
+
 // MARK: - タブの再タップで一番上へ
 
 extension VideoListViewController: TabRootScrollingToTop {
     func scrollTabContentToTop() {
-        tableView.scrollToTopForTabRetap()
+        let scrollView: UIScrollView = isGridMode ? collectionView : tableView
+        scrollView.scrollToTopForTabRetap()
     }
 }

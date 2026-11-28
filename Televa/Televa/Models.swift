@@ -1085,6 +1085,16 @@ enum TimeFormat {
         return apply28HourClock("\(startFormatter.string(from: start)) ～ \(endFormatter.string(from: end)) (\(minutesText(durationSeconds: durationSeconds))分)")
     }
 
+    /// グリッド表示の要点用の短い日時。"11/25 (水) 22:00" の形。
+    /// 設定が入っていれば 28 時間表記の置き換えも行う (他の表記と同じ)。
+    static func shortDateTime(_ date: Date?) -> String {
+        guard let date else { return "" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M/d (E) H:mm"
+        formatter.locale = Locale(identifier: "ja_JP")
+        return apply28HourClock(formatter.string(from: date))
+    }
+
     /// 時刻を "19:00" の形にする。設定が入っていれば 28 時間表記にする。
     static func hourMinute(_ date: Date) -> String {
         let formatter = DateFormatter()

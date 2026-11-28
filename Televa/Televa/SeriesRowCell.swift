@@ -217,3 +217,133 @@ final class SeriesRowCell: UITableViewCell {
         }.joined(separator: "・")
     }
 }
+
+/// グリッド表示でのシリーズ1件分のセル (幅いっぱいのカード)。
+/// 行 (SeriesRowCell) と同じ中身を、コレクションのセルにしたもの。
+final class SeriesGridCell: UICollectionViewCell {
+    static let reuseID = "SeriesGridCell"
+    /// セルの高さ (題名2行 + 説明2行 + 付け足し1行 + 余白)。
+    static let height: CGFloat = 104
+
+    private let cardView = UIView()
+    private let titleLabel = UILabel()
+    private let descriptionLabel = UILabel()
+    private let metaLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        cardView.backgroundColor = AppPalette.panel
+        cardView.layer.cornerRadius = 12
+        cardView.clipsToBounds = true
+        cardView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(cardView)
+
+        // 行のセルと同じ文字の組み立て。
+        titleLabel.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = AppPalette.text
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+        descriptionLabel.font = .scaledSystemFont(ofSize: 10)
+        descriptionLabel.textColor = AppPalette.metaText
+        descriptionLabel.numberOfLines = 2
+        descriptionLabel.lineBreakMode = .byTruncatingTail
+        metaLabel.font = .scaledSystemFont(ofSize: 11.5)
+        metaLabel.textColor = AppPalette.metaText
+        metaLabel.numberOfLines = 1
+        metaLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, descriptionLabel, metaLabel])
+        textStack.axis = .vertical
+        textStack.setCustomSpacing(4, after: titleLabel)
+        textStack.setCustomSpacing(4, after: descriptionLabel)
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(textStack)
+        NSLayoutConstraint.activate([
+            cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            cardView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            textStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
+            textStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10),
+            textStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 8),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        descriptionLabel.isHidden = false
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            cardView.backgroundColor = isHighlighted ? AppPalette.pressed : AppPalette.panel
+        }
+    }
+
+    /// シリーズ1件分を設定する (行のセルと同じ組み立て)。
+    func configure(with series: SeriesInfo) {
+        titleLabel.attributedText = decoratedProgramTitle(
+            series.title, font: titleLabel.font, textColor: AppPalette.text,
+            lineHeightMultiple: 1.4)
+        let description = series.description ?? ""
+        if description.isEmpty {
+            descriptionLabel.text = nil
+        } else {
+            let paragraph = NSMutableParagraphStyle()
+            let lineHeight = descriptionLabel.font.pointSize * 1.45
+            paragraph.minimumLineHeight = lineHeight
+            paragraph.maximumLineHeight = lineHeight
+            paragraph.lineBreakMode = .byTruncatingTail
+            descriptionLabel.attributedText = NSAttributedString(
+                string: description, attributes: [
+                    .font: descriptionLabel.font,
+                    .foregroundColor: AppPalette.metaText,
+                    .paragraphStyle: paragraph,
+                ])
+        }
+        descriptionLabel.isHidden = description.isEmpty
+        var parts: [String] = []
+        if let genresText = SeriesRowCell.genresText(of: series), !genresText.isEmpty {
+            parts.append(genresText)
+        }
+        let recordingCount = series.broadcast_periods.reduce(0) {
+            $0 + $1.recorded_programs.count
+        }
+        parts.append("録画\(recordingCount)件")
+        parts.append("\(series.broadcast_periods.count)期間")
+        metaLabel.text = parts.joined(separator: " ・ ")
+    }
+}
+
+/// グリッド表示での区切りの見出しのセル (「シリーズ」など)。
+/// テーブルの区切り見出し (SeriesSectionHeader.makeView) と同じ見た目。
+final class SectionLabelCell: UICollectionViewCell {
+    static let reuseID = "SectionLabelCell"
+
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.font = .scaledSystemFont(ofSize: 12.5)
+        label.textColor = AppPalette.metaText
+        label.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            label.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            label.trailingAnchor.constraint(
+                lessThanOrEqualTo: contentView.trailingAnchor, constant: -16),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(text: String) {
+        label.text = text
+    }
+}
