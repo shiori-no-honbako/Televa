@@ -736,3 +736,11 @@ final class ReservationCell: UITableViewCell {
         onToggle?(currentReservation, toggle)
     }
 }
+
+// MARK: - タブの再タップで一番上へ
+
+extension ReservationListViewController: TabRootScrollingToTop {
+    func scrollTabContentToTop() {
+        tableView.scrollToTopForTabRetap()
+    }
+}

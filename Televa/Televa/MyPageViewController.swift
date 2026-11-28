@@ -25,6 +25,9 @@ final class MyPageViewController: UIViewController {
     /// 取得できたアカウント情報。未ログイン・取得前は nil。
     private var currentUser: UserInfo?
 
+    /// 画面全体のスクロール (タブの再タップで一番上へ戻すため保持する)。
+    private var mainScrollView: UIScrollView?
+
     /// 未ログインのときにアカウント部の下に出すログインボタン。
     private var loginButton: UIButton?
 
@@ -263,6 +266,7 @@ final class MyPageViewController: UIViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = UIScrollView()
+        mainScrollView = scroll
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
         view.addSubview(scroll)
@@ -826,5 +830,13 @@ final class EntryButtonView: UIControl {
             // バージョン表示のように押せない行は、見た目を変えず操作だけ止める。
             backgroundView.backgroundColor = AppPalette.panel
         }
+    }
+}
+
+// MARK: - タブの再タップで一番上へ
+
+extension MyPageViewController: TabRootScrollingToTop {
+    func scrollTabContentToTop() {
+        mainScrollView?.scrollToTopForTabRetap()
     }
 }

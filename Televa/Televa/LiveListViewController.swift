@@ -1855,3 +1855,11 @@ final class LiveChannelTileCell: UICollectionViewCell {
         logoView.image = image
     }
 }
+
+// MARK: - タブの再タップで一番上へ
+
+extension LiveListViewController: TabRootScrollingToTop {
+    func scrollTabContentToTop() {
+        currentGridView?.scrollToTopForTabRetap()
+    }
+}

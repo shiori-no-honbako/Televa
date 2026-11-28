@@ -935,3 +935,11 @@ func makeVideoTabRootViewController() -> UIViewController {
         ? VideoHomeViewController()
         : VideoListViewController()
 }
+
+// MARK: - タブの再タップで一番上へ
+
+extension VideoHomeViewController: TabRootScrollingToTop {
+    func scrollTabContentToTop() {
+        tableView.scrollToTopForTabRetap()
+    }
+}

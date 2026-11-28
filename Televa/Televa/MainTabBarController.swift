@@ -465,10 +465,14 @@ final class MainTabBarController: UIViewController {
 
     @objc private func itemTapped(_ sender: TabBarItemView) {
         // 選択中のタブをもう一度押したら、そのタブの一番上の画面まで
-        // 戻る (マイページならマイページのトップ)。標準のタブバーの
-        // 振る舞いと同じ。
+        // 戻り (進んだ画面は閉じる)、先頭画面の一覧は一番上まで
+        // 滑らかに戻る。標準のタブバーの振る舞いと同じ。
         if sender.tag == selectedIndex, tabs.indices.contains(sender.tag) {
-            tabs[sender.tag].controller.popToRootViewController(animated: true)
+            let navigation = tabs[sender.tag].controller
+            navigation.popToRootViewController(animated: true)
+            if let root = navigation.viewControllers.first as? TabRootScrollingToTop {
+                root.scrollTabContentToTop()
+            }
             return
         }
         // selectedIndex の didSet で子画面の切り替えと色・表示状態の
@@ -657,5 +661,21 @@ private final class TabBarItemView: UIControl {
         didSet {
             alpha = isHighlighted ? 0.55 : 1
         }
+    }
+}
+
+/// タブの先頭画面が、タブの再タップで自分の主たる一覧を一番上まで
+/// 戻すための受け口。MainTabBarController の itemTapped が、
+/// 先頭画面まで戻した後に呼ぶ。
+protocol TabRootScrollingToTop: AnyObject {
+    func scrollTabContentToTop()
+}
+
+extension UIScrollView {
+    /// 一覧を一番上まで滑らかに戻す (上の余白の分は差し引く)。
+    func scrollToTopForTabRetap() {
+        setContentOffset(
+            CGPoint(x: -adjustedContentInset.left, y: -adjustedContentInset.top),
+            animated: true)
     }
 }

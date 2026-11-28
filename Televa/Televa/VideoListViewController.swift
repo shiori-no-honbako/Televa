@@ -3807,3 +3807,11 @@ final class VideoCell: UITableViewCell {
         logoView.isHidden = false
     }
 }
+
+// MARK: - タブの再タップで一番上へ
+
+extension VideoListViewController: TabRootScrollingToTop {
+    func scrollTabContentToTop() {
+        tableView.scrollToTopForTabRetap()
+    }
+}

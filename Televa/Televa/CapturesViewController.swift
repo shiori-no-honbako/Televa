@@ -688,3 +688,11 @@ private final class CapturePageCell: UICollectionViewCell {
 extension CapturePageCell: UIScrollViewDelegate {
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 }
+
+// MARK: - タブの再タップで一番上へ
+
+extension CapturesViewController: TabRootScrollingToTop {
+    func scrollTabContentToTop() {
+        collectionView?.scrollToTopForTabRetap()
+    }
+}
