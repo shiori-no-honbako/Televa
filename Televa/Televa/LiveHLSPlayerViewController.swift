@@ -111,26 +111,12 @@ final class LiveHLSPlayerViewController: UIViewController {
     init(channel: LiveChannel) {
         self.channel = channel
         // 画質と回線の区分の決め方は、従来の再生画面と同じ。
-        // ただし HLS の画面では、HEVC 系の画質を同じ段階の
-        // H.264 系に振り替える (hlsQuality の説明参照)。
         let profile = SettingsStore.shared.initialPlaybackProfile()
         self.profile = profile
-        self.quality = Self.hlsQuality(
-            SettingsStore.shared.streamingQuality(media: .tv, profile: profile))
+        self.quality = SettingsStore.shared.streamingQuality(media: .tv, profile: profile)
         super.init(nibName: nil, bundle: nil)
         title = channel.name
         hidesBottomBarWhenPushed = true
-    }
-
-    /// HLS の画面で使う画質を決める。HEVC 系 ("-hevc" 付き) の
-    /// セグメントは、H.265 の映像を MPEG-TS に載せた形で、
-    /// iPhone の HLS 再生では受け付けられない。そのため HEVC 系
-    /// なら "-hevc" を外し、同じ段階の H.264 系で開く
-    /// (例: "480p-hevc" → "480p")。"-24fps" の指定はそのまま
-    /// 残す。従来の再生画面 (VLC) はこの振り替えを受けず、
-    /// 今までどおりの画質で開く。
-    private static func hlsQuality(_ quality: String) -> String {
-        quality.replacingOccurrences(of: "-hevc", with: "")
     }
 
     @available(*, unavailable)
