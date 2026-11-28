@@ -30,6 +30,24 @@ final class RecordingResultsViewController: UIViewController, UITableViewDataSou
     /// 上端から始める。子として追加する前に設定すること。
     var isEmbeddedInTab = false
 
+    /// 埋め込みのとき、上部の重ね物 (ロゴ帯 + 切り替え) の高さ。
+    /// 重ね物は一覧の上に残るため、一覧の上端にはこの分だけ
+    /// 空きを入れる。親 (録画予約タブ) が大きさの確定後に渡す。
+    var embeddedTopInset: CGFloat = 0 {
+        didSet { applyEmbeddedTopInset() }
+    }
+
+    /// 埋め込みのときの上端の空きを一覧へ反映する。
+    private func applyEmbeddedTopInset() {
+        guard isViewLoaded, isEmbeddedInTab else { return }
+        tableView.contentInset.top = embeddedTopInset
+        tableView.scrollIndicatorInsets.top = embeddedTopInset
+        // 先頭にいるときは、空きに合わせて位置もそろえる。
+        if tableView.contentOffset.y > -embeddedTopInset {
+            tableView.contentOffset.y = -embeddedTopInset
+        }
+    }
+
     init() {
         super.init(nibName: nil, bundle: nil)
         title = "録画結果"
@@ -78,6 +96,7 @@ final class RecordingResultsViewController: UIViewController, UITableViewDataSou
             statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
             statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
         ])
+        applyEmbeddedTopInset()
     }
 
     /// 見出し帯 (ゴミ箱の画面と同じ形)。

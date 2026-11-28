@@ -23,6 +23,13 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     private let switcherRow = UIView()
     /// 埋め込む録画結果の画面 (初めて切り替えたときに作る)。
     private var resultsViewController: RecordingResultsViewController?
+    /// 上部 (ロゴ帯 + 切り替え) をまとめた画面側の重ね物。
+    /// 縦スクロールに合わせてロゴ帯の高さぶんまで上へずらし、
+    /// 切り替えの段だけが上端に残る形にする (生放送一覧と同じ)。
+    private let headerStack = UIStackView()
+    private var headerTopConstraint: NSLayoutConstraint?
+    /// 重ね物の高さ (ロゴ帯 + 切り替えの段)。一覧の上端の空きに使う。
+    private var headerTotalHeight: CGFloat = 0
 
     /// 表示中の予約 (並び替え済み)。
     private var reservations: [Reservation] = []
@@ -121,22 +128,33 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         ])
         listHeaderView.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: headerHeight)
 
-        // 上部 (ロゴ帯 + 切り替え) は固定にする。切り替えを常時
-        // 届く場所に置くためで、見出し行は従来どおり一覧と一緒に流れる。
+        // 上部 (ロゴ帯 + 切り替え) は画面側の重ね物に置く。
+        // 縦スクロールではロゴ帯だけが上に流れて隠れ、切り替えの
+        // 段は上端に残る (切り替えを常時届く場所に置くため。
+        // 生放送一覧のロゴ帯 + カテゴリ帯と同じ組み立て)。
+        // 見出し行は従来どおり一覧と一緒に流れる。一覧の上端には
+        // 重ね物の高さぶんの空きを入れる (viewDidLayoutSubviews)。
+        // 重ね物はこの時点では一覧より下の層に置き、一覧と状態表示を
+        // 置いたあとで最前面へ持ってくる。
         headerView.translatesAutoresizingMaskIntoConstraints = false
         modeSwitch.selectedSegmentIndex = 0
         modeSwitch.addTarget(self, action: #selector(modeSwitchChanged), for: .valueChanged)
         modeSwitch.translatesAutoresizingMaskIntoConstraints = false
         switcherRow.addSubview(modeSwitch)
         switcherRow.isHidden = !AppEdition.recordingResultsEnabled
-        let topStack = UIStackView(arrangedSubviews: [headerView, switcherRow])
-        topStack.axis = .vertical
-        topStack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(topStack)
+        // 重ね物として一覧の上に来るため、段にも地の色を付ける。
+        switcherRow.backgroundColor = AppPalette.background
+        headerStack.addArrangedSubview(headerView)
+        headerStack.addArrangedSubview(switcherRow)
+        headerStack.axis = .vertical
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(headerStack)
+        headerTopConstraint = headerStack.topAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.topAnchor)
         NSLayoutConstraint.activate([
-            topStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            topStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            topStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headerTopConstraint!,
+            headerStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             headerView.heightAnchor.constraint(equalToConstant: SPHeaderView.height),
             modeSwitch.topAnchor.constraint(equalTo: switcherRow.topAnchor, constant: 8),
             modeSwitch.bottomAnchor.constraint(equalTo: switcherRow.bottomAnchor, constant: -8),
@@ -175,8 +193,11 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statusLabel)
 
+        // 重ね物は一覧と状態表示より上に置く。
+        view.bringSubviewToFront(headerStack)
+
         NSLayoutConstraint.activate([
-            tableView.topAnchor.constraint(equalTo: topStack.bottomAnchor),
+            tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             // 下端はセーフエリアの下端に留める (録画一覧と同じ。
@@ -189,10 +210,43 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         ])
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // 重ね物の高さが決まったら、一覧の上端の空きを合わせる。
+        // 先頭にいた一覧は、先頭のまま見えるよう位置も合わせ直す
+        // (生放送一覧の updateHeaderMetrics と同じ決め方)。
+        // 埋め込んだ録画結果の一覧にも同じ空きを渡す。
+        let total = headerStack.bounds.height
+        guard total > 0, total != headerTotalHeight else { return }
+        let oldTop = tableView.contentInset.top
+        let wasAtTop = tableView.contentOffset.y <= -oldTop + 0.5
+        headerTotalHeight = total
+        tableView.contentInset.top = total
+        tableView.scrollIndicatorInsets.top = total
+        if wasAtTop {
+            tableView.contentOffset.y = -total
+        }
+        resultsViewController?.embeddedTopInset = total
+    }
+
+    /// 縦スクロールでロゴ帯だけを隠す。隠れる量はスクロール量に
+    /// そのまま連動し (ロゴ帯の高さぶんまで)、上へ戻すと出てくる。
+    /// 切り替えの段は重ね物の下段に残り、上端に留まる
+    /// (生放送一覧のカテゴリ帯と同じ)。
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === tableView else { return }
+        let scrolled = scrollView.contentOffset.y + headerTotalHeight
+        let hidden = min(max(scrolled, 0), SPHeaderView.height)
+        headerTopConstraint?.constant = -hidden
+    }
+
     /// 予約一覧と録画結果の切り替え。録画結果は、このタブの中に
     /// 埋め込んだ録画結果の画面と入れ替えて出す (開く先の中身は
     /// 従来の録画結果の画面そのまま)。
     @objc private func modeSwitchChanged() {
+        // 切り替え先の一覧のスクロールでは帯を動かさないため、
+        // 帯は出した状態に戻してから切り替える。
+        headerTopConstraint?.constant = 0
         if modeSwitch.selectedSegmentIndex == 1 {
             let results = ensureResultsViewController()
             results.view.isHidden = false
@@ -211,9 +265,12 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         if let resultsViewController { return resultsViewController }
         let results = RecordingResultsViewController()
         results.isEmbeddedInTab = true
+        results.embeddedTopInset = headerTotalHeight
         addChild(results)
         results.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(results.view)
+        // 重ね物 (ロゴ帯 + 切り替え) は結果の一覧より上に残す。
+        view.bringSubviewToFront(headerStack)
         NSLayoutConstraint.activate([
             results.view.topAnchor.constraint(equalTo: tableView.topAnchor),
             results.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
