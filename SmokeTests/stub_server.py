@@ -79,6 +79,41 @@ STORAGE_STATUS = {
 
 EMPTY_CHANNELS = {"GR": [], "BS": [], "CS": [], "CATV": [], "SKY": [], "BS4K": []}
 
+def sample_channels():
+    """撮影用の見本チャンネル。カテゴリ切り替え (地デジ/BS) と
+    局のタイルを出すための材料で、環境変数 STUB_SAMPLE_CHANNELS=1
+    のときだけ /api/channels で返す (通常のスモークテストでは
+    今までどおり空を返す)。番組の時刻は実行時点から決める。"""
+    from datetime import datetime, timedelta, timezone
+    jst = timezone(timedelta(hours=9))
+    now = datetime.now(jst)
+    fmt = "%Y-%m-%dT%H:%M:%S+09:00"
+    start = (now - timedelta(minutes=20)).strftime(fmt)
+    end = (now + timedelta(minutes=40)).strftime(fmt)
+    next_end = (now + timedelta(minutes=100)).strftime(fmt)
+
+    def program(title, s, e):
+        return {"title": title, "description": "撮影テスト用の番組です。",
+                "start_time": s, "end_time": e, "duration": 3600.0}
+
+    def channel(cid, dcid, name, ctype, number):
+        return {
+            "id": cid, "display_channel_id": dcid, "name": name,
+            "type": ctype, "channel_number": number,
+            "jikkyo_force": 10, "viewer_count": 2,
+            "is_display": True, "is_watchable": True,
+            "program_present": program("撮影テスト番組", start, end),
+            "program_following": program("次の撮影テスト番組", end, next_end),
+        }
+
+    return {
+        "GR": [channel("gr001", "GR001", "撮影テスト放送", "GR", "011"),
+               channel("gr002", "GR002", "撮影テスト放送2", "GR", "021")],
+        "BS": [channel("bs001", "BS001", "撮影テストBS", "BS", "101")],
+        "CS": [], "CATV": [], "SKY": [], "BS4K": [],
+    }
+
+
 
 def playlist_body(session_id):
     """見本の区切り3つ分を指す再生リスト (実物の書き方に合わせる)。"""
@@ -141,7 +176,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, STORAGE_STATUS)
             return
         if path == "/api/channels":
-            self._send_json(200, EMPTY_CHANNELS)
+            if os.environ.get("STUB_SAMPLE_CHANNELS") == "1":
+                self._send_json(200, sample_channels())
+            else:
+                self._send_json(200, EMPTY_CHANNELS)
             return
         # /api/channels/{局}/logo (録画一覧のカードが局ロゴを取りに来る)。
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "channels" and parts[3] == "logo":

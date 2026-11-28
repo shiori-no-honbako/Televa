@@ -1,0 +1,153 @@
+name: Screenshots (old iOS look)
+
+# 古い iOS での見た目 (標準部品の昔の見え方) を確認するため、
+# シミュレータで画面写真を撮る。手動実行 (workflow_dispatch) 専用。
+# 通常の IPA ビルド (build.yml) やスモークテストとは別の実行
+# ファイルに分けてあり、版番号の数え方には一切触らない。
+#
+# 狙いは iOS 26 より前の見た目なので、使える iPhone シミュレータの
+# うち一番古い iOS を選ぶ。ビルド自体は実行環境の標準の Xcode で
+# 行う (今のコードは iOS 26 の部品 (UIGlassEffect) を含むため、
+# 古い SDK ではビルドできない。動かす iOS を古くすることで、
+# 標準部品の昔の見え方を撮る)。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    name: Simulator screenshots
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      TZ: Asia/Tokyo
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version and available runtimes
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes available
+
+      # 実行環境に入っている一番古い iOS が 26 だけの場合に備え、
+      # iOS 18 系のランタイムの取り込みを試す (失敗しても続行し、
+      # 入っているものの中で一番古いもので撮る)。
+      - name: Try downloading an older iOS runtime (best effort)
+        continue-on-error: true
+        run: |
+          for build in 22G86 22F76 22E238; do
+            echo "Trying iOS runtime build $build ..."
+            xcodebuild -downloadPlatform iOS -buildVersion "$build" && break
+          done
+          xcrun simctl list runtimes available
+
+      # アプリの接続先になる仮サーバーを、撮影用の見本チャンネルを
+      # 返す設定で裏に起動する (生放送一覧でカテゴリ切り替えを
+      # 出すため。通常のスモークテストの設定とは別)。
+      - name: Start stub server (sample channels)
+        env:
+          STUB_SAMPLE_CHANNELS: "1"
+        run: |
+          nohup python3 SmokeTests/stub_server.py 18080 > stub-server.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf "http://127.0.0.1:18080/api/videos" > /dev/null; then
+              echo "Stub server is ready."
+              break
+            fi
+            sleep 1
+          done
+          curl -sf "http://127.0.0.1:18080/api/channels" | head -c 300
+          echo
+
+      # 再生部品 (MobileVLCKit) と字幕の部品を CocoaPods で入れる
+      # (IPA のビルドと同じ)。
+      - name: Install CocoaPods dependencies
+        working-directory: Televa
+        run: pod install
+
+      # 使える iPhone シミュレータのうち、一番古い iOS のものを選ぶ
+      # (対応範囲はアプリの下限 iOS 16.0 以上)。
+      - name: Pick the oldest iPhone simulator
+        run: |
+          xcrun simctl list devices available -j > sim-devices.json
+          python3 - <<'PY'
+          import json
+          data = json.load(open("sim-devices.json"))
+          candidates = []
+          for runtime, devices in data["devices"].items():
+              if "SimRuntime.iOS-" not in runtime:
+                  continue
+              version = runtime.rsplit("iOS-", 1)[1]
+              parts = tuple(int(x) for x in version.split("-"))
+              if parts < (16, 0):
+                  continue
+              for d in devices:
+                  if d.get("isAvailable") and d["name"].startswith("iPhone"):
+                      candidates.append((parts, d["udid"], d["name"], version))
+          candidates.sort()
+          if not candidates:
+              raise SystemExit("使える iPhone シミュレータが見つかりませんでした。")
+          parts, udid, name, version = candidates[0]
+          ios = version.replace("-", ".")
+          with open("build-ios-version.txt", "w") as f:
+              f.write(f"iOS {ios} / {name} / {udid}\n")
+          with open("/tmp/sim.env", "w") as f:
+              f.write(f"SIM_UDID={udid}\nSIM_IOS_VERSION={ios}\n")
+          print(f"Picked: iOS {ios} / {name} / {udid}")
+          PY
+          cat /tmp/sim.env >> "$GITHUB_ENV"
+          cat build-ios-version.txt
+
+      # シミュレータ向けにビルドする (撮影テストの土台)。
+      - name: Build for testing (simulator)
+        run: |
+          xcodebuild build-for-testing \
+            -workspace Televa/Televa.xcworkspace \
+            -scheme SmokeTests \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      # 撮影テストだけを実行する (スモークテスト本体は走らせない)。
+      - name: Run screenshot tests
+        run: |
+          xcodebuild test-without-building \
+            -workspace Televa/Televa.xcworkspace \
+            -scheme SmokeTests \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath build/DerivedData \
+            -only-testing:TelevaUITests/ScreenshotTests \
+            -resultBundlePath build/ScreenshotResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      # 結果から画面写真 (添付) を取り出す。
+      - name: Export screenshots from result bundle
+        if: always()
+        run: |
+          mkdir -p build/screenshots
+          if [ -d build/ScreenshotResults.xcresult ]; then
+            xcrun xcresulttool export attachments \
+              --path build/ScreenshotResults.xcresult \
+              --output-path build/screenshots || true
+          fi
+          cp build-ios-version.txt build/screenshots/ios-version.txt 2>/dev/null || true
+          find build/screenshots -type f | sort
+
+      # 写真と、撮った iOS の版の控えと、仮サーバーのログを残す。
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-screenshots
+          path: |
+            build/screenshots
+            stub-server.log
+          if-no-files-found: warn
