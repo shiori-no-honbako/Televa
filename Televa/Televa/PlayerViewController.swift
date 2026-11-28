@@ -4751,22 +4751,7 @@ final class PlayerViewController: UIViewController {
         // 進み具合の更新のたびに呼ばれるため、状態が変わるときだけ動かす。
         guard visible != controlsVisible else { return }
         controlsVisible = visible
-        UIView.animate(withDuration: 0.25) {
-            self.bottomGradient.alpha = visible ? 1 : 0
-            self.controlsContainer.alpha = visible ? 1 : 0
-            self.centerTransport.alpha = visible ? 1 : 0
-            // シークバーも操作帯と一緒に透明度で出し入れする
-            // (つまみは操作表示中だけ出る)。
-            self.seekBarContainer.alpha = visible ? 1 : 0
-            // 全画面の上部帯も、操作帯と一緒に透明度で出し入れする
-            // (全画面でないときは隠したままなので、透明度は効かない)。
-            self.fsTopGradient.alpha = visible ? 1 : 0
-            self.fsTopBar.alpha = visible ? 1 : 0
-        }
-        controlsContainer.isUserInteractionEnabled = visible
-        centerTransport.isUserInteractionEnabled = visible
-        seekBarContainer.isUserInteractionEnabled = visible
-        fsTopBar.isUserInteractionEnabled = visible
+        applyControlsVisibility(animated: true)
         updateExcitementStripVisibility()
         if isFullscreen {
             setNeedsStatusBarAppearanceUpdate()
@@ -4775,6 +4760,40 @@ final class PlayerViewController: UIViewController {
             hideTimer?.invalidate()
             hideTimer = nil
         }
+    }
+
+    /// 操作帯の重ね物へ、いまの出し分けを反映する。
+    /// 小さい窓の間は、操作帯の状態が「出す」でも重ね物は一切
+    /// 出さない (小さい窓の中で一時停止すると、停止中は操作帯を
+    /// 出したままにする決まりで、元の操作バーやシークバーが
+    /// 縮んで出てきてしまうため)。小さい窓の操作は、入れ物側の
+    /// 専用ボタン (一時停止/再開と×) だけにする。
+    /// 字幕とコメントの重ね物は対象外 (小さい窓でも出す仕様のまま)。
+    /// 透明度だけでなく操作の受け付けも止める (小さい窓では
+    /// 入れ物側で中身への操作を止めているが、二重に止めておく)。
+    private func applyControlsVisibility(animated: Bool) {
+        let shown = controlsVisible && !miniPlayerIsMiniAppearance
+        let updates = {
+            self.bottomGradient.alpha = shown ? 1 : 0
+            self.controlsContainer.alpha = shown ? 1 : 0
+            self.centerTransport.alpha = shown ? 1 : 0
+            // シークバーも操作帯と一緒に透明度で出し入れする
+            // (つまみは操作表示中だけ出る)。
+            self.seekBarContainer.alpha = shown ? 1 : 0
+            // 全画面の上部帯も、操作帯と一緒に透明度で出し入れする
+            // (全画面でないときは隠したままなので、透明度は効かない)。
+            self.fsTopGradient.alpha = shown ? 1 : 0
+            self.fsTopBar.alpha = shown ? 1 : 0
+        }
+        if animated {
+            UIView.animate(withDuration: 0.25, animations: updates)
+        } else {
+            updates()
+        }
+        controlsContainer.isUserInteractionEnabled = shown
+        centerTransport.isUserInteractionEnabled = shown
+        seekBarContainer.isUserInteractionEnabled = shown
+        fsTopBar.isUserInteractionEnabled = shown
     }
 
     /// 再生中だけ、しばらく触らなければ操作帯を消すタイマーを仕掛け直す。
@@ -6957,6 +6976,10 @@ extension PlayerViewController {
     /// (知らせ・横断再生の印・次の話の数え下げカード) を隠して、
     /// 切り取りを映像だけに合わせる。広げた状態へ戻したら、
     /// 隠す前の出し分けへ戻す。
+    /// あわせて、映像の上の操作帯の重ね物 (操作バー・真ん中の
+    /// 送り戻し・シークバー・全画面の上部帯) も、小さい窓の間は
+    /// 一切出さない (applyControlsVisibility)。字幕とコメントの
+    /// 重ね物は対象外で、小さい窓でも従来どおり出す。
     /// あわせて、映像の下の情報欄 (スクロールする情報・コメント・
     /// シリーズの一覧と、その切り替え帯) も小さい窓の間は隠す。
     /// 情報欄の先頭にある「前回視聴した続きから再生します」の文
@@ -6992,11 +7015,16 @@ extension PlayerViewController {
             for entry in miniPlayerOverlayHiddenStates {
                 entry.view.isHidden = true
             }
+            // 操作帯の重ね物も、小さい窓の間は一切出さない
+            // (出し分けの状態自体は変えず、反映だけ止める)。
+            applyControlsVisibility(animated: false)
         } else {
             for entry in miniPlayerOverlayHiddenStates {
                 entry.view.isHidden = entry.wasHidden
             }
             miniPlayerOverlayHiddenStates = []
+            // 操作帯の重ね物は、広げた状態の出し分けへ戻す。
+            applyControlsVisibility(animated: false)
         }
     }
 }
