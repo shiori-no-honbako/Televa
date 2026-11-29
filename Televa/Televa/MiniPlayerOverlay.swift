@@ -132,7 +132,22 @@ final class MiniPlayerOverlayController: NSObject {
 
     private let panGesture = UIPanGestureRecognizer()
     private let tapGesture = UITapGestureRecognizer()
+    private let doubleTapGesture = UITapGestureRecognizer()
     private let pinchGesture = UIPinchGestureRecognizer()
+
+    /// 端にたたまれている側 (左/右)。たたまれていないときは nil。
+    /// たたんでも再生は止めない (窓を画面の外へ退かし、矢印の
+    /// ハンドルだけを端に残す)。閉じて再生を止めるのは、従来
+    /// どおり×ボタンと下方向のはじきだけ。
+    private var collapsedToLeft: Bool?
+    private var isEdgeCollapsed: Bool { collapsedToLeft != nil }
+    /// たたんだ時点の窓の中心の高さ (ハンドルの置き場所の基準)。
+    private var collapsedCenterY: CGFloat = 0
+    /// 端のハンドル (たたまれている間だけ出す)。
+    private let edgeHandleView = UIView()
+    private let edgeHandleChevron = UIImageView()
+    private let edgeHandleTapGesture = UITapGestureRecognizer()
+    private let edgeHandlePanGesture = UIPanGestureRecognizer()
 
     /// 小さい窓の幅 (画面の幅に対する割合)。つまんで拡縮でき、
     /// 選んだ大きさは端末に覚えて次回もその大きさにする。
@@ -196,7 +211,56 @@ final class MiniPlayerOverlayController: NSObject {
         tapGesture.delegate = self
         // つまんだ操作を、広げるタップと取り違えない。
         tapGesture.require(toFail: pinchGesture)
+        // 1 回タップは、2 回タップでないことが分かってから広げる
+        // (わずかな待ちが入る。ユーザーの了承済み)。
+        tapGesture.require(toFail: doubleTapGesture)
         wrapperView.addGestureRecognizer(tapGesture)
+        doubleTapGesture.addTarget(self, action: #selector(handleDoubleTap(_:)))
+        doubleTapGesture.delegate = self
+        doubleTapGesture.numberOfTapsRequired = 2
+        wrapperView.addGestureRecognizer(doubleTapGesture)
+        setUpEdgeHandle()
+        host.view.addSubview(edgeHandleView)
+    }
+
+    /// 端のハンドルを組み立てる (たたまれている間だけ出す、
+    /// 矢印だけの小さい出っ張り)。
+    private func setUpEdgeHandle() {
+        edgeHandleView.backgroundColor = AppPalette.panel.withAlphaComponent(0.92)
+        edgeHandleView.isHidden = true
+        edgeHandleView.isAccessibilityElement = true
+        edgeHandleView.accessibilityLabel = "小さい窓を戻す"
+        edgeHandleView.accessibilityTraits = .button
+        edgeHandleChevron.tintColor = AppPalette.text
+        edgeHandleChevron.contentMode = .center
+        edgeHandleView.addSubview(edgeHandleChevron)
+        edgeHandleTapGesture.addTarget(self, action: #selector(handleEdgeHandleTap(_:)))
+        edgeHandleView.addGestureRecognizer(edgeHandleTapGesture)
+        edgeHandlePanGesture.addTarget(self, action: #selector(handleEdgeHandlePan(_:)))
+        edgeHandleView.addGestureRecognizer(edgeHandlePanGesture)
+    }
+
+    /// ハンドルの置き場所と矢印の向きを、今の状態に合わせる。
+    private func layoutEdgeHandle() {
+        guard let host, let toLeft = collapsedToLeft else { return }
+        let bounds = host.view.bounds
+        let width: CGFloat = 26
+        let height: CGFloat = 64
+        let topLimit = host.view.safeAreaInsets.top + 8
+        let windowBottom = host.view.window?.safeAreaInsets.bottom ?? 0
+        let bottomLimit = bounds.height - (UIScale.value(56) + windowBottom) - 8 - height
+        let y = min(max(collapsedCenterY - height / 2, topLimit),
+                    max(bottomLimit, topLimit))
+        edgeHandleView.frame = CGRect(
+            x: toLeft ? 0 : bounds.width - width, y: y, width: width, height: height)
+        edgeHandleView.layer.cornerRadius = 10
+        edgeHandleView.layer.maskedCorners = toLeft
+            ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+            : [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        edgeHandleChevron.image = UIImage(
+            systemName: toLeft ? "chevron.right" : "chevron.left",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold))
+        edgeHandleChevron.frame = edgeHandleView.bounds
     }
 
     /// 小さい窓の操作 (再生/一時停止と閉じる) を組み立てる。
@@ -251,6 +315,10 @@ final class MiniPlayerOverlayController: NSObject {
         guard !isSwipeDismissing,
               let host, wrapperView.superview === host.view else { return }
         host.view.bringSubviewToFront(wrapperView)
+        // たたまれている間は、ハンドルも最前面に保つ。
+        if isEdgeCollapsed {
+            host.view.bringSubviewToFront(edgeHandleView)
+        }
     }
 
     /// 入れ物を下部バーの後ろへ回す。下スワイプで消える動きの
@@ -347,6 +415,9 @@ final class MiniPlayerOverlayController: NSObject {
         isSwipeDismissing = false
         cancelMiniChromeFade()
         miniChromeFaded = false
+        // たたんだ状態とハンドルも一緒に片付ける。
+        collapsedToLeft = nil
+        edgeHandleView.isHidden = true
         guard let navigation = navigationController else { return }
         currentPlayer?.miniPlayerPlayStateDidChange = nil
         currentPlayer?.miniPlayerMinimizeRequested = nil
@@ -383,6 +454,12 @@ final class MiniPlayerOverlayController: NSObject {
     /// 小さい窓から広げた状態へ戻す。
     func expand() {
         guard isActive, isMini else { return }
+        // たたまれているときは、まず元の隅へ戻す (広げるのは
+        // 戻ってから、通常のタップで行う)。
+        if isEdgeCollapsed {
+            restoreFromEdge()
+            return
+        }
         isMini = false
         host?.setPlayerOverlayExpanded(true)
         animateProgress(to: 0)
@@ -626,6 +703,17 @@ final class MiniPlayerOverlayController: NSObject {
     func hostDidLayout() {
         guard isActive, !isTransitioning,
               navigationController != nil else { return }
+        if isEdgeCollapsed {
+            // たたまれている間は、窓を同じ端の外に置いたままにし、
+            // ハンドルの置き場所だけ合わせ直す (回転など)。
+            let frame = miniFrame
+            let toLeft = collapsedToLeft == true
+            let x = toLeft ? -frame.width - 8 : (host?.view.bounds.width ?? 0) + 8
+            setWrapperFrame(CGRect(
+                x: x, y: frame.minY, width: frame.width, height: frame.height))
+            layoutEdgeHandle()
+            return
+        }
         if isMini {
             refreshMiniLayout()
         } else {
@@ -790,6 +878,110 @@ final class MiniPlayerOverlayController: NSObject {
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, isMini else { return }
         expand()
+    }
+
+    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, isMini,
+              !isEdgeCollapsed, !isTransitioning else { return }
+        toggleMiniSize()
+    }
+
+    /// 小さい窓の大きさを、最小 (画面幅の 40%) と最大 (90%) の
+    /// 間で行き来させる。真ん中 (65%) 以上なら最小へ、未満なら
+    /// 最大へ。選んだ大きさは、つまみで変えたときと同じく
+    /// 端末に覚える。
+    private func toggleMiniSize() {
+        let target: CGFloat = miniWidthFraction >= 0.65 ? 0.4 : 0.9
+        miniWidthFraction = target
+        cancelMiniChromeFade()
+        miniChromeFaded = false
+        isTransitioning = true
+        UIView.animate(
+            withDuration: 0.38, delay: 0,
+            usingSpringWithDamping: 1.0, initialSpringVelocity: 0,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.applyProgress(1)
+        } completion: { finished in
+            if finished {
+                self.isTransitioning = false
+                UserDefaults.standard.set(
+                    Double(target), forKey: Self.miniWidthFractionKey)
+                self.refreshMiniLayout()
+                self.revealMiniChrome()
+            }
+        }
+    }
+
+    @objc private func handleEdgeHandleTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        restoreFromEdge()
+    }
+
+    @objc private func handleEdgeHandlePan(_ gesture: UIPanGestureRecognizer) {
+        guard let toLeft = collapsedToLeft else { return }
+        let translation = gesture.translation(in: edgeHandleView)
+        // 端から内側へ引っ張ったら、タップと同じく元の隅へ戻す。
+        let inward = toLeft ? translation.x : -translation.x
+        if inward > 12 {
+            restoreFromEdge()
+        }
+    }
+
+    /// 小さい窓を画面の端へたたむ。窓を端の外へ滑らせて退かし、
+    /// 矢印のハンドルだけを端に残す。再生は止めない (この窓の
+    /// 目的は、再生したまま一覧を操作することなので、YouTube の
+    /// 無料版のように止めることはしない)。
+    private func collapseMiniToEdge(toLeft: Bool, velocity: CGPoint) {
+        guard let host else {
+            isTransitioning = false
+            return
+        }
+        collapsedToLeft = toLeft
+        collapsedCenterY = wrapperView.frame.midY
+        cancelMiniChromeFade()
+        let frame = wrapperView.frame
+        let targetX = toLeft ? -frame.width - 8 : host.view.bounds.width + 8
+        let distance = abs(targetX - frame.minX)
+        let speed = max(abs(velocity.x), 500)
+        let duration = min(max(Double(distance / speed), 0.18), 0.32)
+        isTransitioning = true
+        UIView.animate(withDuration: duration, delay: 0,
+                       options: [.curveEaseOut, .allowUserInteraction]) {
+            self.setWrapperFrame(CGRect(
+                x: targetX, y: frame.minY, width: frame.width, height: frame.height))
+        } completion: { finished in
+            if finished {
+                self.isTransitioning = false
+                self.layoutEdgeHandle()
+                self.edgeHandleView.isHidden = false
+                self.bringToFront()
+            }
+        }
+    }
+
+    /// たたんだ小さい窓を、元の隅 (吸着先) へ戻す。
+    private func restoreFromEdge() {
+        guard isEdgeCollapsed else { return }
+        collapsedToLeft = nil
+        edgeHandleView.isHidden = true
+        let target = miniFrame
+        isTransitioning = true
+        UIView.animate(
+            withDuration: 0.38, delay: 0,
+            usingSpringWithDamping: 1.0, initialSpringVelocity: 0,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.setWrapperFrame(target)
+        } completion: { finished in
+            if finished {
+                self.isTransitioning = false
+                // 戻った位置で測り直して当て直し、映像が窓いっぱいに
+                // 戻った状態で終える (吸着の収まりと同じ手順)。
+                self.refreshMiniLayout()
+                self.revealMiniChrome()
+            }
+        }
     }
 
     /// 小さい窓の拡縮 (指2本のつまみ)。縦横比は映像のまま
@@ -1040,6 +1232,24 @@ final class MiniPlayerOverlayController: NSObject {
             dismissMiniBySwipe(velocity: velocity)
             return
         }
+        // 端へたたむ判定 (消す判定の次、隅への吸着より先に見る)。
+        // - 端へ向けて速くはじいた: 横の勢いが 800pt/秒以上あり、
+        //   縦の勢いよりはっきり大きいとき。その向きの端へ。
+        // - 端で離した: 窓の中心が、端から窓の幅の 30% 未満まで
+        //   寄っているとき (窓の半分以上が端の外へ出ている状態)。
+        // たたんでも再生は続ける (collapseMiniToEdge)。
+        if abs(velocity.x) >= 800 && abs(velocity.x) > abs(velocity.y) * 1.5 {
+            collapseMiniToEdge(toLeft: velocity.x < 0, velocity: velocity)
+            return
+        }
+        if center.x < wrapperView.frame.width * 0.30 {
+            collapseMiniToEdge(toLeft: true, velocity: velocity)
+            return
+        }
+        if center.x > host.view.bounds.width - wrapperView.frame.width * 0.30 {
+            collapseMiniToEdge(toLeft: false, velocity: velocity)
+            return
+        }
         // 行き先を測る基準点。はじいたときは勢いの少し先、
         // それ以外は今の中心。
         let aim = speed > 700
@@ -1145,15 +1355,20 @@ extension MiniPlayerOverlayController: UIGestureRecognizerDelegate {
             // 小さい窓のときだけ、タップで広げる。
             return isMini
         }
+        if gestureRecognizer === doubleTapGesture {
+            // 大きさの切り替えも、収まった小さい窓のときだけ受ける。
+            return isMini && !isEdgeCollapsed && !isTransitioning
+        }
         if gestureRecognizer === pinchGesture {
             // 拡縮は、収まった小さい窓のときだけ受ける (切り替えの
             // 途中や引っ張りの最中とは取り合わない)。
-            return isMini && !isTransitioning
+            return isMini && !isTransitioning && !isEdgeCollapsed
         }
         guard gestureRecognizer === panGesture else { return false }
         if isMini {
             // 小さい窓からは、どこを掴んでも引っ張れる。
-            return true
+            // たたまれている間は窓が画面の外なので、対象にしない。
+            return !isEdgeCollapsed
         }
         // 広げた状態では、映像の上から始まる下向きの引っ張りだけを
         // 受ける (情報欄のスクロールやシークの操作と取り合わない)。
@@ -1181,7 +1396,7 @@ extension MiniPlayerOverlayController: UIGestureRecognizerDelegate {
         // 動き出さず、一覧のスクロールに負けたように感じた。
         // 動かさずに離せばボタンとして効き、動かせば引っ張りが
         // 始まってボタンの触りは取り消される (cancelsTouchesInView)。
-        if gestureRecognizer === tapGesture {
+        if gestureRecognizer === tapGesture || gestureRecognizer === doubleTapGesture {
             var view = touch.view
             while let current = view {
                 if current === miniPlayPauseButton || current === miniCloseButton {
