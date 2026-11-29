@@ -592,6 +592,9 @@ final class NextProgramRowView: UIView {
     private let prefixLabel = UILabel()
     private let clipView = UIView()
     private let nameLabel = UILabel()
+    /// 印と名前の囲いを横に並べる入れ物。名前の置き場所を決める
+    /// ときに、こちらの並びが済んでいる必要があるため持っておく。
+    private let contentStack = UIStackView()
     /// 番組名のはみ出しを右端でぼかすためのマスク。
     private let fadeMask = CAGradientLayer()
     /// 流れる表示の世代。組み直しのたびに進め、古いアニメーションの
@@ -632,12 +635,13 @@ final class NextProgramRowView: UIView {
         nameLabel.numberOfLines = 1
         clipView.clipsToBounds = true
         clipView.addSubview(nameLabel)
-        let row = UIStackView(arrangedSubviews: [prefixLabel, clipView])
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 6
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
+        contentStack.addArrangedSubview(prefixLabel)
+        contentStack.addArrangedSubview(clipView)
+        contentStack.axis = .horizontal
+        contentStack.alignment = .center
+        contentStack.spacing = 6
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentStack)
         let height = heightAnchor.constraint(equalToConstant: Self.defaultRowHeight)
         heightConstraint = height
         let clipHeight = clipView.heightAnchor.constraint(
@@ -645,10 +649,10 @@ final class NextProgramRowView: UIView {
         clipHeightConstraint = clipHeight
         NSLayoutConstraint.activate([
             height,
-            row.topAnchor.constraint(equalTo: topAnchor),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentStack.topAnchor.constraint(equalTo: topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             clipHeight,
         ])
         isHidden = true
@@ -674,6 +678,12 @@ final class NextProgramRowView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // 名前の置き場所は、名前を囲う部分の幅から決める。初めて
+        // 出るときは、この時点では内側の並びの大きさがまだ決まって
+        // おらず、囲いの幅が 0 のまま測ってしまい、置き場所が
+        // 決まらないまま名前だけ出なくなる (印は並びの側で置かれる
+        // ため出る)。先に内側の並びを済ませてから測る。
+        contentStack.layoutIfNeeded()
         updateLayout()
     }
 

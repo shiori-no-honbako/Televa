@@ -384,7 +384,7 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         super.viewWillAppear(animated)
         autoRefreshTimer?.invalidate()
         autoRefreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            self?.refresh()
+            self?.refreshAutomatically()
         }
         // 先頭画面ではシステムのナビゲーションバー (ページ名の見出し) を隠し、
         // Web 版のスマホ縦と同じく自前のヘッダーだけを出す。
@@ -690,7 +690,19 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
     /// 定期的に取り直すためのタイマー (viewWillAppear で張る)。
     private var autoRefreshTimer: Timer?
 
+    /// 画面に入ったときと、引っ張って更新したときの取り直し。
+    /// 並びは設定どおりに並び替える。
     @objc private func refresh() {
+        performRefresh(preserveOrder: false)
+    }
+
+    /// 定期的な取り直し。番組情報は新しくするが、見ている最中に
+    /// タイルの並びが入れ替わらないよう、並びは前回のまま保つ。
+    private func refreshAutomatically() {
+        performRefresh(preserveOrder: true)
+    }
+
+    private func performRefresh(preserveOrder: Bool) {
         guard !isLoading else { return }
         guard SettingsStore.shared.isConfigured else {
             statusLabel.text = "設定タブで接続先 URL を設定してください。"
@@ -720,7 +732,7 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
                 // 取得できたチャンネルに無いピン留めは取り除く
                 // (Web 版がチャンネル情報の更新時に行う掃除と同じ)。
                 self.removeStalePins(using: response)
-                self.rebuildGroups()
+                self.rebuildGroups(preserveOrder: preserveOrder)
                 // 生放送 HLS 対応の確認 (試作)。結果は次に生放送を
                 // 開くときから効く。
                 if let anyChannel = self.groups.lazy.flatMap(\.channels).first {
@@ -745,7 +757,7 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
             // 読み込み中に接続先が変わっていたら、今の一覧は前の
             // 接続先のものなので、新しい接続先で取り直す。
             if SettingsStore.shared.baseURL?.absoluteString != baseURLAtStart {
-                self.refresh()
+                self.performRefresh(preserveOrder: preserveOrder)
             }
         }
     }
@@ -755,7 +767,10 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
     /// 付け外しの直後にもそのまま使える。
     /// 並びは Web 版と同じ: 先頭がピン留めの分類 (ピン留めが無いときも
     /// 分類自体は残す)、続いて種別ごとの分類 (中身が無い分類は出さない)。
-    private func rebuildGroups() {
+    /// preserveOrder が true のとき (定期的な取り直し) は、並び替えの
+    /// 結果を前回の並びへ寄せ、見ている最中にタイルが入れ替わらない
+    /// ようにする。中身 (番組情報など) は新しいものに差し替わる。
+    private func rebuildGroups(preserveOrder: Bool = false) {
         guard let response = lastResponse else { return }
         let synced = SyncedSettingsStore.shared.current
         let sortByForce = synced.tvChannelSortByJikkyoForce
@@ -769,6 +784,10 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
         }
         if sortByForce {
             pinned = Self.sortPinnedByJikkyoForce(pinned)
+        }
+        if preserveOrder,
+           let previous = groups.first(where: { $0.type == Self.pinnedGroupType }) {
+            pinned = Self.preservingOrder(of: pinned, previous: previous.channels)
         }
         var newGroups: [(type: String, channels: [LiveChannel])] =
             [(type: Self.pinnedGroupType, channels: pinned)]
@@ -785,6 +804,10 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
                     if lhsForce != rhsForce { return lhsForce > rhsForce }
                     return lhs.offset < rhs.offset
                 }.map(\.element)
+            }
+            if preserveOrder,
+               let previous = groups.first(where: { $0.type == group.type }) {
+                channels = Self.preservingOrder(of: channels, previous: previous.channels)
             }
             if !channels.isEmpty {
                 newGroups.append((type: group.type, channels: channels))
@@ -857,6 +880,23 @@ final class LiveListViewController: UIViewController, UICollectionViewDataSource
     private func switchToGroup(type: String) {
         guard let index = groups.firstIndex(where: { $0.type == type }) else { return }
         switchToGroup(at: index)
+    }
+
+    /// 新しい並びを、前回の並びへ寄せる (定期的な取り直し用)。
+    /// 前回あった局は前回の順のままにし、前回無かった局は
+    /// 後ろへ (その中では新しい並びの順のまま) 足す。
+    /// 前回あって今回無い局は、呼び出し側の新しい一覧に
+    /// 含まれないため、そのまま落ちる。
+    private static func preservingOrder(
+        of channels: [LiveChannel], previous: [LiveChannel]
+    ) -> [LiveChannel] {
+        let previousIDs = previous.map(\.id)
+        return channels.enumerated().sorted { lhs, rhs in
+            let lhsIndex = previousIDs.firstIndex(of: lhs.element.id) ?? Int.max
+            let rhsIndex = previousIDs.firstIndex(of: rhs.element.id) ?? Int.max
+            if lhsIndex != rhsIndex { return lhsIndex < rhsIndex }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
     }
 
     /// ピン留めの分類を実況勢い順に並び替えるときの比べ方
