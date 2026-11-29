@@ -100,7 +100,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private let filterButton = RippleButton()
     /// フィルタボタン右上の、ON になっているフィルタの件数の印。
     private let filterBadgeLabel = UILabel()
-    /// フィルタのボタンの置き場所の制約 (ボタンの行の左端)。
+    /// フィルタのボタンの置き場所の制約 (見出し行の右端)。
     private var filterInButtonRowConstraints: [NSLayoutConstraint] = []
     /// フィルタの印の制約。ボタンと一緒に付けるため、組にして持つ。
     private var filterBadgeConstraints: [NSLayoutConstraint] = []
@@ -416,11 +416,12 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             self?.mainTabBarController?.selectedIndex = 0
         }
 
-        // 見出し行は「録画番組一覧」と全件数だけにする。見出しの横に
-        // Web 版にある戻る印 (＜) は、たつやさんの判断で付けない
-        // (録画ホームから入ったときだけ出す戻る印は別にある)。
-        // ボタン類 (フィルタ・選択・表示切り替え) は、見出し行の直下に
-        // 専用の行を作ってそちらへ分ける。
+        // 見出し行は「録画番組一覧」と全件数、それに右端のフィルタの
+        // ボタン。見出しの横に Web 版にある戻る印 (＜) は、たつやさんの
+        // 判断で付けない (録画ホームから入ったときだけ出す戻る印は別にある)。
+        // 選択・表示切り替えのボタンは、見出し行の直下に専用の行を作って
+        // そちらへ分ける (フィルタは 2026-11-29 のユーザー指示で見出し行の
+        // 右端へ移した)。
         headContainerView.addSubview(listHeaderView)
         headContainerView.addSubview(buttonRowView)
         listTitleLabel.text = "録画番組一覧"
@@ -435,6 +436,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         listHeaderView.addSubview(listTitleLabel)
         countLabel.font = .scaledSystemFont(ofSize: 14)
         countLabel.textColor = AppPalette.metaText
+        // 幅が足りないときは、フィルタのボタンを潰さず件数の側が縮む。
+        countLabel.setContentCompressionResistancePriority(
+            .defaultLow, for: .horizontal)
         countLabel.translatesAutoresizingMaskIntoConstraints = false
         listHeaderView.addSubview(countLabel)
         // フィルタのボタンは Web 版のスマホ縦と同じく、漏斗の印＋「フィルタ」の
@@ -453,7 +457,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         filterButton.layer.borderWidth = 1
         filterButton.showsMenuAsPrimaryAction = true
         filterButton.translatesAutoresizingMaskIntoConstraints = false
-        buttonRowView.addSubview(filterButton)
+        listHeaderView.addSubview(filterButton)
         // ON 件数の印はボタンの右上に重ねる小さな丸。0件のときは出さない。
         filterBadgeLabel.font = .scaledSystemFont(ofSize: 10, weight: .bold)
         filterBadgeLabel.textAlignment = .center
@@ -463,7 +467,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         filterBadgeLabel.clipsToBounds = true
         filterBadgeLabel.isHidden = true
         filterBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        buttonRowView.addSubview(filterBadgeLabel)
+        listHeaderView.addSubview(filterBadgeLabel)
         // 戻る印。録画ホームから押し込まれたときだけ、見出し行の左端に
         // 出す (視聴履歴・マイリストの見出し帯の戻るボタンと同じ印)。
         // 先頭画面として開かれたときは出さない。
@@ -627,10 +631,13 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             toFail: gridDragSelectionGesture)
         // フィルタのボタンの置き場所の制約を用意する。有効化は
         // refreshHeadContainer で行う (installHeadContainer から呼ばれる
-        // ため、呼ばれる前に用意しておく)。
+        // ため、呼ばれる前に用意しておく)。置き場所は見出し行の右端
+        // (2026-11-29 のユーザー指示で、ボタンの行から見出し行へ移した)。
+        // 高さ・角丸はボタンの行のボタンと同じ 28 / 14、右端の空きは
+        // 見出しの左端・切り替えボタンの右端と同じ 16。
         filterInButtonRowConstraints = [
-            filterButton.leadingAnchor.constraint(equalTo: buttonRowView.leadingAnchor, constant: 16),
-            filterButton.centerYAnchor.constraint(equalTo: buttonRowView.centerYAnchor),
+            filterButton.trailingAnchor.constraint(equalTo: listHeaderView.trailingAnchor, constant: -16),
+            filterButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
             filterButton.heightAnchor.constraint(equalToConstant: 28),
         ]
         filterBadgeConstraints = [
@@ -662,7 +669,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             listTitleLabel.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
             countLabel.leadingAnchor.constraint(equalTo: listTitleLabel.trailingAnchor, constant: 12),
             countLabel.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
-            selectButton.leadingAnchor.constraint(equalTo: filterButton.trailingAnchor, constant: 8),
+            // 件数は、見出し行の右端に移したフィルタのボタンと
+            // 重ならないようにする (幅が足りないときは件数・見出しの
+            // 文字の側が縮む)。
+            countLabel.trailingAnchor.constraint(lessThanOrEqualTo: filterButton.leadingAnchor, constant: -8),
+            selectButton.leadingAnchor.constraint(equalTo: buttonRowView.leadingAnchor, constant: 16),
             selectButton.centerYAnchor.constraint(equalTo: buttonRowView.centerYAnchor),
             selectButton.heightAnchor.constraint(equalToConstant: 28),
             displayToggleButton.trailingAnchor.constraint(equalTo: buttonRowView.trailingAnchor, constant: -16),
@@ -912,8 +923,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// refreshHeadContainer と、グリッド表示の見出しの入れ物が決める)。
     private func layoutHeadContainer(width: CGFloat) {
         headerView.frame = CGRect(x: 0, y: 0, width: width, height: SPHeaderView.height)
-        // フィルタのボタンは常時ボタンの行の左端。ON 件数の印も
-        // 一緒に付ける。
+        // フィルタのボタンは見出し行の右端。ON 件数の印も一緒に付ける。
         NSLayoutConstraint.deactivate(
             filterInButtonRowConstraints + filterBadgeConstraints)
         NSLayoutConstraint.activate(filterBadgeConstraints)
