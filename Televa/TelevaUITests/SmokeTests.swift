@@ -201,6 +201,25 @@ final class DragSelectionTests: XCTestCase {
         app = nil
     }
 
+    /// 録画ホームの「もっと見る」から録画一覧へ入る。番組の題名は
+    /// ホームにも出るため、入れたかどうかの判定には使えない
+    /// (題名待ちだけだと、ホームに残ったまま先へ進んでしまう)。
+    /// 一覧にだけある「フィルタ」のボタンで判定し、出なければ
+    /// もう一度押す (押し損ね対策。アプリ側の挙動は変えない)。
+    private func enterRecordedList() {
+        let moreButton = app.buttons["もっと見る"].firstMatch
+        XCTAssertTrue(
+            moreButton.waitForExistence(timeout: 10),
+            "「もっと見る」が表示されませんでした")
+        let filterButton = app.buttons["フィルタ"]
+        for _ in 0..<2 {
+            if filterButton.exists { return }
+            moreButton.tap()
+            if filterButton.waitForExistence(timeout: 15) { return }
+        }
+        XCTFail("「もっと見る」を押しても録画一覧へ入れませんでした")
+    }
+
     func testDragSelectsAcrossCards() throws {
         // 起動直後は「ビデオをみる」の入口 (新着の録画番組) が出る。
         // まず新着の見出しの「もっと見る」から録画一覧へ入る
@@ -209,11 +228,7 @@ final class DragSelectionTests: XCTestCase {
         XCTAssertTrue(
             homeTitle.waitForExistence(timeout: 30),
             "入口の新着に番組が表示されませんでした")
-        let moreButton = app.buttons["もっと見る"].firstMatch
-        XCTAssertTrue(
-            moreButton.waitForExistence(timeout: 10),
-            "「もっと見る」が表示されませんでした")
-        moreButton.tap()
+        enterRecordedList()
 
         // 録画一覧に仮サーバーの番組2件が出る。
         let title1 = app.staticTexts["スモークテスト番組"]
@@ -262,7 +277,7 @@ final class DragSelectionTests: XCTestCase {
         XCTAssertTrue(
             homeTitle.waitForExistence(timeout: 30),
             "入口の新着に番組が表示されませんでした")
-        app.buttons["もっと見る"].firstMatch.tap()
+        enterRecordedList()
 
         let title1 = app.staticTexts["スモークテスト番組"]
         let title2 = app.staticTexts["スモークテスト番組2"]
@@ -323,7 +338,7 @@ final class DragSelectionTests: XCTestCase {
         XCTAssertTrue(
             homeTitle.waitForExistence(timeout: 30),
             "入口の新着に番組が表示されませんでした")
-        app.buttons["もっと見る"].firstMatch.tap()
+        enterRecordedList()
 
         let title1 = app.staticTexts["スモークテスト番組"]
         let title2 = app.staticTexts["スモークテスト番組2"]
