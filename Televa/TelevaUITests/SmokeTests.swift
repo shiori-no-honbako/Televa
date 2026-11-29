@@ -435,12 +435,11 @@ final class DragSelectionTests: XCTestCase {
             app.staticTexts["0 件選択中"].waitForExistence(timeout: 10),
             "選択モードの操作帯が表示されませんでした")
 
-        // 止まらずにすぐ滑らせる (短い押しから即ドラッグ)。
-        let start = title1.coordinate(
-            withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let end = title2.coordinate(
-            withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        start.press(forDuration: 0.01, thenDragTo: end)
+        // 止まらずにすぐ滑らせる (スワイプ = 触ってすぐの動き)。
+        // 座標の押し+ドラッグでは、テストの仕組みの都合で最初の
+        // 動きの知らせが遅れ、「止まってから動かした」ように
+        // 見えてしまうため、スワイプで表す。
+        title1.swipeUp()
 
         // 少し待っても、選択は増えない (スクロールとして扱われた)。
         Thread.sleep(forTimeInterval: 1.0)
@@ -474,6 +473,11 @@ final class DragSelectionTests: XCTestCase {
             title2.waitForExistence(timeout: 10),
             "録画一覧に2件目が表示されませんでした")
 
+        // 2件目の題名が下の操作帯に隠れて触れないことがあるため、
+        // 選択モードに入る前に少しだけ送って、全体を見える位置にする
+        // (一覧でもグリッドでも効くよう、題名の上で送る)。
+        title1.swipeUp()
+
         let selectButton = app.buttons["選択する"]
         XCTAssertTrue(
             selectButton.waitForExistence(timeout: 10),
@@ -486,7 +490,7 @@ final class DragSelectionTests: XCTestCase {
         // すぐ動かしてから、指を離さずにその場で止めて待つ。
         title1.press(
             forDuration: 0.05, thenDragTo: title2,
-            withVelocity: .slow, thenHoldForDuration: 1.2)
+            withVelocity: .fast, thenHoldForDuration: 1.2)
         Thread.sleep(forTimeInterval: 0.5)
         XCTAssertTrue(
             app.staticTexts["0 件選択中"].exists,
@@ -497,10 +501,13 @@ final class DragSelectionTests: XCTestCase {
         attachScreenshot("18-ドラッグ選択-途中停止でも選択なし")
 
         // 次のタッチでは、止まってから動かせば選べる (判定は
-        // タッチごとに決まる)。
-        let start = title1.coordinate(
+        // タッチごとに決まる)。要素の位置は動き直してから取り直し、
+        // 座標でなぞる (触れる位置にあるかは問わない)。
+        let title1Again = app.staticTexts["スモークテスト番組"]
+        let title2Again = app.staticTexts["スモークテスト番組2"]
+        let start = title1Again.coordinate(
             withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let end = title2.coordinate(
+        let end = title2Again.coordinate(
             withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.35, thenDragTo: end)
         XCTAssertTrue(
