@@ -3,30 +3,35 @@ import UIKit
 /// なぞり選択専用の指の動きの受け口 (ゴミ箱・録画一覧で共用)。
 ///
 /// なぞり選択の始め方の判定を、受け口が始まる前に済ませるための
-/// もの。項目の上で指を少し (0.25秒ほど) 止めてから動き出した
-/// ときだけ、なぞり選択として取り込む。止まらずにそのまま動かした
-/// ドラッグは、速さによらず全部スクロールとして扱い、受け口を
-/// 失敗で終わらせる (失敗を待っていた一覧のスクロールが始められる)。
-/// 止めている間は指の動きを親に渡さず手元に留めるが、その間は指が
-/// ほとんど動いていないので、一覧のスクロールはこの受け口が
-/// 失敗するか始まるかするまで始めないよう頼んであっても
-/// (require(toFail:))、決まった瞬間に一覧の位置が跳ぶことはない。
-/// 以前は「指が少し動くまでの速さ」で判定していたが、中くらいの
-/// 速さのドラッグが選択側に倒れてしまい、選択中に眺めるための
-/// スクロールがしにくかったため、止めたかどうかで決める形に変えた。
+/// もの。この受け口は選択中だけ有効になる (有効化は画面側)。
+/// 選択中は、項目の上から始めたドラッグをなぞり選択として優先
+/// して取り込む: 指が触れた位置から少し (12pt) 動いた時点で
+/// 取り込みを決め、それまでは指の動きを親に渡さず手元に留める。
+/// 一覧のスクロールはこの受け口が失敗するまで始めないよう頼んで
+/// ある (require(toFail:)) ため、取り込みが決まるまでの間は一覧が
+/// 動かず、決まった瞬間に位置が跳ぶこともない。判定前に指が離れ
+/// ればタップとしてそのまま処理される。横方向の動きが勝る場合は
+/// 取り込まず、受け口を失敗で終わらせる。
+/// 項目の上でない場所 (見出しなど) から始めたタッチは、画面側の
+/// shouldReceive でこの受け口に渡さないため、選択中でもそちらは
+/// そのままスクロールになる。選択中の眺めるためのスクロールは、
+/// その場所からのドラッグと、なぞり選択中の端での自動スクロール
+/// で行う。
+/// 以前は「指を少し止めてから動かしたときだけ取り込む」形だった
+/// が、止めるまでの最初の動きで判定がスクロール側に倒れてしまい、
+/// 普通に押して滑らせる動きでは なぞり選択が始まらなかった
+/// (実機で「ドラッグ選択できない」と報告があった)。選択中だけ
+/// ドラッグ選択を優先する形に変えた。
 final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
-    /// なぞり選択として取り込むまでに、指を止めておく時間。
-    private static let holdDuration: TimeInterval = 0.25
-    /// 止めている間に指がこれ以上動いたら、止めたとはみなさず
-    /// スクロールとして扱う移動量。
-    private static let holdSlop: CGFloat = 10
+    /// なぞり選択として取り込むまでに、指が動く量。タップと
+    /// 区別するための最小の動きで、これ未満で指が離れたら
+    /// タップとして扱う。
+    private static let commitDistance: CGFloat = 12
 
     /// 指が触れた位置 (受け口の付いている画面での座標)。
     /// 判定で受け口が始まる頃には指が少し動いているため、なぞり
     /// 選択の起点には、現在の位置ではなく この位置を使う。
     private(set) var startLocation: CGPoint = .zero
-    /// 指が触れた時刻 (判定に使う、タッチの時刻)。
-    private var startTime: TimeInterval = 0
     /// 判定が出たかどうか。
     private var decided = false
 
@@ -34,7 +39,6 @@ final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
         decided = false
         if let touch = touches.first, let view {
             startLocation = touch.location(in: view)
-            startTime = touch.timestamp
         }
         super.touchesBegan(touches, with: event)
     }
@@ -49,22 +53,20 @@ final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
             return
         }
         let point = touch.location(in: view)
-        if touch.timestamp - startTime >= Self.holdDuration {
-            // 少し止めてから動き出した。なぞり選択として取り込む。
-            decided = true
+        let dx = point.x - startLocation.x
+        let dy = point.y - startLocation.y
+        if hypot(dx, dy) < Self.commitDistance {
+            // まだ判定の途中。親に渡さないので、受け口は始まらない。
+            return
+        }
+        decided = true
+        if abs(dy) >= abs(dx) {
+            // 縦の動き。なぞり選択として取り込む。
             super.touchesMoved(touches, with: event)
-            return
-        }
-        let distance = hypot(
-            point.x - startLocation.x, point.y - startLocation.y)
-        if distance >= Self.holdSlop {
-            // 止まらずに動き出したドラッグは、速さによらず
-            // スクロール。受け口を失敗で終わらせる。
-            decided = true
+        } else {
+            // 横の動きが勝る場合は取り込まない。
             state = .failed
-            return
         }
-        // まだ止めている最中。親に渡さないので、受け口は始まらない。
     }
 
     override func reset() {
@@ -83,9 +85,10 @@ final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
 /// - 管理者は「選択する」から複数選択に入れ、選んだ分をまとめて
 ///   復元・完全削除できる。まとめて削除も1件のときと同じ流儀で、
 ///   確認を挟み、項目ごとに事前確認を取ってから削除する。
-///   選択中は、カードの上で指を少し止めてから動かすと、通った
-///   カードを連続で選べる (なぞって選択)。止めずにそのまま
-///   動かしたドラッグは、速さによらずスクロールになる。
+///   選択中は、カードの上から指を滑らせると、通ったカードを
+///   連続で選べる (なぞって選択)。選択中はカードの上からの
+///   ドラッグが なぞり選択優先になり、眺めるためのスクロールは
+///   行でない場所からのドラッグで行う。
 /// - 一覧の先頭に保持期間の説明を出し (一覧と一緒にスクロール
 ///   する)、各カードには録画一覧と同じカード部品 (VideoCell) に
 ///   「あと○日で完全に削除されます」の行と、「復元する」
@@ -194,13 +197,13 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// だと、選択中でないときでも受け口が指の動きを横取りして、
     /// 普通のスクロールができなくなった)。
     /// スクロールか なぞり選択かの判定は受け口の中で済ませる
-    /// (DragSelectionPanGestureRecognizer を参照)。指を少し
-    /// 止めてから動かしたときだけ受け口が始まり、ここに来たものは
-    /// なぞり選択として取り込む。止めずに動かしたドラッグは
-    /// 受け口が失敗してスクロールになる。一覧のスクロールは、
-    /// 受け口が失敗するまで始めないよう頼んであるが、判定の間は
-    /// 指がほとんど動いていないので、決まった瞬間に一覧の位置が
-    /// 跳ぶこともない。
+    /// (DragSelectionPanGestureRecognizer を参照)。選択中は項目の
+    /// 上からのドラッグを なぞり選択として優先して取り込み、
+    /// ここに来たものは そのまま なぞり選択になる。一覧の
+    /// スクロールは、受け口が失敗するまで始めないよう頼んであるが、
+    /// 判定は指が少し動いた時点 (12pt) で出るので、決まった瞬間に
+    /// 一覧の位置が跳ぶこともない。行でない場所からのタッチは
+    /// 受け口に渡さない (shouldReceive)。
     private let dragSelectionGesture = DragSelectionPanGestureRecognizer()
     /// この指の動きをなぞり選択として取り込んだかどうか。
     private var dragCommitted = false
@@ -840,7 +843,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         updateBulkBar()
     }
 
-    /// 選択中に、カードの上で指を少し止めてから動かしたときの処理
+    /// 選択中に、カードの上から指を滑らせたときの処理
     /// (なぞって選択)。指の下にある行と、なぞり始めの行の間の
     /// 範囲をまとめて選択／解除する。逆向きに戻れば、範囲から外れた分は
     /// なぞる前の状態へ戻る。
@@ -855,11 +858,10 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     ///
     /// スクロールか なぞり選択かの判定は、受け口が始まる前に
     /// 受け口の中で済ませる (DragSelectionPanGestureRecognizer)。
-    /// 指を少し止めてから動かしたときだけ受け口が始まるので、
-    /// ここに来たものは そのまま なぞり選択として取り込める。
-    /// 止めずに動かしたドラッグは受け口が失敗してスクロールに
-    /// なるため、選択中に眺めるためのスクロールは速さによらず
-    /// そのままできる。
+    /// 選択中は項目の上からのドラッグが優先して受け口に取り込まれる
+    /// ので、ここに来たものは そのまま なぞり選択として扱える。
+    /// 選択中に眺めるためのスクロールは、行でない場所からの
+    /// ドラッグと、この端での自動スクロールで行う。
     @objc private func handleDragSelection(_ gesture: DragSelectionPanGestureRecognizer) {
         switch gesture.state {
         case .began:
@@ -926,6 +928,18 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         false
+    }
+
+    /// なぞり選択の受け口に渡すのは、項目の行の上から始めたタッチ
+    /// だけにする。見出しなど行でない場所から始めたタッチは受け口に
+    /// 渡さないので、選択中でもそちらはそのままスクロールになる。
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldReceive touch: UITouch
+    ) -> Bool {
+        guard gestureRecognizer === dragSelectionGesture else { return true }
+        return tableView.indexPathForRow(
+            at: touch.location(in: tableView)) != nil
     }
 
     /// 画面が破棄されるときも、自動スクロールの刻みを止め残さない。

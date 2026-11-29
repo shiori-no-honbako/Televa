@@ -172,13 +172,13 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// だと、選択中でないときでも受け口が指の動きを横取りして、
     /// 普通のスクロールができなくなった)。
     /// スクロールか なぞり選択かの判定は受け口の中で済ませる
-    /// (DragSelectionPanGestureRecognizer を参照)。指を少し
-    /// 止めてから動かしたときだけ受け口が始まり、ここに来たものは
-    /// なぞり選択として取り込む。止めずに動かしたドラッグは
-    /// 受け口が失敗してスクロールになる。一覧のスクロールは、
-    /// 受け口が失敗するまで始めないよう頼んであるが、判定の間は
-    /// 指がほとんど動いていないので、決まった瞬間に一覧の位置が
-    /// 跳ぶこともない (ゴミ箱と同じ)。
+    /// (DragSelectionPanGestureRecognizer を参照)。選択中は項目の
+    /// 上からのドラッグを なぞり選択として優先して取り込み、
+    /// ここに来たものは そのまま なぞり選択になる。一覧の
+    /// スクロールは、受け口が失敗するまで始めないよう頼んであるが、
+    /// 判定は指が少し動いた時点 (12pt) で出るので、決まった瞬間に
+    /// 一覧の位置が跳ぶこともない。行でない場所からのタッチは
+    /// 受け口に渡さない (shouldReceive) (ゴミ箱と同じ)。
     private let dragSelectionGesture = DragSelectionPanGestureRecognizer()
     /// この指の動きをなぞり選択として取り込んだかどうか。
     private var dragCommitted = false
@@ -2048,7 +2048,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         openRecordedPlayer(player)
     }
 
-    /// 選択中に、カードの上で指を少し止めてから動かしたときの処理
+    /// 選択中に、カードの上から指を滑らせたときの処理
     /// (なぞって選択。ゴミ箱と同じ作り)。指の下にある行と、
     /// なぞり始めの行の間の範囲をまとめて選択／解除する。逆向きに
     /// 戻れば、範囲から外れた分はなぞる前の状態へ戻る。
@@ -2064,11 +2064,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     ///
     /// スクロールか なぞり選択かの判定は、受け口が始まる前に
     /// 受け口の中で済ませる (DragSelectionPanGestureRecognizer)。
-    /// 指を少し止めてから動かしたときだけ受け口が始まるので、
-    /// ここに来たものは そのまま なぞり選択として取り込める。
-    /// 止めずに動かしたドラッグは受け口が失敗してスクロールに
-    /// なるため、選択中に眺めるためのスクロールは速さによらず
-    /// そのままできる。
+    /// 選択中は項目の上からのドラッグが優先して受け口に取り込まれる
+    /// ので、ここに来たものは そのまま なぞり選択として扱える。
+    /// 選択中に眺めるためのスクロールは、行でない場所からの
+    /// ドラッグと、この端での自動スクロールで行う。
     @objc private func handleDragSelection(_ gesture: DragSelectionPanGestureRecognizer) {
         switch gesture.state {
         case .began:
@@ -2138,6 +2137,20 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         false
+    }
+
+    /// なぞり選択の受け口に渡すのは、録画の行の上から始めたタッチ
+    /// だけにする。先頭まわりなど行でない場所から始めたタッチは
+    /// 受け口に渡さないので、選択中でもそちらはそのままスクロール
+    /// になる。検索のシリーズの区切りの行も対象にしない。
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldReceive touch: UITouch
+    ) -> Bool {
+        guard gestureRecognizer === dragSelectionGesture else { return true }
+        guard let indexPath = tableView.indexPathForRow(
+            at: touch.location(in: tableView)) else { return false }
+        return indexPath.section == programsSection
     }
 
     /// 画面が破棄されるときも、自動スクロールの刻みを止め残さない。
