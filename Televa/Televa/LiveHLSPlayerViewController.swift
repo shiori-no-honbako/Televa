@@ -2247,10 +2247,19 @@ final class LiveHLSPlayerViewController: UIViewController {
             self.pipController = nil
         }
         updatePiPButton()
+        // 止める自体はその場で行う (音と映像はすぐ止まる)。
         player?.pause()
-        player = nil
         videoContentView.playerLayer = nil
         playerLayer = nil
+        // 再生部品の最後の手放しは裏へ渡す (録画再生と同じ考え方。
+        // 解放がメイン側で同期して走ると、画面の反応を止める
+        // ことがあるため)。
+        if let player {
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = player
+            }
+        }
+        player = nil
         updateCaptureButton()
     }
 

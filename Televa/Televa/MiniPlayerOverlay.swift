@@ -18,11 +18,23 @@ protocol MiniPlayerPlayable: UIViewController {
     /// 小さい窓へ移ったこと・広げた状態へ戻ったことを、入れ物側から
     /// 知らせる受け口。
     func miniPlayerSetMiniAppearance(_ mini: Bool)
+    /// 小さい窓が閉じられるとき、入れ物側から先に再生を止める
+    /// ための受け口。入れ物はこの呼び出しのあと、画面の取り外し
+    /// 自体は次の描画の合間へ回すため、止める処理はここで済ませる
+    /// (音と映像は閉じた時点で止まる)。既定では何もしない
+    /// (画面が離れるときの後片付けに任せる)。
+    func miniPlayerStopForClose()
     /// 再生・一時停止の状態が変わったことの知らせ先 (入れ物が付ける)。
     var miniPlayerPlayStateDidChange: (() -> Void)? { get set }
     /// 映像の左上の「⌄」が押されたときの知らせ先 (入れ物が付ける)。
     /// 受け口が無い開き方 (入れ物を介さない) では「⌄」自体を出さない。
     var miniPlayerMinimizeRequested: (() -> Void)? { get set }
+}
+
+extension MiniPlayerPlayable {
+    /// 既定では、閉じるときに先行して止めることはしない
+    /// (画面が離れるときの後片付けで止まる)。
+    func miniPlayerStopForClose() {}
 }
 
 /// 再生画面を、タブ全体の上に居続けさせるための入れ物。
@@ -68,6 +80,9 @@ final class MiniPlayerOverlayController: NSObject {
     private let miniPlayPauseButton = UIButton(type: .system)
     private let miniCloseButton = UIButton(type: .system)
     private var navigationController: UINavigationController?
+    /// 閉じた再生画面の入れ物で、取り外しを次の描画の合間へ
+    /// 回しているもの。取り外しが済むまで保持しておく。
+    private var retiringNavigationControllers: [UINavigationController] = []
     /// いま前面に出ている再生画面。操作の知らせ先と、映像の枠の
     /// 測り先。前の話・次の話やチャンネル切り替えで再生画面が
     /// 積まれたり入れ替わったりしたら付け替える。
@@ -420,6 +435,15 @@ final class MiniPlayerOverlayController: NSObject {
     }
 
     /// 入れ物の中身を外す (アニメーションなし)。
+    ///
+    /// 閉じる操作の反応を止めないため、2段に分ける。まず再生を
+    /// 止め (音と映像はこの時点で止まる)、入れ物の状態を閉じた
+    /// 形へ切り替える。再生画面そのものの取り外しは、画面の
+    /// 階層の片付け (画面が離れるときの後片付けと、画面一式の
+    /// 解放) がメイン側でまとめて走るため、次の描画の合間へ
+    /// 回し、閉じる動きや閉じた直後の操作と重ならないように
+    /// する。取り外しの間に別の再生が始まっても、取り外すのは
+    /// 控えた古い入れ物だけ (新しい方には触らない)。
     private func removeSession() {
         isSwipeDismissing = false
         cancelMiniChromeFade()
@@ -431,15 +455,23 @@ final class MiniPlayerOverlayController: NSObject {
         currentPlayer?.miniPlayerPlayStateDidChange = nil
         currentPlayer?.miniPlayerMinimizeRequested = nil
         currentPlayer?.miniPlayerSetMiniAppearance(false)
+        // 再生は閉じた時点で止める (取り外しを後へ回しても、
+        // 音と映像が残らないように)。
+        currentPlayer?.miniPlayerStopForClose()
         currentPlayer = nil
         navigationController = nil
-        navigation.willMove(toParent: nil)
-        navigation.view.removeFromSuperview()
-        navigation.removeFromParent()
         wrapperView.isHidden = true
         wrapperView.alpha = 1
         isMini = false
         host?.setPlayerOverlayExpanded(false)
+        // 画面の取り外しは次の描画の合間へ回す。
+        retiringNavigationControllers.append(navigation)
+        DispatchQueue.main.async { [weak self, navigation] in
+            navigation.willMove(toParent: nil)
+            navigation.view.removeFromSuperview()
+            navigation.removeFromParent()
+            self?.retiringNavigationControllers.removeAll { $0 === navigation }
+        }
     }
 
     // MARK: - 状態の切り替え
