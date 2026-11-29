@@ -4803,6 +4803,19 @@ final class CompactVideoCell: UITableViewCell {
     private var onMylistButtonTap: (() -> Void)?
     private var progressDuration: Double = 0
     private var progressFallbackRatio: Double?
+    // ゴミ箱用の要素 (ゴミ箱の画面だけが出す。他の画面では
+    // 常に隠れたまま)。文言・寸法は大きなカード (VideoCell) の
+    // ゴミ箱の出し方とそろえる。
+    private let trashNoticeLabel = UILabel()
+    private let trashActionRow = UIStackView()
+    private let trashRestoreButton = RippleButton()
+    private let trashDeleteButton = RippleButton()
+    private var onTrashRestore: (() -> Void)?
+    private var onTrashDelete: (() -> Void)?
+    // 選択の印 (大きなカードと同じ位置・寸法)。
+    private let selectionMarkView = UIView()
+    private let selectionCheckView = UIImageView()
+    private var textStackTrailingConstraint: NSLayoutConstraint?
     private var historyProgressObserver: NSObjectProtocol?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -4954,10 +4967,63 @@ final class CompactVideoCell: UITableViewCell {
         textStack.addArrangedSubview(titleLabel)
         textStack.addArrangedSubview(channelRow)
         textStack.addArrangedSubview(metaLabel)
+
+        // ゴミ箱用の案内行と操作の行 (大きなカードと同じ作り)。
+        trashNoticeLabel.font = .scaledSystemFont(ofSize: 11.5)
+        trashNoticeLabel.textColor = AppPalette.error
+        trashNoticeLabel.numberOfLines = 1
+        trashNoticeLabel.lineBreakMode = .byTruncatingTail
+        trashNoticeLabel.isHidden = true
+        trashRestoreButton.setTitle("復元する", for: .normal)
+        trashRestoreButton.setTitleColor(AppPalette.text, for: .normal)
+        trashRestoreButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+        trashRestoreButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        trashRestoreButton.layer.cornerRadius = 4
+        trashRestoreButton.layer.borderWidth = 1
+        trashRestoreButton.layer.borderColor = AppPalette.fieldBorder.cgColor
+        trashRestoreButton.addTarget(self, action: #selector(trashRestoreTapped), for: .touchUpInside)
+        trashDeleteButton.setTitle("完全に削除", for: .normal)
+        trashDeleteButton.setTitleColor(.white, for: .normal)
+        trashDeleteButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+        trashDeleteButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        trashDeleteButton.layer.cornerRadius = 4
+        trashDeleteButton.backgroundColor = AppPalette.error
+        trashDeleteButton.addTarget(self, action: #selector(trashDeleteTapped), for: .touchUpInside)
+        let trashActionSpacer = UIView()
+        trashActionRow.addArrangedSubview(trashActionSpacer)
+        trashActionRow.addArrangedSubview(trashRestoreButton)
+        trashActionRow.addArrangedSubview(trashDeleteButton)
+        trashActionRow.axis = .horizontal
+        trashActionRow.alignment = .center
+        trashActionRow.spacing = 8
+        trashActionRow.isHidden = true
+        textStack.addArrangedSubview(trashNoticeLabel)
+        textStack.addArrangedSubview(trashActionRow)
+        textStack.setCustomSpacing(8, after: trashNoticeLabel)
+
         textStack.axis = .vertical
         textStack.spacing = 3
         textStack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(textStack)
+
+        // 選択の印は丸 (26px)。サムネイルの左上に、角から 8px
+        // 内側へ置く (大きなカード・グリッドと同じ位置)。
+        selectionMarkView.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        selectionMarkView.layer.cornerRadius = 13
+        selectionMarkView.layer.borderWidth = 1.5
+        selectionMarkView.layer.borderColor = UIColor.white.cgColor
+        selectionMarkView.isHidden = true
+        selectionMarkView.isUserInteractionEnabled = false
+        selectionMarkView.translatesAutoresizingMaskIntoConstraints = false
+        selectionCheckView.image = UIImage(
+            systemName: "checkmark",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))?
+            .withTintColor(.white, renderingMode: .alwaysOriginal)
+        selectionCheckView.contentMode = .center
+        selectionCheckView.isHidden = true
+        selectionCheckView.translatesAutoresizingMaskIntoConstraints = false
+        selectionMarkView.addSubview(selectionCheckView)
+        contentView.addSubview(selectionMarkView)
 
         // 「⋮」ボタン (右端の上の方)。
         menuButton.setImage(VideoCell.verticalEllipsisImage, for: .normal)
@@ -4986,6 +5052,9 @@ final class CompactVideoCell: UITableViewCell {
         let durationTrailing = durationBadge.trailingAnchor.constraint(
             equalTo: thumbnailView.trailingAnchor, constant: -4)
         durationBadgeTrailingConstraint = durationTrailing
+        let textTrailing = textStack.trailingAnchor.constraint(
+            equalTo: contentView.trailingAnchor, constant: -40)
+        textStackTrailingConstraint = textTrailing
         NSLayoutConstraint.activate([
             thumbnailView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             thumbnailView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
@@ -5028,7 +5097,7 @@ final class CompactVideoCell: UITableViewCell {
             logoView.heightAnchor.constraint(equalToConstant: 14),
 
             textStack.leadingAnchor.constraint(equalTo: thumbnailView.trailingAnchor, constant: 12),
-            textStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -40),
+            textTrailing,
             textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
             textStack.bottomAnchor.constraint(
                 lessThanOrEqualTo: contentView.bottomAnchor, constant: -12),
@@ -5042,6 +5111,15 @@ final class CompactVideoCell: UITableViewCell {
             mylistButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
             mylistButton.widthAnchor.constraint(equalToConstant: 36),
             mylistButton.heightAnchor.constraint(equalToConstant: 36),
+
+            selectionMarkView.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor, constant: 8),
+            selectionMarkView.topAnchor.constraint(equalTo: thumbnailView.topAnchor, constant: 8),
+            selectionMarkView.widthAnchor.constraint(equalToConstant: 26),
+            selectionMarkView.heightAnchor.constraint(equalToConstant: 26),
+            selectionCheckView.centerXAnchor.constraint(equalTo: selectionMarkView.centerXAnchor),
+            selectionCheckView.centerYAnchor.constraint(equalTo: selectionMarkView.centerYAnchor),
+            selectionCheckView.widthAnchor.constraint(equalToConstant: 16),
+            selectionCheckView.heightAnchor.constraint(equalToConstant: 16),
         ])
     }
 
@@ -5083,7 +5161,47 @@ final class CompactVideoCell: UITableViewCell {
         logoView.isHidden = true
         cardMenuProvider = nil
         onMylistButtonTap = nil
+        trashNoticeLabel.text = nil
+        trashNoticeLabel.isHidden = true
+        trashActionRow.isHidden = true
+        onTrashRestore = nil
+        onTrashDelete = nil
+        selectionMarkView.isHidden = true
+        selectionCheckView.isHidden = true
+        textStackTrailingConstraint?.constant = -40
     }
+
+    /// 複数選択の印を設定する (大きなカードと同じ位置・寸法)。
+    /// active が false のときは印自体を出さない。
+    func configureSelection(active: Bool, selected: Bool) {
+        selectionMarkView.isHidden = !active
+        selectionCheckView.isHidden = !(active && selected)
+        selectionMarkView.backgroundColor = selected
+            ? AppPalette.accent : UIColor.black.withAlphaComponent(0.45)
+        selectionMarkView.layer.borderColor = selected
+            ? AppPalette.accent.cgColor : UIColor.white.cgColor
+    }
+
+    /// ゴミ箱の案内 (あと何日で消えるか) と、復元・完全削除の
+    /// 操作の行を設定する (ゴミ箱の画面だけが呼ぶ)。
+    /// ゴミ箱では右端のボタン列 (「⋮」とマイリスト) を使わない
+    /// ため、本文の右端を画面の端まで広げる。
+    func configureTrash(
+        notice: String?,
+        showsActions: Bool,
+        onRestore: (() -> Void)?,
+        onDelete: (() -> Void)?
+    ) {
+        trashNoticeLabel.text = notice
+        trashNoticeLabel.isHidden = notice == nil
+        trashActionRow.isHidden = !showsActions
+        onTrashRestore = onRestore
+        onTrashDelete = onDelete
+        textStackTrailingConstraint?.constant = -16
+    }
+
+    @objc private func trashRestoreTapped() { onTrashRestore?() }
+    @objc private func trashDeleteTapped() { onTrashDelete?() }
 
     /// 番組の内容を行へ出す。文言と印の出し方は大きなカード
     /// (VideoCell) と同じにする。
