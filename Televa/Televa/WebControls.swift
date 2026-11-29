@@ -338,14 +338,18 @@ class RippleSurfaceView: UIView {
 // MARK: - 再生中の設定パネル
 
 /// 再生画面の中で開く設定パネル (録画・生放送共通)。
-/// Web 版プレイヤーの設定パネルと同じ考え方で、項目名を左、
-/// 現在値やトグルを右に置き、選択肢は値のボタンのメニューから選ぶ。
+/// YouTube の再生中の設定と同じ形で、まず項目の一覧 (項目名を左、
+/// 現在値と進む印を右) を出し、値を選ぶ行を押すとパネルの中身が
+/// その項目の選択肢の一覧に切り替わる。選択肢には現在の選択へ
+/// チェック印が付き、選ぶか頭の戻る印で項目の一覧へ戻る。
+/// 選択肢の材料は、行が持つメニュー (UIMenu) の中身をそのまま使う。
 /// 置き場所 (通常画面では映像の下に固定、全画面では映像への重ね) と
 /// 中身は、使う側の画面が決める。ここは並びと見た目だけを持つ。
 final class PlayerSettingsPanelView: UIView {
     /// 1行の右側の操作の形。
     enum RowControl {
-        /// 現在値を出し、押すとメニューで選ぶ。
+        /// 現在値を出し、行を押すと選択肢の一覧へ進む。選択肢は
+        /// メニューの中身から作る。
         case value(text: String, menu: UIMenu)
         /// トグル。切り替えはその場で知らせる。
         case toggle(isOn: Bool, onChange: (Bool) -> Void)
@@ -366,6 +370,10 @@ final class PlayerSettingsPanelView: UIView {
     /// 閉じるボタンが押されたときの知らせ先。
     var onClose: (() -> Void)?
 
+    /// 中身の高さが変わったときの知らせ先 (選択肢の一覧へ進む・
+    /// 戻ると行数が変わるため)。置き場所側が高さを追随するために使う。
+    var onContentHeightChanged: (() -> Void)?
+
     /// 見出し行と項目行の高さ。標準のスイッチ (UISwitch) が
     /// 本家 (DPlayer) の設定箱の寸法 (見出し行 33pt・項目行 30pt) では
     /// 隣の行にはみ出して詰まって見えたため、手本 (YouTube の再生設定) の
@@ -381,9 +389,18 @@ final class PlayerSettingsPanelView: UIView {
 
     private let titleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
+    /// 選択肢の一覧から項目の一覧へ戻る印 (選択肢の表示中だけ出す)。
+    private let backButton = UIButton(type: .system)
+    /// 見出しの文字の左位置。選択肢の表示中は戻る印の分だけ右へずらす。
+    private var titleLeadingConstraint: NSLayoutConstraint?
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
-    private var valueButtons: [String: UIButton] = [:]
+    private var valueLabels: [String: UILabel] = [:]
+    /// 項目の一覧の材料 (setRows で受け取った控え)。選択肢から
+    /// 戻るときと、選択肢を選んだ後の値の出し直しに使う。
+    private var rows: [Row] = []
+    /// 選択肢を表示中の行。nil なら項目の一覧を出している。
+    private var optionsRow: Row?
     private(set) var rowCount = 0
 
     /// 中身の高さ (見出し + 行の合計)。置き場所側で高さを決めるために使う。
@@ -408,6 +425,16 @@ final class PlayerSettingsPanelView: UIView {
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(closeButton)
+        backButton.setImage(
+            UIImage(systemName: "chevron.left",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)),
+            for: .normal)
+        backButton.tintColor = AppPalette.text
+        backButton.accessibilityLabel = "項目の一覧へ戻る"
+        backButton.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
+        backButton.translatesAutoresizingMaskIntoConstraints = false
+        backButton.isHidden = true
+        addSubview(backButton)
         let headerDivider = UIView()
         headerDivider.backgroundColor = AppPalette.pressed
         headerDivider.translatesAutoresizingMaskIntoConstraints = false
@@ -417,9 +444,18 @@ final class PlayerSettingsPanelView: UIView {
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(stack)
+        let titleLeading = titleLabel.leadingAnchor.constraint(
+            equalTo: leadingAnchor, constant: 16)
+        titleLeadingConstraint = titleLeading
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            titleLeading,
             titleLabel.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.headerHeight / 2),
+            titleLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: closeButton.leadingAnchor, constant: -8),
+            backButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            backButton.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.headerHeight / 2),
+            backButton.widthAnchor.constraint(equalToConstant: Self.headerHeight),
+            backButton.heightAnchor.constraint(equalToConstant: Self.headerHeight),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
             closeButton.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.headerHeight / 2),
             closeButton.widthAnchor.constraint(equalToConstant: Self.headerHeight),
@@ -447,22 +483,86 @@ final class PlayerSettingsPanelView: UIView {
         onClose?()
     }
 
+    @objc private func backTapped() {
+        showList()
+    }
+
     /// 行を丸ごと組み直す。開くときと、操作で状態が変わったときに呼ぶ。
+    /// 選択肢を表示中でも、項目の一覧へ戻してから組み直す。
     func setRows(_ rows: [Row]) {
+        self.rows = rows
+        optionsRow = nil
+        showList()
+    }
+
+    /// 項目の一覧を出す (頭は「設定」に戻し、戻る印は隠す)。
+    private func showList() {
+        optionsRow = nil
+        titleLabel.text = "設定"
+        backButton.isHidden = true
+        titleLeadingConstraint?.constant = 16
+        rebuildStack {
+            for (index, row) in rows.enumerated() {
+                stack.addArrangedSubview(
+                    makeRowView(row, isLast: index == rows.count - 1))
+            }
+        }
+    }
+
+    /// 値を選ぶ行の選択肢の一覧を出す。頭は項目名に替わり、
+    /// 戻る印を出す。選択肢は行のメニューの中身から作り、
+    /// 現在の選択 (state が .on のもの) へチェック印を付ける。
+    private func showOptions(for row: Row) {
+        guard case .value(_, let menu) = row.control else { return }
+        let options = Self.flattenMenu(menu)
+        guard !options.isEmpty else { return }
+        optionsRow = row
+        titleLabel.text = row.title
+        backButton.isHidden = false
+        titleLeadingConstraint?.constant = 48
+        rebuildStack {
+            for (index, action) in options.enumerated() {
+                stack.addArrangedSubview(makeOptionRowView(
+                    action, isLast: index == options.count - 1))
+            }
+        }
+    }
+
+    /// 中身の組み直し共通手続き。行数を数え直し、先頭へ戻して、
+    /// 高さが変わっていたら知らせる。
+    private func rebuildStack(_ build: () -> Void) {
+        let oldHeight = contentHeight
         for arranged in stack.arrangedSubviews {
             stack.removeArrangedSubview(arranged)
             arranged.removeFromSuperview()
         }
-        valueButtons.removeAll()
-        rowCount = rows.count
-        for (index, row) in rows.enumerated() {
-            stack.addArrangedSubview(makeRowView(row, isLast: index == rows.count - 1))
+        valueLabels.removeAll()
+        build()
+        rowCount = stack.arrangedSubviews.count
+        scrollView.setContentOffset(.zero, animated: false)
+        if contentHeight != oldHeight {
+            onContentHeightChanged?()
         }
     }
 
+    /// メニューの中身を選択肢の並びへ平らにする (入れ子のメニューは
+    /// 中身をその場に広げる)。
+    private static func flattenMenu(_ menu: UIMenu) -> [UIAction] {
+        var result: [UIAction] = []
+        for child in menu.children {
+            if let action = child as? UIAction {
+                result.append(action)
+            } else if let submenu = child as? UIMenu {
+                result += flattenMenu(submenu)
+            }
+        }
+        return result
+    }
+
     /// 値の文だけを直す (残り時間で変わる表示など)。
+    /// 項目の一覧を出しているときだけ効く。
     func setValueText(_ key: String, _ text: String) {
-        valueButtons[key]?.setTitle(text, for: .normal)
+        valueLabels[key]?.text = text
     }
 
     private func makeRowView(_ row: Row, isLast: Bool) -> UIView {
@@ -479,27 +579,41 @@ final class PlayerSettingsPanelView: UIView {
             titleLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
         ])
         switch row.control {
-        case .value(let text, let menu):
+        case .value(let text, _):
+            // 現在値と進む印を右に置き、行全体で選択肢の一覧へ進む
+            // (YouTube の再生設定と同じ形)。
+            let valueLabel = UILabel()
+            valueLabel.text = text
+            valueLabel.font = .scaledSystemFont(ofSize: 12)
+            valueLabel.textColor = AppPalette.metaText
+            valueLabel.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(valueLabel)
+            let chevron = UIImageView(image: UIImage(
+                systemName: "chevron.right",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
+            chevron.tintColor = AppPalette.metaText
+            chevron.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(chevron)
             let button = UIButton(type: .system)
-            button.setTitle(text, for: .normal)
-            button.setTitleColor(AppPalette.metaText, for: .normal)
-            button.titleLabel?.font = .scaledSystemFont(ofSize: 12)
-            button.setImage(
-                UIImage(systemName: "chevron.up.chevron.down",
-                        withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)),
-                for: .normal)
-            button.tintColor = AppPalette.metaText
-            button.semanticContentAttribute = .forceRightToLeft
-            button.menu = menu
-            button.showsMenuAsPrimaryAction = true
+            button.accessibilityLabel = row.title
+            button.accessibilityValue = text
+            button.addAction(UIAction { [weak self] _ in
+                self?.showOptions(for: row)
+            }, for: .touchUpInside)
             button.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(button)
             NSLayoutConstraint.activate([
-                button.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
-                button.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-                button.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 12),
+                chevron.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+                chevron.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                valueLabel.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -6),
+                valueLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                valueLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 12),
+                button.topAnchor.constraint(equalTo: container.topAnchor),
+                button.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                button.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             ])
-            valueButtons[row.key] = button
+            valueLabels[row.key] = valueLabel
         case .toggle(let isOn, let onChange):
             let toggle = UISwitch()
             toggle.isOn = isOn
@@ -559,6 +673,83 @@ final class PlayerSettingsPanelView: UIView {
                 button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             ])
         }
+        if !isLast {
+            let divider = UIView()
+            divider.backgroundColor = AppPalette.pressed
+            divider.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(divider)
+            NSLayoutConstraint.activate([
+                divider.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+                divider.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                divider.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                divider.heightAnchor.constraint(equalToConstant: 1),
+            ])
+        }
+        return container
+    }
+
+    /// 選択肢の行。名前を左に置き、現在の選択には右へチェック印を
+    /// 付ける。選んだら、まず項目の一覧へ戻してから選択肢の動作を
+    /// 実行する (動作側が setRows で組み直す場合も、一覧の形で
+    /// 受けられるようにするため)。
+    private func makeOptionRowView(_ action: UIAction, isLast: Bool) -> UIView {
+        let container = UIView()
+        container.heightAnchor.constraint(equalToConstant: Self.rowHeight).isActive = true
+        let titleLabel = UILabel()
+        titleLabel.text = action.title
+        titleLabel.font = .scaledSystemFont(ofSize: 15)
+        titleLabel.textColor = AppPalette.text
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(titleLabel)
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+            titleLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        ])
+        if action.state == .on {
+            let check = UIImageView(image: UIImage(
+                systemName: "checkmark",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+            check.tintColor = AppPalette.text
+            check.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(check)
+            NSLayoutConstraint.activate([
+                check.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+                check.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                titleLabel.trailingAnchor.constraint(
+                    lessThanOrEqualTo: check.leadingAnchor, constant: -12),
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                titleLabel.trailingAnchor.constraint(
+                    lessThanOrEqualTo: container.trailingAnchor, constant: -16),
+            ])
+        }
+        // 選択肢の動作は、行のボタンへそのまま持たせる (押せば
+        // メニューで選んだときと同じ受け口が動く)。先に一覧へ
+        // 戻す動作を足し、実行の順は「戻る → 選んだ動作」にする。
+        let button = UIButton(type: .system)
+        button.accessibilityLabel = action.title
+        if action.state == .on {
+            button.accessibilityTraits.insert(.selected)
+        }
+        button.addAction(UIAction { [weak self] _ in
+            self?.showList()
+        }, for: .touchUpInside)
+        button.addAction(action, for: .touchUpInside)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        if action.attributes.contains(.disabled) {
+            button.isEnabled = false
+            container.alpha = 0.5
+        }
+        container.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.topAnchor.constraint(equalTo: container.topAnchor),
+            button.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            button.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+        ])
         if !isLast {
             let divider = UIView()
             divider.backgroundColor = AppPalette.pressed

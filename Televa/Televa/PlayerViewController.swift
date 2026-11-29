@@ -2298,11 +2298,12 @@ final class PlayerViewController: UIViewController {
         buildUpNextSection()
 
         // 情報欄の縦並び (YouTube の再生画面の順): 知らせ → 番組名 →
-        // 局の並び → 状態行 → ジャンル → 操作のカプセル行 →
-        // パネルのカード → 次に観る。
+        // 局の並び → 操作のカプセル行 → 状態行 → ジャンル →
+        // パネルのカード → 次に観る。操作は番組名の近くへ上げ、
+        // 録画期間・ジャンルなどの詳細はその下に置く。
         let infoStack = UIStackView(arrangedSubviews: [
-            messageLabel, titleRowView, broadcasterRow, statusLabel, genreFlowView,
-            actionScrollView, panelCarousel, upNextContainer,
+            messageLabel, titleRowView, broadcasterRow, actionScrollView,
+            statusLabel, genreFlowView, panelCarousel, upNextContainer,
         ])
         infoStack.axis = .vertical
         infoStack.spacing = 12
@@ -2310,10 +2311,10 @@ final class PlayerViewController: UIViewController {
         infoStack.layoutMargins = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
         infoStack.translatesAutoresizingMaskIntoConstraints = false
         infoStack.setCustomSpacing(12, after: titleRowView)
-        infoStack.setCustomSpacing(4, after: broadcasterRow)
+        infoStack.setCustomSpacing(12, after: broadcasterRow)
+        infoStack.setCustomSpacing(14, after: actionScrollView)
         infoStack.setCustomSpacing(8, after: statusLabel)
         infoStack.setCustomSpacing(14, after: genreFlowView)
-        infoStack.setCustomSpacing(14, after: actionScrollView)
         scrollView.addSubview(infoStack)
 
         // 映像の高さは「幅なりの 16:9」と「情報欄の最低限 (120pt) を残して収まる高さ」の
@@ -2367,6 +2368,15 @@ final class PlayerViewController: UIViewController {
         settingsPanel.isHidden = true
         settingsPanel.clipsToBounds = true
         settingsPanel.onClose = { [weak self] in self?.closeSettingsPanel() }
+        // 選択肢の一覧へ進む・戻ると中身の高さが変わるため、
+        // 開いている間は置き場所の高さを追随させる。
+        settingsPanel.onContentHeightChanged = { [weak self] in
+            guard let self, self.settingsPanelOpen else { return }
+            UIView.animate(withDuration: 0.25) {
+                self.applySettingsPanelPlacement()
+                self.view.layoutIfNeeded()
+            }
+        }
         view.addSubview(settingsPanel)
         let dockedHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
         settingsPanelDockedHeightConstraint = dockedHeight
@@ -5324,10 +5334,10 @@ final class PlayerViewController: UIViewController {
             NSLayoutConstraint.deactivate(infoTopVideoConstraints)
             NSLayoutConstraint.activate(infoTopPanelConstraints)
             // 下寄せのずらしが残っていると浮き箱の位置がずれるため、
-            // 置き方が替わるときは戻す。暗い覆いも消す。
+            // 置き方が替わるときは戻す。暗い覆いは、開いている間だけ
+            // 浮いたカードの後ろに敷く (下の if 側で出し分ける)。
             settingsPanel.transform = .identity
             cropPanel.transform = .identity
-            settingsCoverView.isHidden = true
             settingsCoverView.alpha = 1
             // 中央のカードの形 (角丸 12pt、地は本家の設定箱と同じ
             // 半透明の黒)。クロップの調整パネルも同じ枠に重なる
@@ -5341,7 +5351,16 @@ final class PlayerViewController: UIViewController {
                 settingsPanelOverlayHeightConstraint?.constant =
                     min(panelContentHeight, view.bounds.height * 0.8)
                 NSLayoutConstraint.activate(settingsPanelOverlayConstraints)
+                // 浮いたカードの外側を触ったら閉じられるよう、後ろへ
+                // 暗い覆いを敷く (覆いのタップで閉じる。下寄せと
+                // 同じ受け口)。覆い・設定パネル・クロップの調整
+                // パネルの順に前面へ出す。
+                settingsCoverView.isHidden = false
+                view.bringSubviewToFront(settingsCoverView)
+                view.bringSubviewToFront(settingsPanel)
+                view.bringSubviewToFront(cropPanel)
             } else {
+                settingsCoverView.isHidden = true
                 NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
             }
         } else if settingsPanelUsesBottomPlacement {

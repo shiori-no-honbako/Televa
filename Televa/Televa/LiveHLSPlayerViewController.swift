@@ -122,7 +122,6 @@ final class LiveHLSPlayerViewController: UIViewController {
     private let logoImageView = UIImageView()
     private let channelNumberLabel = UILabel()
     private let infoTitleLabel = UILabel()
-    private let descriptionLabel = UILabel()
     private let statusLabel = UILabel()
     /// チャンネルの塊の2行目に出す NEXT の行 (共通部品
     /// NextProgramRowView。一覧のタイルと流れる条件は同一)。
@@ -274,6 +273,9 @@ final class LiveHLSPlayerViewController: UIViewController {
     private let panelCarousel = PanelCardCarouselView()
     /// 入れ物で開いているパネル (nil は番組情報だけの状態)。
     private var openPanel: PanelTab?
+    /// 説明のパネルを開いているか (パネルのタブとは別に持つ。
+    /// 録画側と同じ扱い)。
+    private var descriptionPanelOpen = false
     /// パネルの入れ物 (映像の下の領域に、番組情報と切り替えて出す)。
     private let panelContainer = PlayerPanelContainerView()
     /// 引き継いだパネルを初回だけ自動で開くための印。
@@ -950,17 +952,18 @@ final class LiveHLSPlayerViewController: UIViewController {
         infoTitleLabel.font = .scaledSystemFont(ofSize: 19, weight: .bold)
         infoTitleLabel.numberOfLines = 0
 
-        // 説明: 12pt、行間 168% 相当。
+        // 説明は情報欄には出さず、番組名のタップで開く (録画側と
+        // 同じ出し方)。説明が無い番組ではタップも付けない
+        // (開く中身が無いため)。
         if let description = channel.program_present?.description, !description.isEmpty {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 12 * 0.68
-            descriptionLabel.attributedText = NSAttributedString(string: description, attributes: [
-                .font: UIFont.scaledSystemFont(ofSize: 12),
-                .foregroundColor: AppPalette.metaText,
-                .paragraphStyle: paragraph,
-            ])
+            infoTitleLabel.isUserInteractionEnabled = true
+            infoTitleLabel.addGestureRecognizer(
+                UITapGestureRecognizer(target: self, action: #selector(openDescriptionPanel)))
+            infoTitleLabel.isAccessibilityElement = true
+            infoTitleLabel.accessibilityTraits = .button
+            infoTitleLabel.accessibilityLabel = channel.program_present?.title
+            infoTitleLabel.accessibilityHint = "説明を開きます"
         }
-        descriptionLabel.numberOfLines = 0
 
         // 勢い・視聴数: 12.5pt。
         var statusParts: [String] = []
@@ -972,16 +975,17 @@ final class LiveHLSPlayerViewController: UIViewController {
         statusLabel.numberOfLines = 0
 
         let infoStack = UIStackView(arrangedSubviews: [
-            messageLabel, infoTitleLabel, broadcasterRow, descriptionLabel,
-            statusLabel,
+            messageLabel, infoTitleLabel, broadcasterRow, statusLabel,
         ])
         infoStack.axis = .vertical
         infoStack.spacing = 12
         infoStack.isLayoutMarginsRelativeArrangement = true
         infoStack.layoutMargins = UIEdgeInsets(top: 16, left: 16, bottom: 24, right: 16)
         infoStack.translatesAutoresizingMaskIntoConstraints = false
-        // 並びは従来の画面と同じ (題名 → 局の並び (NEXT はその
-        // 塊の中) → 説明 → 勢い・視聴数 → カード)。
+        // 並びは録画側と同じ考え方 (題名 → 局の並び (NEXT はその
+        // 塊の中) → 勢い・視聴数 → カード)。情報欄に操作ボタンの
+        // 行は置かない (画質などは設定パネルの中だけ、という
+        // 既存の決まりのまま)。
         infoStack.setCustomSpacing(10, after: infoTitleLabel)
         infoStack.setCustomSpacing(12, after: broadcasterRow)
         infoStack.setCustomSpacing(16, after: statusLabel)
@@ -1062,6 +1066,15 @@ final class LiveHLSPlayerViewController: UIViewController {
         settingsPanel.isHidden = true
         settingsPanel.clipsToBounds = true
         settingsPanel.onClose = { [weak self] in self?.closeSettingsPanel() }
+        // 選択肢の一覧へ進む・戻ると中身の高さが変わるため、
+        // 開いている間は置き場所の高さを追随させる。
+        settingsPanel.onContentHeightChanged = { [weak self] in
+            guard let self, self.settingsPanelOpen else { return }
+            UIView.animate(withDuration: 0.25) {
+                self.applySettingsPanelPlacement()
+                self.view.layoutIfNeeded()
+            }
+        }
         view.addSubview(settingsPanel)
         // 横向きの固定: 映像の下へ付け、番組情報の上端はパネルの下端へ。
         let dockedHeight = settingsPanel.heightAnchor.constraint(equalToConstant: 0)
@@ -1310,12 +1323,71 @@ final class LiveHLSPlayerViewController: UIViewController {
         }
     }
 
+    /// 説明のパネルを開く。番組名と説明の全文を、映像の下の
+    /// 領域を切り替えて出す (録画側と同じ出し方)。横スワイプの
+    /// 行き来の対象ではない (並びを空にする)。
+    @objc private func openDescriptionPanel() {
+        guard !isFullscreen, presentedViewController == nil else { return }
+        guard openPanel == nil, !descriptionPanelOpen else { return }
+        guard let description = channel.program_present?.description,
+              !description.isEmpty else { return }
+        descriptionPanelOpen = true
+        panelContainer.onClose = { [weak self] in self?.closePanelIfNeeded() }
+        panelContainer.setPanelNavigation(titles: [], currentIndex: 0)
+        panelContainer.showContent(
+            title: "説明", contentView: makeDescriptionPanelContent(description: description))
+        panelContainer.isHidden = false
+        scrollView.isHidden = true
+        // リモコンの浮きボタンは、番組情報とチャンネルのパネルの
+        // ときだけ出す決まりのため、説明の間は隠す (閉じれば
+        // closePanelIfNeeded が出し直す)。
+        remoteFloatingButton.isHidden = true
+    }
+
+    /// 説明のパネルの中身 (番組名 → 説明の全文)。録画側の説明と
+    /// 同じ組み立て。
+    private func makeDescriptionPanelContent(description: String) -> UIView {
+        let sheetScrollView = UIScrollView()
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 4, left: 20, bottom: 28, right: 20)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        sheetScrollView.addSubview(stack)
+        let titleLabel = UILabel()
+        titleLabel.text = channel.program_present?.title
+        titleLabel.font = .scaledSystemFont(ofSize: 17, weight: .bold)
+        titleLabel.textColor = AppPalette.text
+        titleLabel.numberOfLines = 0
+        stack.addArrangedSubview(titleLabel)
+        let bodyLabel = UILabel()
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 12 * 0.68
+        bodyLabel.attributedText = NSAttributedString(string: description, attributes: [
+            .font: UIFont.scaledSystemFont(ofSize: 12),
+            .foregroundColor: AppPalette.metaText,
+            .paragraphStyle: paragraph,
+        ])
+        bodyLabel.numberOfLines = 0
+        stack.addArrangedSubview(bodyLabel)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: sheetScrollView.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: sheetScrollView.contentLayoutGuide.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: sheetScrollView.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: sheetScrollView.contentLayoutGuide.trailingAnchor),
+            stack.widthAnchor.constraint(equalTo: sheetScrollView.frameLayoutGuide.widthAnchor),
+        ])
+        return sheetScrollView
+    }
+
     /// 開いているパネルを閉じ、番組情報に戻す。
     private func closePanelIfNeeded() {
         if openPanel == .twitter {
             twitterPanel.setActive(false)
         }
         openPanel = nil
+        descriptionPanelOpen = false
         panelContainer.setPanelNavigation(titles: [], currentIndex: 0)
         panelContainer.clearContent()
         panelContainer.isHidden = true
@@ -2805,7 +2877,8 @@ final class LiveHLSPlayerViewController: UIViewController {
             scrollTopToVideoConstraint?.isActive = true
             settingsPanel.transform = .identity
             cropPanel.transform = .identity
-            settingsCoverView.isHidden = true
+            // 暗い覆いは、開いている間だけ浮いたカードの後ろに敷く
+            // (下の if 側で出し分ける)。
             settingsCoverView.alpha = 1
             settingsPanel.layer.cornerRadius = 12
             settingsPanel.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
@@ -2817,7 +2890,16 @@ final class LiveHLSPlayerViewController: UIViewController {
                 settingsPanelOverlayHeightConstraint?.constant =
                     min(panelContentHeight, view.bounds.height * 0.8)
                 NSLayoutConstraint.activate(settingsPanelOverlayConstraints)
+                // 浮いたカードの外側を触ったら閉じられるよう、後ろへ
+                // 暗い覆いを敷く (覆いのタップで閉じる。下寄せと
+                // 同じ受け口)。覆い・設定パネル・クロップの調整
+                // パネルの順に前面へ出す。
+                settingsCoverView.isHidden = false
+                view.bringSubviewToFront(settingsCoverView)
+                view.bringSubviewToFront(settingsPanel)
+                view.bringSubviewToFront(cropPanel)
             } else {
+                settingsCoverView.isHidden = true
                 NSLayoutConstraint.deactivate(settingsPanelOverlayConstraints)
             }
         } else if settingsPanelUsesBottomPlacement {
@@ -3115,7 +3197,7 @@ final class LiveHLSPlayerViewController: UIViewController {
     /// Twitter のパネルを開いている間は出さない)。データ放送機能が
     /// オフのときは常に出さない。
     private func updateRemoteButtonVisibility() {
-        let showsPanel = openPanel == nil || openPanel == .channel
+        let showsPanel = (openPanel == nil && !descriptionPanelOpen) || openPanel == .channel
         remoteFloatingButton.isHidden =
             !(SettingsStore.shared.dataBroadcastingEnabled && showsPanel)
     }
