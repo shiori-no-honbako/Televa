@@ -3216,12 +3216,20 @@ final class PlayerViewController: UIViewController {
         let heightConstraint = upNextTableView.heightAnchor.constraint(equalToConstant: 0)
         upNextTableHeightConstraint = heightConstraint
         NSLayoutConstraint.activate([
-            headingLabel.topAnchor.constraint(equalTo: upNextContainer.topAnchor, constant: 6),
+            // 見出しの上の空きは、情報エリアの並びの間隔 (12) だけに
+            // する。ここに足し分があると、パネルのカードとの間だけ
+            // 周りより広くなってしまう。
+            headingLabel.topAnchor.constraint(equalTo: upNextContainer.topAnchor),
             headingLabel.leadingAnchor.constraint(equalTo: upNextContainer.leadingAnchor),
             headingLabel.trailingAnchor.constraint(equalTo: upNextContainer.trailingAnchor),
             upNextTableView.topAnchor.constraint(equalTo: headingLabel.bottomAnchor, constant: 8),
-            upNextTableView.leadingAnchor.constraint(equalTo: upNextContainer.leadingAnchor),
-            upNextTableView.trailingAnchor.constraint(equalTo: upNextContainer.trailingAnchor),
+            // 表は左右に8ずつ広げて置く。行のセル (VideoCell) は
+            // カードの左右に8の余白を内側に持つため、そのまま置くと
+            // カードが情報エリアの標準 (左右16) より8内側に入って
+            // しまう。広げた分で相殺し、カードの端をパネルの入り口
+            // カードとそろえる。
+            upNextTableView.leadingAnchor.constraint(equalTo: upNextContainer.leadingAnchor, constant: -8),
+            upNextTableView.trailingAnchor.constraint(equalTo: upNextContainer.trailingAnchor, constant: 8),
             upNextTableView.bottomAnchor.constraint(equalTo: upNextContainer.bottomAnchor),
             heightConstraint,
         ])
@@ -7088,8 +7096,11 @@ extension PlayerViewController: UITableViewDataSource, UITableViewDelegate {
         label.translatesAutoresizingMaskIntoConstraints = false
         headerView.addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 4),
-            label.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -4),
+            // 表を左右に8広げてある分、文字は8内側から始める。
+            // これで小見出しの左端が、見出し・パネルの入り口カードと
+            // 同じ位置 (情報エリアの標準の左右16) にそろう。
+            label.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -8),
             label.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
         ])
         return headerView
