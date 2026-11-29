@@ -4929,3 +4929,510 @@ extension VideoListViewController: TabRootScrollingToTop {
         scrollView.scrollToTopForTabRetap()
     }
 }
+
+/// ライブラリ系の一覧 (マイリスト・視聴履歴・オフライン動画・
+/// シリーズの話数) で使う細い行。YouTube の再生リストの行に
+/// 寄せた形で、左に小さめのサムネイル (16:9)、右に題名 (2行
+/// まで)・局名・日時を並べ、右端に「⋮」を置く。カードの箱には
+/// 入れない。サムネイルには長さの表示と視聴の進み具合の帯、
+/// 状態の印 (録画中など)、未視聴・保護中の印、ダウンロードの
+/// 印を重ねる。録画一覧とゴミ箱の大きなカード (VideoCell) は
+/// 対象外で、そちらには触らない。
+final class CompactVideoCell: UITableViewCell {
+    static let reuseID = "CompactVideoCell"
+
+    /// いま表示している番組の ID。サムネイルの非同期読み込みが、
+    /// 使い回された先の行へ出し間違えないための照合に使う
+    /// (VideoCell と同じ仕組み)。
+    private(set) var thumbnailProgramID: Int?
+
+    private let thumbnailView = UIImageView()
+    private let durationBadge = BadgeLabel()
+    private let statusBadge = BadgeLabel()
+    private let unwatchedBadge = BadgeLabel()
+    private let protectBadge = BadgeLabel()
+    private let progressView = WatchedProgressView()
+    private let offlineBadgeView = UIView()
+    private let offlineBadgeIcon = UIImageView()
+    private let offlineCenterView = UIView()
+    private let offlineCenterRing = CircularProgressView()
+    private let offlineCenterIcon = UIImageView()
+    private let offlineCenterTextLabel = UILabel()
+    private let offlineCenterSubLabel = UILabel()
+    private let logoView = UIImageView()
+    private let titleLabel = UILabel()
+    private let channelLabel = UILabel()
+    private let sizeLabel = UILabel()
+    private let metaLabel = UILabel()
+    private let textStack = UIStackView()
+    private let menuButton = UIButton(type: .system)
+    private let mylistButton = UIButton(type: .system)
+    private let ripple = RippleSurface()
+    private var durationBadgeTrailingConstraint: NSLayoutConstraint?
+    private var cardMenuProvider: (() -> UIMenu?)?
+    private var onMylistButtonTap: (() -> Void)?
+    private var progressDuration: Double = 0
+    private var progressFallbackRatio: Double?
+    private var historyProgressObserver: NSObjectProtocol?
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        selectionStyle = .none
+
+        // サムネイル (左、小さめの 16:9)。
+        thumbnailView.contentMode = .scaleAspectFill
+        thumbnailView.clipsToBounds = true
+        thumbnailView.backgroundColor = AppPalette.placeholder
+        thumbnailView.layer.cornerRadius = 8
+        thumbnailView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(thumbnailView)
+
+        // 長さの表示 (サムネイルの右下)。
+        durationBadge.font = .scaledSystemFont(ofSize: 10, weight: .semibold)
+        durationBadge.textColor = .white
+        durationBadge.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        durationBadge.layer.cornerRadius = 4
+        durationBadge.clipsToBounds = true
+        durationBadge.textInsets = UIEdgeInsets(top: 2, left: 5, bottom: 2, right: 5)
+        durationBadge.translatesAutoresizingMaskIntoConstraints = false
+        thumbnailView.addSubview(durationBadge)
+
+        // 状態の印 (サムネイルの右上)。
+        statusBadge.font = .scaledSystemFont(ofSize: 10, weight: .semibold)
+        statusBadge.textColor = .white
+        statusBadge.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        statusBadge.layer.cornerRadius = 4
+        statusBadge.clipsToBounds = true
+        statusBadge.textInsets = UIEdgeInsets(top: 2, left: 5, bottom: 2, right: 5)
+        statusBadge.isHidden = true
+        statusBadge.translatesAutoresizingMaskIntoConstraints = false
+        thumbnailView.addSubview(statusBadge)
+
+        // 未視聴・保護中の印 (サムネイルの左下に積む)。
+        for (badge, text) in [(unwatchedBadge, "未視聴"), (protectBadge, "保護中")] {
+            badge.font = .scaledSystemFont(ofSize: 10, weight: .semibold)
+            badge.textColor = .white
+            badge.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+            badge.layer.cornerRadius = 4
+            badge.clipsToBounds = true
+            badge.textInsets = UIEdgeInsets(top: 2, left: 5, bottom: 2, right: 5)
+            badge.text = text
+            badge.isHidden = true
+            badge.translatesAutoresizingMaskIntoConstraints = false
+        }
+        let cornerBadges = UIStackView(arrangedSubviews: [protectBadge, unwatchedBadge])
+        cornerBadges.axis = .vertical
+        cornerBadges.alignment = .leading
+        cornerBadges.spacing = 3
+        cornerBadges.translatesAutoresizingMaskIntoConstraints = false
+        thumbnailView.addSubview(cornerBadges)
+
+        // 視聴の進み具合の帯 (サムネイルの下端)。
+        progressView.isHidden = true
+        progressView.translatesAutoresizingMaskIntoConstraints = false
+        thumbnailView.addSubview(progressView)
+        // 視聴履歴の控えが更新されたら、表示中の帯を出し直す
+        // (VideoCell と同じ仕組み)。
+        historyProgressObserver = NotificationCenter.default.addObserver(
+            forName: .watchedHistoryProgressDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.updateProgressBar()
+        }
+
+        // ダウンロード済みの印 (サムネイルの右下の丸)。
+        offlineBadgeView.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        offlineBadgeView.layer.cornerRadius = 10
+        offlineBadgeView.clipsToBounds = true
+        offlineBadgeView.isHidden = true
+        offlineBadgeView.translatesAutoresizingMaskIntoConstraints = false
+        offlineBadgeIcon.image = UIImage(
+            systemName: "arrow.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold))?
+            .withTintColor(.white, renderingMode: .alwaysOriginal)
+        offlineBadgeIcon.contentMode = .center
+        offlineBadgeIcon.translatesAutoresizingMaskIntoConstraints = false
+        offlineBadgeView.addSubview(offlineBadgeIcon)
+        thumbnailView.addSubview(offlineBadgeView)
+
+        // ダウンロード中・変換中の印 (サムネイル中央の輪)。
+        offlineCenterView.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        offlineCenterView.layer.cornerRadius = 22
+        offlineCenterView.clipsToBounds = true
+        offlineCenterView.isHidden = true
+        offlineCenterView.isUserInteractionEnabled = false
+        offlineCenterView.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterRing.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterView.addSubview(offlineCenterRing)
+        offlineCenterIcon.image = UIImage(
+            systemName: "arrow.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))?
+            .withTintColor(.white, renderingMode: .alwaysOriginal)
+        offlineCenterIcon.contentMode = .center
+        offlineCenterIcon.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterTextLabel.font = .scaledSystemFont(ofSize: 11, weight: .bold)
+        offlineCenterTextLabel.textColor = .white
+        offlineCenterTextLabel.textAlignment = .center
+        offlineCenterTextLabel.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterSubLabel.font = .scaledSystemFont(ofSize: 7.5, weight: .bold)
+        offlineCenterSubLabel.textColor = .white
+        offlineCenterSubLabel.textAlignment = .center
+        offlineCenterSubLabel.translatesAutoresizingMaskIntoConstraints = false
+        let centerStack = UIStackView(arrangedSubviews: [
+            offlineCenterIcon, offlineCenterTextLabel, offlineCenterSubLabel])
+        centerStack.axis = .vertical
+        centerStack.alignment = .center
+        centerStack.spacing = 1
+        centerStack.translatesAutoresizingMaskIntoConstraints = false
+        offlineCenterView.addSubview(centerStack)
+        thumbnailView.addSubview(offlineCenterView)
+
+        // 題名 (2行まで)。
+        titleLabel.font = .scaledSystemFont(ofSize: 14, weight: .semibold)
+        titleLabel.textColor = AppPalette.text
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        // 局の行 (ロゴ + 局名、右端に容量)。
+        logoView.contentMode = .scaleAspectFill
+        logoView.clipsToBounds = true
+        logoView.backgroundColor = AppPalette.placeholder
+        logoView.layer.cornerRadius = 4
+        logoView.isHidden = true
+        logoView.translatesAutoresizingMaskIntoConstraints = false
+        channelLabel.font = .scaledSystemFont(ofSize: 12)
+        channelLabel.textColor = AppPalette.metaText
+        channelLabel.numberOfLines = 1
+        channelLabel.lineBreakMode = .byTruncatingTail
+        sizeLabel.font = .scaledSystemFont(ofSize: 11)
+        sizeLabel.textColor = AppPalette.metaText
+        sizeLabel.textAlignment = .right
+        sizeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        channelLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let channelRow = UIStackView(arrangedSubviews: [logoView, channelLabel, sizeLabel])
+        channelRow.axis = .horizontal
+        channelRow.alignment = .center
+        channelRow.spacing = 6
+        channelRow.translatesAutoresizingMaskIntoConstraints = false
+
+        // 日時の行。
+        metaLabel.font = .scaledSystemFont(ofSize: 11.5)
+        metaLabel.textColor = AppPalette.metaText
+        metaLabel.numberOfLines = 1
+        metaLabel.lineBreakMode = .byTruncatingTail
+
+        textStack.addArrangedSubview(titleLabel)
+        textStack.addArrangedSubview(channelRow)
+        textStack.addArrangedSubview(metaLabel)
+        textStack.axis = .vertical
+        textStack.spacing = 3
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(textStack)
+
+        // 「⋮」ボタン (右端の上の方)。
+        menuButton.setImage(VideoCell.verticalEllipsisImage, for: .normal)
+        menuButton.tintColor = AppPalette.metaText
+        menuButton.accessibilityLabel = "番組の操作"
+        menuButton.showsMenuAsPrimaryAction = true
+        menuButton.isHidden = true
+        menuButton.translatesAutoresizingMaskIntoConstraints = false
+        // 中身は押されるたびに作り手から取り直す (大きなカードと同じ)。
+        menuButton.menu = UIMenu(children: [
+            UIDeferredMenuElement.uncached { [weak self] completion in
+                completion(self?.cardMenuProvider?()?.children ?? [])
+            },
+        ])
+        contentView.addSubview(menuButton)
+
+        // マイリストのボタン (右端の下の方)。
+        mylistButton.isHidden = true
+        mylistButton.translatesAutoresizingMaskIntoConstraints = false
+        mylistButton.addTarget(self, action: #selector(mylistButtonTapped), for: .touchUpInside)
+        contentView.addSubview(mylistButton)
+
+        // 波紋の入れ物は行の一番上に重ねる (操作は受けない)。
+        contentView.addSubview(ripple.container)
+
+        let durationTrailing = durationBadge.trailingAnchor.constraint(
+            equalTo: thumbnailView.trailingAnchor, constant: -4)
+        durationBadgeTrailingConstraint = durationTrailing
+        NSLayoutConstraint.activate([
+            thumbnailView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            thumbnailView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            thumbnailView.bottomAnchor.constraint(
+                lessThanOrEqualTo: contentView.bottomAnchor, constant: -12),
+            thumbnailView.widthAnchor.constraint(equalToConstant: 136),
+            thumbnailView.heightAnchor.constraint(equalToConstant: 76.5),
+
+            durationBadge.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -4),
+            durationTrailing,
+            statusBadge.topAnchor.constraint(equalTo: thumbnailView.topAnchor, constant: 4),
+            statusBadge.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor, constant: -4),
+            cornerBadges.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor, constant: 4),
+            cornerBadges.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -6),
+
+            progressView.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor),
+            progressView.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor),
+            progressView.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor),
+            progressView.heightAnchor.constraint(equalToConstant: 3),
+
+            offlineBadgeView.trailingAnchor.constraint(equalTo: thumbnailView.trailingAnchor, constant: -4),
+            offlineBadgeView.bottomAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: -4),
+            offlineBadgeView.widthAnchor.constraint(equalToConstant: 20),
+            offlineBadgeView.heightAnchor.constraint(equalToConstant: 20),
+            offlineBadgeIcon.centerXAnchor.constraint(equalTo: offlineBadgeView.centerXAnchor),
+            offlineBadgeIcon.centerYAnchor.constraint(equalTo: offlineBadgeView.centerYAnchor),
+
+            offlineCenterView.centerXAnchor.constraint(equalTo: thumbnailView.centerXAnchor),
+            offlineCenterView.centerYAnchor.constraint(equalTo: thumbnailView.centerYAnchor),
+            offlineCenterView.widthAnchor.constraint(equalToConstant: 44),
+            offlineCenterView.heightAnchor.constraint(equalToConstant: 44),
+            offlineCenterRing.centerXAnchor.constraint(equalTo: offlineCenterView.centerXAnchor),
+            offlineCenterRing.centerYAnchor.constraint(equalTo: offlineCenterView.centerYAnchor),
+            offlineCenterRing.widthAnchor.constraint(equalToConstant: 40),
+            offlineCenterRing.heightAnchor.constraint(equalToConstant: 40),
+            centerStack.centerXAnchor.constraint(equalTo: offlineCenterView.centerXAnchor),
+            centerStack.centerYAnchor.constraint(equalTo: offlineCenterView.centerYAnchor),
+
+            logoView.widthAnchor.constraint(equalToConstant: 24),
+            logoView.heightAnchor.constraint(equalToConstant: 14),
+
+            textStack.leadingAnchor.constraint(equalTo: thumbnailView.trailingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -40),
+            textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            textStack.bottomAnchor.constraint(
+                lessThanOrEqualTo: contentView.bottomAnchor, constant: -12),
+
+            menuButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
+            menuButton.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
+            menuButton.widthAnchor.constraint(equalToConstant: 36),
+            menuButton.heightAnchor.constraint(equalToConstant: 36),
+
+            mylistButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
+            mylistButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
+            mylistButton.widthAnchor.constraint(equalToConstant: 36),
+            mylistButton.heightAnchor.constraint(equalToConstant: 36),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let historyProgressObserver {
+            NotificationCenter.default.removeObserver(historyProgressObserver)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        ripple.update(bounds: contentView.bounds, cornerRadius: 0)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        guard let touch = touches.first else { return }
+        ripple.startRipple(at: touch.location(in: contentView))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        ripple.endRipple()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        ripple.cancelRipple()
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        thumbnailProgramID = nil
+        thumbnailView.image = nil
+        logoView.image = nil
+        logoView.isHidden = true
+        cardMenuProvider = nil
+        onMylistButtonTap = nil
+    }
+
+    /// 番組の内容を行へ出す。文言と印の出し方は大きなカード
+    /// (VideoCell) と同じにする。
+    func configure(with program: RecordedProgram) {
+        thumbnailProgramID = program.id
+        titleLabel.attributedText = decoratedProgramTitle(
+            program.title, font: titleLabel.font, textColor: AppPalette.text,
+            lineHeightMultiple: 1.3)
+        if let channel = program.channel {
+            if let number = channel.channel_number, !number.isEmpty {
+                channelLabel.text = "Ch: \(number) \(channel.name)"
+            } else {
+                channelLabel.text = channel.name
+            }
+        } else {
+            channelLabel.text = "チャンネル情報なし"
+        }
+        metaLabel.text = TimeFormat.recordingTimeText(
+            start: program.recorded_video.recordingStartDate ?? program.startDate,
+            end: program.recorded_video.recordingEndDate ?? program.endDate,
+            durationSeconds: program.recorded_video.duration
+        )
+        if let fileSizeText = program.recorded_video.fileSizeText {
+            sizeLabel.text = fileSizeText
+            sizeLabel.isHidden = false
+        } else {
+            sizeLabel.text = nil
+            sizeLabel.isHidden = true
+        }
+        if program.isRecording {
+            statusBadge.attributedText = VideoCell.recordingStatusText
+            statusBadge.isHidden = false
+        } else if program.recorded_video.status == "AnalysisFailed" {
+            statusBadge.attributedText = nil
+            statusBadge.text = "メタデータ解析失敗"
+            statusBadge.isHidden = false
+        } else if program.isPartiallyRecorded {
+            statusBadge.attributedText = nil
+            statusBadge.text = "⚠️ 一部のみ録画"
+            statusBadge.isHidden = false
+        } else {
+            statusBadge.isHidden = true
+        }
+        let dimmed = program.isRecording || program.recorded_video.status == "AnalysisFailed"
+        thumbnailView.alpha = dimmed ? 0.65 : 1
+        textStack.alpha = dimmed ? 0.65 : 1
+        durationBadge.text = TimeFormat.hms(program.recorded_video.duration)
+        protectBadge.isHidden = !(AppEdition.protectionEnabled && program.isProtected)
+        unwatchedBadge.isHidden = !program.isUnwatched
+        progressDuration = program.recorded_video.duration
+        progressFallbackRatio = program.watched_ratio
+        updateProgressBar()
+    }
+
+    private func updateProgressBar() {
+        let ratio: Double?
+        if let id = thumbnailProgramID,
+           let historyRatio = WatchedHistoryProgressStore.shared.ratio(
+               videoID: id, duration: progressDuration) {
+            ratio = historyRatio
+        } else {
+            ratio = progressFallbackRatio
+        }
+        if let ratio, ratio > 0 {
+            progressView.ratio = ratio
+            progressView.isHidden = false
+        } else {
+            progressView.isHidden = true
+        }
+    }
+
+    /// ダウンロードの印を設定する (大きなカードと同じ出し方)。
+    /// 済みなら右下に丸い印、途中なら中央に進み具合の輪を出す。
+    /// 済みの印が出るときは、長さの表示を左へ寄せて重なりを避ける。
+    func configureOfflineBadge(downloaded: Bool, phase: OfflineDownloadPhase?) {
+        var showsBadge = false
+        var showsCenter = false
+        offlineCenterIcon.isHidden = true
+        offlineCenterTextLabel.isHidden = true
+        offlineCenterSubLabel.isHidden = true
+        if downloaded {
+            showsBadge = true
+        } else if let phase {
+            switch phase {
+            case .downloading(let fraction):
+                offlineCenterRing.fraction = fraction
+                offlineCenterIcon.isHidden = false
+                showsCenter = true
+            case .converting(let progress):
+                offlineCenterRing.fraction = (progress ?? 0) / 100
+                if let progress {
+                    offlineCenterTextLabel.font = .scaledSystemFont(ofSize: 11, weight: .bold)
+                    offlineCenterTextLabel.text = "\(Int(progress))%"
+                    offlineCenterSubLabel.text = "変換中"
+                    offlineCenterSubLabel.isHidden = false
+                } else {
+                    offlineCenterTextLabel.font = .scaledSystemFont(ofSize: 9, weight: .bold)
+                    offlineCenterTextLabel.text = "変換中"
+                }
+                offlineCenterTextLabel.isHidden = false
+                showsCenter = true
+            case .waitingConversion:
+                offlineCenterRing.fraction = 0
+                offlineCenterIcon.isHidden = false
+                offlineCenterSubLabel.text = "変換待ち"
+                offlineCenterSubLabel.isHidden = false
+                showsCenter = true
+            case .failed:
+                break
+            }
+        }
+        offlineBadgeView.isHidden = !showsBadge
+        offlineCenterView.isHidden = !showsCenter
+        durationBadgeTrailingConstraint?.constant = showsBadge ? -28 : -4
+    }
+
+    /// 「⋮」ボタンと、そのメニューの中身の作り手を設定する。
+    /// 作り手が nil のときはボタンを出さない。
+    func configureCardMenu(_ provider: (() -> UIMenu?)?) {
+        cardMenuProvider = provider
+        menuButton.isHidden = provider == nil
+    }
+
+    /// マイリストのボタンを設定する (大きなカードと同じ出方)。
+    func configureMylistButton(
+        style: VideoCell.MylistButtonStyle?,
+        inMylist: Bool = false,
+        onTap: (() -> Void)? = nil
+    ) {
+        onMylistButtonTap = onTap
+        guard let style else {
+            mylistButton.isHidden = true
+            return
+        }
+        mylistButton.isHidden = false
+        switch style {
+        case .toggle:
+            mylistButton.setImage(
+                inMylist ? Self.mylistCheckImage : Self.mylistPlusImage, for: .normal)
+            mylistButton.tintColor = inMylist ? AppPalette.accent : AppPalette.metaText
+            mylistButton.accessibilityLabel = inMylist
+                ? "マイリストから削除する" : "マイリストに追加する"
+        case .remove(let label):
+            mylistButton.setImage(Self.mylistTrashImage, for: .normal)
+            mylistButton.tintColor = AppPalette.metaText
+            mylistButton.accessibilityLabel = label
+        }
+    }
+
+    @objc private func mylistButtonTapped() {
+        onMylistButtonTap?()
+    }
+
+    func setThumbnail(_ image: UIImage) {
+        thumbnailView.image = image
+    }
+
+    /// 局ロゴを出す。取れなかった局では呼ばれず、文字だけのままになる。
+    func setLogo(_ image: UIImage) {
+        logoView.image = image
+        logoView.isHidden = false
+    }
+
+    /// マイリストのボタンの絵 (大きなカードと同じ絵を 18px に
+    /// そろえて型で出す)。
+    private static func mylistIcon(named name: String) -> UIImage? {
+        guard let base = UIImage(named: name) else { return nil }
+        let target = CGSize(width: 18, height: 18)
+        let scaled = UIGraphicsImageRenderer(size: target).image { _ in
+            let scale = min(target.width / base.size.width, target.height / base.size.height)
+            let size = CGSize(width: base.size.width * scale, height: base.size.height * scale)
+            let origin = CGPoint(
+                x: (target.width - size.width) / 2, y: (target.height - size.height) / 2)
+            base.draw(in: CGRect(origin: origin, size: size))
+        }
+        return scaled.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static let mylistPlusImage = CompactVideoCell.mylistIcon(named: "ic_mylist_plus")
+    private static let mylistCheckImage = CompactVideoCell.mylistIcon(named: "ic_mylist_check")
+    private static let mylistTrashImage = CompactVideoCell.mylistIcon(named: "ic_mylist_trash")
+}

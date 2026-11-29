@@ -44,7 +44,7 @@ final class SeriesDetailViewController: UIViewController, UITableViewDataSource,
 
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.register(VideoCell.self, forCellReuseIdentifier: VideoCell.reuseID)
+        tableView.register(CompactVideoCell.self, forCellReuseIdentifier: CompactVideoCell.reuseID)
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 125
         tableView.backgroundColor = AppPalette.background
@@ -242,16 +242,13 @@ final class SeriesDetailViewController: UIViewController, UITableViewDataSource,
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard let cell = tableView.dequeueReusableCell(
-            withIdentifier: VideoCell.reuseID, for: indexPath) as? VideoCell,
+            withIdentifier: CompactVideoCell.reuseID, for: indexPath) as? CompactVideoCell,
             sections.indices.contains(indexPath.section),
             sections[indexPath.section].programs.indices.contains(indexPath.row) else {
             return UITableViewCell()
         }
         let program = sections[indexPath.section].programs[indexPath.row]
         cell.configure(with: program)
-        // 期間ごとに1枚の面にする。
-        cell.configureGroupPosition(VideoCell.groupPosition(
-            row: indexPath.row, count: sections[indexPath.section].programs.count))
         cell.configureOfflineBadge(
             downloaded: OfflineVideoLibrary.shared.contains(videoID: program.id),
             phase: OfflineDownloadManager.shared.phase(for: program.id))
@@ -467,7 +464,7 @@ final class SeriesDetailViewController: UIViewController, UITableViewDataSource,
 
     private func refreshVisibleMylistButtons() {
         for cell in tableView.visibleCells {
-            guard let videoCell = cell as? VideoCell,
+            guard let videoCell = cell as? CompactVideoCell,
                   let indexPath = tableView.indexPath(for: videoCell),
                   sections.indices.contains(indexPath.section),
                   sections[indexPath.section].programs.indices.contains(indexPath.row) else { continue }
@@ -511,7 +508,7 @@ final class SeriesDetailViewController: UIViewController, UITableViewDataSource,
         return nil
     }
 
-    private func loadThumbnail(for program: RecordedProgram, into cell: VideoCell) {
+    private func loadThumbnail(for program: RecordedProgram, into cell: CompactVideoCell) {
         if let cached = thumbnailCache.object(forKey: NSNumber(value: program.id)) {
             cell.setThumbnail(cached)
             return
@@ -563,7 +560,7 @@ final class SeriesDetailViewController: UIViewController, UITableViewDataSource,
 
     private func applyThumbnail(_ image: UIImage, videoID: Int) {
         guard let indexPath = indexPath(forVideoID: videoID),
-              let cell = tableView.cellForRow(at: indexPath) as? VideoCell,
+              let cell = tableView.cellForRow(at: indexPath) as? CompactVideoCell,
               cell.thumbnailProgramID == videoID else { return }
         cell.setThumbnail(image)
     }
@@ -581,7 +578,7 @@ final class SeriesDetailViewController: UIViewController, UITableViewDataSource,
                 return
             }
             self.logoCache.setObject(image, forKey: channelID as NSString)
-            if let cell = self.tableView.cellForRow(at: indexPath) as? VideoCell,
+            if let cell = self.tableView.cellForRow(at: indexPath) as? CompactVideoCell,
                self.sections.indices.contains(indexPath.section),
                self.sections[indexPath.section].programs.indices.contains(indexPath.row),
                self.sections[indexPath.section].programs[indexPath.row].channel?.id == channelID {

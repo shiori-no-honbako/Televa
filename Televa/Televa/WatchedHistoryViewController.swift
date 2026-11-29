@@ -6,11 +6,11 @@ import UIKit
 /// - 実体は利用者設定の watched_history (Web 版と共通で、世帯で共有される)。
 ///   最後に見た順 (updated_at の新しい順) に並べ、番組情報は ID 指定
 ///   (order=ids) でサーバーから取る。並び替えの選択は出さない。
-/// - 並びは録画一覧と同じカード (VideoCell) で、30件ごとのページ分け、
-///   ページ送りは一覧の上と下の両方に置く (録画一覧と同じ)。
-/// - カードを押すと再生画面へ移る。続きの位置は再生画面側が履歴から取る
+/// - 並びは細い行 (CompactVideoCell) で、30件ごとのページ分け、
+///   ページ送りは一覧の上と下の両方に置く。
+/// - 行を押すと再生画面へ移る。続きの位置は再生画面側が履歴から取る
 ///   ため、この画面では位置を渡さない。
-/// - カードの「⋮」ボタンのメニューに「視聴履歴から削除」を置く
+/// - 行の「⋮」ボタンのメニューに「視聴履歴から削除」を置く
 ///   (Web 版ではカード右端のゴミ箱ボタン。アプリでは録画一覧と同じ
 ///   「⋮」ボタンのメニューに寄せた)。録画一覧と同じ「録画ファイル情報を
 ///   表示」「視聴済みにする」「保護する／外す」(拡張版だけ) も一緒に出す。
@@ -106,7 +106,7 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
 
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.register(VideoCell.self, forCellReuseIdentifier: VideoCell.reuseID)
+        tableView.register(CompactVideoCell.self, forCellReuseIdentifier: CompactVideoCell.reuseID)
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 125
         tableView.backgroundColor = AppPalette.background
@@ -478,12 +478,9 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: VideoCell.reuseID, for: indexPath) as! VideoCell
+        let cell = tableView.dequeueReusableCell(withIdentifier: CompactVideoCell.reuseID, for: indexPath) as! CompactVideoCell
         let program = programs[indexPath.row]
         cell.configure(with: program)
-        // 一覧全体で1枚の面にする (Web 版の組み方)。
-        cell.configureGroupPosition(
-            VideoCell.groupPosition(row: indexPath.row, count: programs.count))
         cell.configureOfflineBadge(
             downloaded: OfflineVideoLibrary.shared.contains(videoID: program.id),
             phase: OfflineDownloadManager.shared.phase(for: program.id))
@@ -522,7 +519,7 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
                 return
             }
             self.logoCache.setObject(image, forKey: channelID as NSString)
-            if let cell = self.tableView.cellForRow(at: indexPath) as? VideoCell,
+            if let cell = self.tableView.cellForRow(at: indexPath) as? CompactVideoCell,
                self.programs.indices.contains(indexPath.row),
                self.programs[indexPath.row].channel?.id == channelID {
                 cell.setLogo(image)
@@ -533,7 +530,7 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
     /// サムネイルをセルへ出す。端末に控えがあれば、その場でこのセルへ
     /// 即座に出す。セルが作り直されても、控えのある番組は仮の絵のままに
     /// ならない。控えが無いときだけサーバーへ取りに行く。
-    private func loadThumbnail(for program: RecordedProgram, into cell: VideoCell) {
+    private func loadThumbnail(for program: RecordedProgram, into cell: CompactVideoCell) {
         if let cached = thumbnailCache.object(forKey: NSNumber(value: program.id)) {
             cell.setThumbnail(cached)
             return
@@ -594,7 +591,7 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
     /// セルが使い回されて別の番組に変わっていたら出さない。
     private func applyThumbnail(_ image: UIImage, videoID: Int) {
         guard let row = thumbnailRow(videoID: videoID),
-              let cell = tableView.cellForRow(at: IndexPath(row: row, section: 0)) as? VideoCell,
+              let cell = tableView.cellForRow(at: IndexPath(row: row, section: 0)) as? CompactVideoCell,
               cell.thumbnailProgramID == videoID else { return }
         cell.setThumbnail(image)
     }
