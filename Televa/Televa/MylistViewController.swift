@@ -64,6 +64,8 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
     private let countLabel = UILabel()
     private let sortButton = RippleButton()
     private let tableView = UITableView(frame: .zero, style: .plain)
+    /// 外したことを知らせる、下端の短い知らせ。
+    private let noticeView = BottomNoticeView()
     /// 末尾の読み足し表示 (読み込み中の印)。テーブルの末尾に付け、
     /// 読み足していないときは高さ 0 で場所を取らない。
     private let loadMoreFooterView = UIView()
@@ -167,6 +169,7 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
                 self.tableView.reloadRows(at: visible, with: .none)
             }
         }
+        noticeView.install(in: view)
     }
 
     /// 見出し帯 (視聴履歴の画面と同じ形)。
@@ -581,6 +584,28 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         programs.count
+    }
+
+    /// 行の横滑りで、マイリストから外す。
+    /// 左へ滑らせると右端から赤い削除の帯 (ゴミ箱の印) が出て、
+    /// 最後まで滑らせるか、出た帯を押すと、その場で外す
+    /// (確認の窓は出さない。YouTube の再生リストと同じ形)。
+    /// 外したら、下端に短い知らせを出す。外す処理自体は、
+    /// カード上のボタンと同じ手順 (removeFromMylist) を使う。
+    func tableView(_ tableView: UITableView,
+                   trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
+        -> UISwipeActionsConfiguration? {
+        guard programs.indices.contains(indexPath.row) else { return nil }
+        let program = programs[indexPath.row]
+        let remove = UIContextualAction(style: .destructive, title: nil) { [weak self] _, _, completion in
+            self?.removeFromMylist(program: program)
+            self?.noticeView.show("マイリストから削除しました")
+            completion(true)
+        }
+        remove.image = UIImage(
+            systemName: "trash",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
+        return UISwipeActionsConfiguration(actions: [remove])
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

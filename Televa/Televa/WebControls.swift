@@ -956,3 +956,67 @@ final class NextProgramRowView: UIView {
         nameLabel.transform = .identity
     }
 }
+
+// MARK: - 下端の短い知らせ
+
+/// 画面の下端に短く出して、少し経ったら消える知らせ。
+/// 生放送一覧の知らせと同じ形 (面の色・角丸 8・余白) を共用部品に
+/// したもの。削除したことを知らせる用途などで使う。
+/// 操作は受けない (下の一覧の操作を妨げない)。
+final class BottomNoticeView: UIView {
+    private let label = UILabel()
+    private var dismissWork: DispatchWorkItem?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = AppPalette.pressed
+        layer.cornerRadius = 8
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.4
+        layer.shadowRadius = 6
+        layer.shadowOffset = CGSize(width: 0, height: 2)
+        alpha = 0
+        isUserInteractionEnabled = false
+        translatesAutoresizingMaskIntoConstraints = false
+        label.font = .scaledSystemFont(ofSize: 14)
+        label.textColor = AppPalette.text
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 持ち主の画面へ、下端 (セーフエリアの上 16pt) に置く。
+    func install(in hostView: UIView) {
+        hostView.addSubview(self)
+        NSLayoutConstraint.activate([
+            centerXAnchor.constraint(equalTo: hostView.centerXAnchor),
+            bottomAnchor.constraint(
+                equalTo: hostView.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            leadingAnchor.constraint(
+                greaterThanOrEqualTo: hostView.leadingAnchor, constant: 24),
+            trailingAnchor.constraint(
+                lessThanOrEqualTo: hostView.trailingAnchor, constant: -24),
+        ])
+    }
+
+    /// 知らせを出して、少し経ったら消す。続けて出されたときは
+    /// 前の分の消去を取り消して、新しい文面に差し替える。
+    func show(_ text: String) {
+        label.text = text
+        dismissWork?.cancel()
+        UIView.animate(withDuration: 0.2) { self.alpha = 1 }
+        let work = DispatchWorkItem { [weak self] in
+            UIView.animate(withDuration: 0.3) { self?.alpha = 0 }
+        }
+        dismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+}

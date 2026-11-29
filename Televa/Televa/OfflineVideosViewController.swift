@@ -13,6 +13,8 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
     private let summaryLabel = UILabel()
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let statusLabel = UILabel()
+    /// 削除したことを知らせる、下端の短い知らせ。
+    private let noticeView = BottomNoticeView()
 
     /// ダウンロード済みの一覧 (ダウンロード日時の新しい順)。
     private var records: [OfflineVideoRecord] = []
@@ -75,6 +77,7 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
         offlineChangeObserver.handler = { [weak self] in
             self?.reload()
         }
+        noticeView.install(in: view)
         reload()
     }
 
@@ -234,32 +237,28 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
     }
 
     /// ダウンロード済みの行の横滑りで削除を出す。
+    /// 左へ滑らせると右端から赤い削除の帯 (ゴミ箱の印) が出て、
+    /// 最後まで滑らせるか、出た帯を押すと、その場で削除する
+    /// (確認の窓は出さない。YouTube の再生リストと同じ形)。
+    /// 削除したら、下端に短い知らせを出す。
     func tableView(_ tableView: UITableView,
                    trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
         -> UISwipeActionsConfiguration? {
         guard indexPath.section == 1, records.indices.contains(indexPath.row) else { return nil }
         let record = records[indexPath.row]
-        let delete = UIContextualAction(style: .destructive, title: "削除") { [weak self] _, _, completion in
-            self?.confirmDelete(record: record)
+        let delete = UIContextualAction(style: .destructive, title: nil) { [weak self] _, _, completion in
+            OfflineVideoLibrary.shared.remove(videoID: record.videoID)
+            self?.reload()
+            self?.noticeView.show("削除しました")
             completion(true)
         }
+        delete.image = UIImage(
+            systemName: "trash",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
         return UISwipeActionsConfiguration(actions: [delete])
     }
 
     // MARK: - 削除
-
-    private func confirmDelete(record: OfflineVideoRecord) {
-        let alert = UIAlertController(
-            title: "削除しますか",
-            message: "「\(record.title)」を端末から削除します。\(FileSizeFormat.text(bytes: record.fileSize)) 空きます。サーバーの録画は消えません。",
-            preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        alert.addAction(UIAlertAction(title: "削除", style: .destructive) { [weak self] _ in
-            OfflineVideoLibrary.shared.remove(videoID: record.videoID)
-            self?.reload()
-        })
-        present(alert, animated: true)
-    }
 
     @objc private func deleteAllTapped() {
         guard !records.isEmpty else { return }

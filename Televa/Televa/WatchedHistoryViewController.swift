@@ -33,6 +33,8 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
     /// 見出し帯。一覧まわりはこの帯の下端に留めて組むため保持する。
     private let headingBar = UIView()
     private let tableView = UITableView(frame: .zero, style: .plain)
+    /// 外したことを知らせる、下端の短い知らせ。
+    private let noticeView = BottomNoticeView()
     /// 末尾の読み足し表示 (読み込み中の印)。テーブルの末尾に付け、
     /// 読み足していないときは高さ 0 で場所を取らない。
     private let loadMoreFooterView = UIView()
@@ -131,6 +133,7 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
                 self.tableView.reloadRows(at: visible, with: .none)
             }
         }
+        noticeView.install(in: view)
     }
 
     /// 見出し帯 (設定まわりの画面と同じ形)。
@@ -789,15 +792,39 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
 
     /// 視聴履歴から1件を外す。成功したら、読み足していた分まで
     /// 取り直して位置を保つ。
-    private func removeFromHistory(program: RecordedProgram) {
+    private func removeFromHistory(program: RecordedProgram, onRemoved: (() -> Void)? = nil) {
         Task { [weak self] in
             guard let self else { return }
             if await WatchedHistorySync.removeEntry(videoID: program.id) {
                 self.reloadHistory(preserveDepth: true)
+                onRemoved?()
             } else {
                 self.showAlert(title: "視聴履歴から削除できませんでした", message: nil)
             }
         }
+    }
+
+    /// 行の横滑りで、視聴履歴から外す。
+    /// 左へ滑らせると右端から赤い削除の帯 (ゴミ箱の印) が出て、
+    /// 最後まで滑らせるか、出た帯を押すと、その場で外す
+    /// (確認の窓は出さない。YouTube の再生リストと同じ形)。
+    /// 外し終えたら、下端に短い知らせを出す。外す処理自体は、
+    /// カード上のボタンと同じ手順 (removeFromHistory) を使う。
+    func tableView(_ tableView: UITableView,
+                   trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
+        -> UISwipeActionsConfiguration? {
+        guard programs.indices.contains(indexPath.row) else { return nil }
+        let program = programs[indexPath.row]
+        let remove = UIContextualAction(style: .destructive, title: nil) { [weak self] _, _, completion in
+            self?.removeFromHistory(program: program) { [weak self] in
+                self?.noticeView.show("視聴履歴から削除しました")
+            }
+            completion(true)
+        }
+        remove.image = UIImage(
+            systemName: "trash",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
+        return UISwipeActionsConfiguration(actions: [remove])
     }
 
     private func showAlert(title: String, message: String?) {
