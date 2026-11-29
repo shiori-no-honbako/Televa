@@ -180,6 +180,15 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 一覧の位置が跳ぶこともない。行でない場所からのタッチは
     /// 受け口に渡さない (shouldReceive) (ゴミ箱と同じ)。
     private let dragSelectionGesture = DragSelectionPanGestureRecognizer()
+    /// グリッド表示側のなぞり選択の受け口。判定は向きを問わない形
+    /// (グリッドは2列で、列をまたぐ動きは横が主体になるため。
+    /// DragSelectionPanGestureRecognizer の
+    /// commitsRegardlessOfDirection を参照)。受け口以外は一覧側と
+    /// 共用し、処理は handleDragSelection で出し分ける。
+    private let gridDragSelectionGesture = DragSelectionPanGestureRecognizer()
+    /// いま なぞり選択を受けている受け口 (一覧側かグリッド側か)。
+    /// 端での自動スクロールが、指の位置を取り直すときに使う。
+    private weak var dragGestureInProgress: DragSelectionPanGestureRecognizer?
     /// この指の動きをなぞり選択として取り込んだかどうか。
     private var dragCommitted = false
     /// 指の位置 (画面全体での座標)。端に近いかの判定に使う。
@@ -573,6 +582,20 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.isHidden = true
         view.addSubview(collectionView)
+        // グリッド表示でも なぞって連続で選べるよう、グリッド側にも
+        // なぞり選択の受け口を付ける (一覧側と同じ作り)。判定は
+        // 向きを問わない形にする (2列をまたぐ動きは横が主体に
+        // なるため)。選択中だけ有効にし、それ以外ではグリッドの
+        // スクロールに触れない。グリッドのスクロールは、受け口が
+        // 失敗するまで始めない (一覧側と同じ)。
+        gridDragSelectionGesture.commitsRegardlessOfDirection = true
+        gridDragSelectionGesture.addTarget(
+            self, action: #selector(handleDragSelection(_:)))
+        gridDragSelectionGesture.delegate = self
+        gridDragSelectionGesture.isEnabled = false
+        collectionView.addGestureRecognizer(gridDragSelectionGesture)
+        collectionView.panGestureRecognizer.require(
+            toFail: gridDragSelectionGesture)
         // フィルタのボタンの置き場所の制約を用意する。有効化は
         // refreshHeadContainer で行う (installHeadContainer から呼ばれる
         // ため、呼ばれる前に用意しておく)。
@@ -2068,14 +2091,21 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// ので、ここに来たものは そのまま なぞり選択として扱える。
     /// 選択中に眺めるためのスクロールは、行でない場所からの
     /// ドラッグと、この端での自動スクロールで行う。
+    ///
+    /// 一覧とグリッドの両方の受け口がこの処理を使う。グリッドでは
+    /// 「行」は番組の並び順の番号として扱い、指が通った範囲の
+    /// カードをまとめて付け外しする (dragGridItem を参照)。
     @objc private func handleDragSelection(_ gesture: DragSelectionPanGestureRecognizer) {
+        // 受け口が付いている側 (一覧かグリッドか) で処理を出し分ける。
+        guard let scrollView = gesture.view as? UIScrollView else { return }
         switch gesture.state {
         case .began:
             guard isSelectionMode, !isBulkRunning, !isLoading else { return }
             // 起点は、指が触れた位置の行 (判定の間に指は少し動いて
             // いるため、受け口に残してある触れた位置を使う)。
-            guard let row = dragRow(at: gesture.startLocation) else { return }
+            guard let row = dragIndex(at: gesture.startLocation, in: scrollView) else { return }
             dragCommitted = true
+            dragGestureInProgress = gesture
             dragAnchorRow = row
             dragSelecting = selectedProgramsByID[programs[row].id] == nil
             dragRangeIDs = []
@@ -2086,7 +2116,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             // 一覧のスクロール側が既に外れているが、別の指で
             // 流れたりしないための用心)。引っ張って更新と、
             // スクロール位置の復元の合わせ直しも、最中は止める。
-            tableView.isScrollEnabled = false
+            scrollView.isScrollEnabled = false
             refreshControl.isEnabled = false
             scrollRestoreTimer?.invalidate()
             scrollRestoreTimer = nil
@@ -2104,7 +2134,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             // いたら、指の動きに合わせて再開する (同じドラッグの
             // 間は、端に入るたびに流れが始まるように)。
             if dragScrollLink == nil { startDragAutoScroll() }
-            if let row = dragRow(at: gesture.location(in: tableView)) {
+            if let row = dragIndex(at: gesture.location(in: scrollView), in: scrollView) {
                 applyDragSelection(toRow: row)
             }
         default:
@@ -2112,18 +2142,20 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         }
     }
 
-    /// なぞり選択を終える。一覧のスクロールと引っ張って更新を
-    /// 元に戻し、途中の控えを片付ける。
+    /// なぞり選択を終える。一覧とグリッドのスクロールと、引っ張って
+    /// 更新を元に戻し、途中の控えを片付ける。
     private func finishDragSelection() {
         dragScrollLink?.invalidate()
         dragScrollLink = nil
         dragAnchorRow = nil
         dragCommitted = false
+        dragGestureInProgress = nil
         dragRangeIDs = []
         dragBaseline = [:]
         dragFingerPoint = nil
         dragAutoScrollDirection = 0
         tableView.isScrollEnabled = true
+        collectionView.isScrollEnabled = true
         refreshControl.isEnabled = true
         bulkBar.isUserInteractionEnabled = true
     }
@@ -2139,18 +2171,26 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         false
     }
 
-    /// なぞり選択の受け口に渡すのは、録画の行の上から始めたタッチ
-    /// だけにする。先頭まわりなど行でない場所から始めたタッチは
-    /// 受け口に渡さないので、選択中でもそちらはそのままスクロール
-    /// になる。検索のシリーズの区切りの行も対象にしない。
+    /// なぞり選択の受け口に渡すのは、録画の行 (グリッドではカード)
+    /// の上から始めたタッチだけにする。先頭まわりなど項目でない
+    /// 場所から始めたタッチは受け口に渡さないので、選択中でも
+    /// そちらはそのままスクロールになる。検索のシリーズの区切りも
+    /// 対象にしない。
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldReceive touch: UITouch
     ) -> Bool {
-        guard gestureRecognizer === dragSelectionGesture else { return true }
-        guard let indexPath = tableView.indexPathForRow(
-            at: touch.location(in: tableView)) else { return false }
-        return indexPath.section == programsSection
+        if gestureRecognizer === dragSelectionGesture {
+            guard let indexPath = tableView.indexPathForRow(
+                at: touch.location(in: tableView)) else { return false }
+            return indexPath.section == programsSection
+        }
+        if gestureRecognizer === gridDragSelectionGesture {
+            guard let indexPath = collectionView.indexPathForItem(
+                at: touch.location(in: collectionView)) else { return false }
+            return indexPath.section == programsSection
+        }
+        return true
     }
 
     /// 画面が破棄されるときも、自動スクロールの刻みを止め残さない。
@@ -2188,12 +2228,14 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 420pt、指が端の外側まで出ればその1.5倍まで速くなる。
     @objc private func stepDragAutoScroll(_ link: CADisplayLink) {
         guard dragAnchorRow != nil else { return }
+        // 流す先は、なぞっている側 (一覧かグリッドか)。
+        guard let gesture = dragGestureInProgress,
+              let scrollView = gesture.view as? UIScrollView else { return }
         // 指の位置は、刻みのたびに受け口から取り直す。指の動きの
         // 通知だけを頼りにすると、通知が止まったときに最後の位置で
         // 固まって、同じドラッグの間は流れが再開しなくなるため。
-        if dragSelectionGesture.state == .began
-            || dragSelectionGesture.state == .changed {
-            dragFingerPoint = dragSelectionGesture.location(in: view)
+        if gesture.state == .began || gesture.state == .changed {
+            dragFingerPoint = gesture.location(in: view)
         }
         guard let finger = dragFingerPoint else { return }
         defer { dragScrollLastTime = link.timestamp }
@@ -2203,8 +2245,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // 上端に置く。指が操作帯の上にあるときは「一番下の端に
         // いる」扱いで、深さが端の幅を超えた分だけ速くなり、
         // 流れは止まらない。
-        let visibleTop = tableView.frame.minY
-        let visibleBottom = tableView.frame.maxY
+        let visibleTop = scrollView.frame.minY
+        let visibleBottom = scrollView.frame.maxY
             - (isSelectionMode ? Self.bulkBarHeight : 0)
         // 端に入った向きは、境目から少し (16pt) 外れるまで保つ。
         // 境目ぎりぎりで指がわずかに揺れるたび、流れが入ったり
@@ -2232,15 +2274,15 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         let delta = CGFloat(dragAutoScrollDirection)
             * Self.dragScrollSpeed(forDepth: depth) * CGFloat(dt)
         guard delta != 0 else { return }
-        let minOffset = -tableView.contentInset.top
+        let minOffset = -scrollView.contentInset.top
         let maxOffset = max(minOffset,
-            tableView.contentSize.height + tableView.contentInset.bottom
-                - tableView.bounds.height)
-        let newY = min(maxOffset, max(minOffset, tableView.contentOffset.y + delta))
-        guard newY != tableView.contentOffset.y else { return }
-        tableView.contentOffset = CGPoint(x: tableView.contentOffset.x, y: newY)
+            scrollView.contentSize.height + scrollView.contentInset.bottom
+                - scrollView.bounds.height)
+        let newY = min(maxOffset, max(minOffset, scrollView.contentOffset.y + delta))
+        guard newY != scrollView.contentOffset.y else { return }
+        scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: newY)
         // 流れた分、止まっている指の下の行が変わるので、範囲を取り直す。
-        if let row = dragRow(at: tableView.convert(finger, from: view)) {
+        if let row = dragIndex(at: scrollView.convert(finger, from: view), in: scrollView) {
             applyDragSelection(toRow: row)
         }
     }
@@ -2256,6 +2298,48 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         }
         let firstRect = tableView.rectForRow(at: IndexPath(row: 0, section: programsSection))
         return point.y < firstRect.minY ? 0 : programs.count - 1
+    }
+
+    /// 指の位置にある項目の番号 (番組の並び順)。受け口が付いている
+    /// 側に合わせて、一覧は dragRow、グリッドは dragGridItem で出す。
+    /// 座標は、それぞれのスクロール側の座標で渡す。
+    private func dragIndex(at point: CGPoint, in scrollView: UIScrollView) -> Int? {
+        if scrollView === collectionView {
+            return dragGridItem(at: point)
+        }
+        return dragRow(at: point)
+    }
+
+    /// グリッド表示で、指の位置にある項目の番号。カードの上に
+    /// あればそのカード、列の間や行の間の隙間・上下の端の外側に
+    /// あるときは一番近いカードに寄せる (端までなぞったときに
+    /// 範囲が端まで届くように)。検索のシリーズの区切りの上に
+    /// あるときは、録画の項目としては扱わない (一覧と同じ)。
+    private func dragGridItem(at point: CGPoint) -> Int? {
+        guard !programs.isEmpty else { return nil }
+        if let indexPath = collectionView.indexPathForItem(at: point) {
+            guard indexPath.section == programsSection else { return nil }
+            return indexPath.item
+        }
+        // 隙間の上では、一番近いカードに寄せる。距離はカードの
+        // 枠から外れた分だけで測る (枠の中は 0)。
+        var bestItem: Int?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for item in programs.indices {
+            guard let attributes = collectionView.layoutAttributesForItem(
+                at: IndexPath(item: item, section: programsSection)) else { continue }
+            let frame = attributes.frame
+            let dx = point.x < frame.minX ? frame.minX - point.x
+                : (point.x > frame.maxX ? point.x - frame.maxX : 0)
+            let dy = point.y < frame.minY ? frame.minY - point.y
+                : (point.y > frame.maxY ? point.y - frame.maxY : 0)
+            let distance = dx * dx + dy * dy
+            if distance < bestDistance {
+                bestDistance = distance
+                bestItem = item
+            }
+        }
+        return bestItem
     }
 
     /// なぞった範囲へ選択の状態を反映する。範囲に入った項目はなぞり
@@ -2282,10 +2366,15 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             } else {
                 selectedProgramsByID[id] = nil
             }
-            if let index = programs.firstIndex(where: { $0.id == id }),
-               let cell = tableView.cellForRow(
-                   at: IndexPath(row: index, section: programsSection)) as? VideoCell {
-                cell.configureSelection(active: true, selected: target)
+            if let index = programs.firstIndex(where: { $0.id == id }) {
+                if let cell = tableView.cellForRow(
+                    at: IndexPath(row: index, section: programsSection)) as? VideoCell {
+                    cell.configureSelection(active: true, selected: target)
+                }
+                if let cell = collectionView.cellForItem(
+                    at: IndexPath(item: index, section: programsSection)) as? VideoGridCell {
+                    cell.configureSelection(active: true, selected: target)
+                }
             }
         }
         dragRangeIDs = newRange
@@ -2509,8 +2598,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             exitSelectionMode()
         } else {
             isSelectionMode = true
-            // なぞり選択の受け口は、選択中だけ有効にする。
+            // なぞり選択の受け口は、選択中だけ有効にする
+            // (一覧側とグリッド側の両方。隠れている側はタッチが
+            // 来ないため、両方有効でも競合しない)。
             dragSelectionGesture.isEnabled = true
+            gridDragSelectionGesture.isEnabled = true
             selectButton.setTitle("選択を終える", for: .normal)
             updateSelectionChrome()
             reloadContent()
@@ -2522,6 +2614,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         guard isSelectionMode else { return }
         isSelectionMode = false
         dragSelectionGesture.isEnabled = false
+        gridDragSelectionGesture.isEnabled = false
         finishDragSelection()
         selectedProgramsByID = [:]
         selectButton.setTitle("選択する", for: .normal)
@@ -3052,18 +3145,15 @@ final class VideoCell: UITableViewCell {
     /// ゴミ箱の操作ボタンを押したときの受け先。再利用時に外す。
     private var onTrashRestore: (() -> Void)?
     private var onTrashDelete: (() -> Void)?
-    /// 複数選択のときにカードの左側に出す選択の印
+    /// 複数選択のときにサムネイルの左上に出す選択の印
     /// (Web 版のチェックボックスに相当)。選択中でないときは隠したまま。
     private let selectionMarkView = UIView()
     private let selectionCheckView = UIImageView()
-    /// サムネイルの左端の制約。選択中は、丸をサムネイルに重ねず
-    /// カードの左側に丸専用の場所を確保するため、その分だけ
-    /// サムネイル (と、それに続く本文) を右へ寄せる。
+    /// サムネイルの左端の制約。この作りではサムネイルはカードの
+    /// 幅いっぱいで、値は常に 0。選択の丸はサムネイルの左上に
+    /// 重ねて出すため、選択中もサムネイルはずらさない
+    /// (configureSelection を参照)。
     private var thumbnailLeadingConstraint: NSLayoutConstraint?
-    /// 丸専用の場所の幅 (丸 26px + 右の間隔 8px)。
-    private static let selectionSlotWidth: CGFloat = 34
-    /// カードの左の余白 (通常時)。
-    private static let cardContentLeading: CGFloat = 9
     /// カードの右側に出す「⋮」ボタン。タップすると、その番組への
     /// 操作のメニューが滑らかに出る (以前の長押しメニューの代わり。
     /// 長押しは、カードが拡大するアニメーションが付くため廃止した)。
@@ -3260,9 +3350,8 @@ final class VideoCell: UITableViewCell {
         textStack.setCustomSpacing(4, after: descriptionLabel)
         textStack.setCustomSpacing(8, after: noticeLabel)
 
-        // 選択の印は丸 (26px)。選択中はサムネイルに重ねず、カードの
-        // 左側に確保した専用の場所に置く (サムネイルはその分だけ
-        // 右へ寄る。configureSelection を参照)。選ばれているときは
+        // 選択の印は丸 (26px)。サムネイルの左上に、角から 8px
+        // 内側へ置く (グリッドのセルと同じ位置)。選ばれているときは
         // アクセント色で塗って白いチェックを出し、そうでないときは
         // 黒の半透明に白い枠だけにする。
         selectionMarkView.backgroundColor = UIColor.black.withAlphaComponent(0.45)
@@ -3300,8 +3389,8 @@ final class VideoCell: UITableViewCell {
         // 行だけ、上の要素との間に 10px 空ける (位置により付け替え)。
         // 行内は録画カード (スマホ縦) の寸法: 左右 9px、上下 8px、
         // サムネイルと本文の間 12px。
-        // サムネイルの左端だけは、選択中に丸専用の場所を空けるため
-        // 付け替えるので、別に持つ。
+        // サムネイルの左端の制約は別に持つ (値は常に 0。選択の丸は
+        // サムネイルに重ねて出すため、選択中も付け替えない)。
         thumbnailLeadingConstraint = thumbnailView.leadingAnchor.constraint(
             equalTo: cardView.leadingAnchor, constant: 0)
         thumbnailLeadingConstraint?.isActive = true
@@ -3353,8 +3442,8 @@ final class VideoCell: UITableViewCell {
             thumbnailView.topAnchor.constraint(equalTo: cardView.topAnchor),
             thumbnailView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
             thumbnailView.heightAnchor.constraint(equalTo: thumbnailView.widthAnchor, multiplier: 9.0 / 16.0),
-            selectionMarkView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 9),
-            selectionMarkView.centerYAnchor.constraint(equalTo: thumbnailView.centerYAnchor),
+            selectionMarkView.leadingAnchor.constraint(equalTo: thumbnailView.leadingAnchor, constant: 8),
+            selectionMarkView.topAnchor.constraint(equalTo: thumbnailView.topAnchor, constant: 8),
             selectionMarkView.widthAnchor.constraint(equalToConstant: 26),
             selectionMarkView.heightAnchor.constraint(equalToConstant: 26),
             selectionCheckView.centerXAnchor.constraint(equalTo: selectionMarkView.centerXAnchor),
@@ -3654,10 +3743,8 @@ final class VideoCell: UITableViewCell {
 
     /// 複数選択の印を設定する (録画一覧とゴミ箱の両方で使う)。
     /// active が false のときは印自体を出さない。
-    /// 選択中は、丸をサムネイルに重ねず、カードの左側に丸専用の
-    /// 場所を確保して、その分サムネイルと本文を右へ寄せる
-    /// (サムネイルの左上の内容や録画中バッジが丸に隠れないように)。
-    /// 選択中でないときは、今までの寸法のまま。
+    /// 丸はサムネイルの左上に重ねて出す (グリッドのセルと同じ
+    /// 位置・余白)。サムネイルや本文の寸法は、選択中でも変えない。
     func configureSelection(active: Bool, selected: Bool) {
         selectionMarkView.isHidden = !active
         selectionCheckView.isHidden = !(active && selected)

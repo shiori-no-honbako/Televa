@@ -30,6 +30,13 @@ import UIKit
 /// そのままスクロールになる。選択中の眺めるためのスクロールは、
 /// その場所からのドラッグと、なぞり選択中の端での自動スクロール
 /// で行う。
+///
+/// グリッド表示では、もう1つの判定の形も使う
+/// (commitsRegardlessOfDirection)。グリッドは2列で、隣の列へ
+/// 移る動きは横が主体になるため、縦の動きで判定すると列を
+/// またいだなぞりが始まらない。グリッドは縦スクロールしか
+/// ないので、横の動きをスクロールへ渡す必要もない。そちらでは
+/// 向きを問わず、指が一定量 (12pt) 動いた時点で取り込む。
 /// 変遷: 当初は「指を少し止めてから動かしたときだけ取り込む」
 /// 形で、普通に押して滑らせる動きでは始まらなかった。次に
 /// 「12pt 動いた時点で一度だけ向きを判定する」形に変えたが、
@@ -50,6 +57,15 @@ final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
     private static let failDistance: CGFloat = 28
     /// 横と見なす、縦の動きに対する横の動きの割合。
     private static let failRatio: CGFloat = 1.5
+    /// 向きを問わず取り込む形 (グリッド用) で、取り込むまでに
+    /// 要る移動量。タップと区別するための最小の動き。
+    private static let commitAnyDirectionDistance: CGFloat = 12
+
+    /// 向きを問わず取り込むかどうか (グリッド表示の受け口だけ
+    /// オンにする)。オンのときは、指が commitAnyDirectionDistance
+    /// 以上動いた時点でなぞり選択として取り込み、向きによる
+    /// 失敗はしない。既定はオフ (一覧表示の判定)。
+    var commitsRegardlessOfDirection = false
 
     /// 指が触れた位置 (受け口の付いている画面での座標)。
     /// 判定で受け口が始まる頃には指が少し動いているため、なぞり
@@ -78,6 +94,16 @@ final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
         let point = touch.location(in: view)
         let dx = point.x - startLocation.x
         let dy = point.y - startLocation.y
+        if commitsRegardlessOfDirection {
+            // グリッド用: 向きを問わず、一定量動いたら取り込む。
+            // 決まらない間は親に渡さず、判定を持ち越す (一覧側と
+            // 同じく、決まらないドラッグをスクロールへ渡さない)。
+            if hypot(dx, dy) >= Self.commitAnyDirectionDistance {
+                decided = true
+                super.touchesMoved(touches, with: event)
+            }
+            return
+        }
         if abs(dy) >= Self.commitVerticalDistance,
            abs(dy) >= abs(dx) * Self.commitRatio {
             // 縦の動きがはっきりした。なぞり選択として取り込む。
@@ -229,6 +255,15 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 一覧の位置が跳ぶこともない。行でない場所からのタッチは
     /// 受け口に渡さない (shouldReceive)。
     private let dragSelectionGesture = DragSelectionPanGestureRecognizer()
+    /// グリッド表示側のなぞり選択の受け口。判定は向きを問わない形
+    /// (グリッドは2列で、列をまたぐ動きは横が主体になるため。
+    /// DragSelectionPanGestureRecognizer の
+    /// commitsRegardlessOfDirection を参照)。受け口以外は一覧側と
+    /// 共用し、処理は handleDragSelection で出し分ける。
+    private let gridDragSelectionGesture = DragSelectionPanGestureRecognizer()
+    /// いま なぞり選択を受けている受け口 (一覧側かグリッド側か)。
+    /// 端での自動スクロールが、指の位置を取り直すときに使う。
+    private weak var dragGestureInProgress: DragSelectionPanGestureRecognizer?
     /// この指の動きをなぞり選択として取り込んだかどうか。
     private var dragCommitted = false
     /// 指の位置 (画面全体での座標)。端に近いかの判定に使う。
@@ -330,7 +365,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
 
         // グリッド表示 (2列)。録画一覧と同じ組み方で、セルは
         // 録画一覧と共用のグリッド用セルを使う。なぞり選択は
-        // 一覧表示のときだけ (グリッドではタップで付け外しする)。
+        // グリッドでも使える (下の受け口の配線を参照)。
         gridLayout.minimumInteritemSpacing = 12
         gridLayout.minimumLineSpacing = 12
         // 左右の余白 (8) と行の間隔 (12) は、一覧表示のカードと
@@ -349,6 +384,19 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.isHidden = true
         view.addSubview(collectionView)
+        // グリッド表示でも なぞって連続で選べるよう、グリッド側にも
+        // なぞり選択の受け口を付ける (録画一覧と同じ作り)。判定は
+        // 向きを問わない形にする。選択中だけ有効にし、それ以外
+        // ではグリッドのスクロールに触れない。グリッドの
+        // スクロールは、受け口が失敗するまで始めない (一覧側と同じ)。
+        gridDragSelectionGesture.commitsRegardlessOfDirection = true
+        gridDragSelectionGesture.addTarget(
+            self, action: #selector(handleDragSelection(_:)))
+        gridDragSelectionGesture.delegate = self
+        gridDragSelectionGesture.isEnabled = false
+        collectionView.addGestureRecognizer(gridDragSelectionGesture)
+        collectionView.panGestureRecognizer.require(
+            toFail: gridDragSelectionGesture)
 
         statusLabel.textAlignment = .center
         statusLabel.textColor = AppPalette.secondaryText
@@ -887,13 +935,16 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 選択中に眺めるためのスクロールは、行でない場所からの
     /// ドラッグと、この端での自動スクロールで行う。
     @objc private func handleDragSelection(_ gesture: DragSelectionPanGestureRecognizer) {
+        // 受け口が付いている側 (一覧かグリッドか) で処理を出し分ける。
+        guard let scrollView = gesture.view as? UIScrollView else { return }
         switch gesture.state {
         case .began:
             guard isSelectionMode, !isBulkRunning, !isLoading else { return }
             // 起点は、指が触れた位置の行 (判定の間に指は少し動いて
             // いるため、受け口に残してある触れた位置を使う)。
-            guard let row = dragRow(at: gesture.startLocation) else { return }
+            guard let row = dragIndex(at: gesture.startLocation, in: scrollView) else { return }
             dragCommitted = true
+            dragGestureInProgress = gesture
             dragAnchorRow = row
             dragSelecting = !selectedIDs.contains(displayItems[row].program.id)
             dragRangeIDs = []
@@ -904,7 +955,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             // 一覧のスクロール側が既に外れているが、別の指で
             // 流れたりしないための用心)。引っ張って更新も、
             // 最中は止める。
-            tableView.isScrollEnabled = false
+            scrollView.isScrollEnabled = false
             refreshControl.isEnabled = false
             // なぞっている間は、操作帯のボタンが指の動きに割り込ま
             // ないよう、操作帯へのタッチを止める。指が操作帯の上に
@@ -919,7 +970,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             // いたら、指の動きに合わせて再開する (同じドラッグの
             // 間は、端に入るたびに流れが始まるように)。
             if dragScrollLink == nil { startDragAutoScroll() }
-            if let row = dragRow(at: gesture.location(in: tableView)) {
+            if let row = dragIndex(at: gesture.location(in: scrollView), in: scrollView) {
                 applyDragSelection(toRow: row)
             }
         default:
@@ -927,18 +978,20 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         }
     }
 
-    /// なぞり選択を終える。一覧のスクロールと引っ張って更新を
-    /// 元に戻し、途中の控えを片付ける。
+    /// なぞり選択を終える。一覧とグリッドのスクロールと、引っ張って
+    /// 更新を元に戻し、途中の控えを片付ける。
     private func finishDragSelection() {
         dragScrollLink?.invalidate()
         dragScrollLink = nil
         dragAnchorRow = nil
         dragCommitted = false
+        dragGestureInProgress = nil
         dragRangeIDs = []
         dragBaseline = [:]
         dragFingerPoint = nil
         dragAutoScrollDirection = 0
         tableView.isScrollEnabled = true
+        collectionView.isScrollEnabled = true
         refreshControl.isEnabled = true
         bulkBar.isUserInteractionEnabled = true
     }
@@ -954,16 +1007,23 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         false
     }
 
-    /// なぞり選択の受け口に渡すのは、項目の行の上から始めたタッチ
-    /// だけにする。見出しなど行でない場所から始めたタッチは受け口に
-    /// 渡さないので、選択中でもそちらはそのままスクロールになる。
+    /// なぞり選択の受け口に渡すのは、項目の行 (グリッドではカード)
+    /// の上から始めたタッチだけにする。見出しなど項目でない場所
+    /// から始めたタッチは受け口に渡さないので、選択中でもそちらは
+    /// そのままスクロールになる。
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
         shouldReceive touch: UITouch
     ) -> Bool {
-        guard gestureRecognizer === dragSelectionGesture else { return true }
-        return tableView.indexPathForRow(
-            at: touch.location(in: tableView)) != nil
+        if gestureRecognizer === dragSelectionGesture {
+            return tableView.indexPathForRow(
+                at: touch.location(in: tableView)) != nil
+        }
+        if gestureRecognizer === gridDragSelectionGesture {
+            return collectionView.indexPathForItem(
+                at: touch.location(in: collectionView)) != nil
+        }
+        return true
     }
 
     /// 画面が破棄されるときも、自動スクロールの刻みを止め残さない。
@@ -1001,12 +1061,14 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 420pt、指が端の外側まで出ればその1.5倍まで速くなる。
     @objc private func stepDragAutoScroll(_ link: CADisplayLink) {
         guard dragAnchorRow != nil else { return }
+        // 流す先は、なぞっている側 (一覧かグリッドか)。
+        guard let gesture = dragGestureInProgress,
+              let scrollView = gesture.view as? UIScrollView else { return }
         // 指の位置は、刻みのたびに受け口から取り直す。指の動きの
         // 通知だけを頼りにすると、通知が止まったときに最後の位置で
         // 固まって、同じドラッグの間は流れが再開しなくなるため。
-        if dragSelectionGesture.state == .began
-            || dragSelectionGesture.state == .changed {
-            dragFingerPoint = dragSelectionGesture.location(in: view)
+        if gesture.state == .began || gesture.state == .changed {
+            dragFingerPoint = gesture.location(in: view)
         }
         guard let finger = dragFingerPoint else { return }
         defer { dragScrollLastTime = link.timestamp }
@@ -1016,8 +1078,8 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         // 上端に置く。指が操作帯の上にあるときは「一番下の端に
         // いる」扱いで、深さが端の幅を超えた分だけ速くなり、
         // 流れは止まらない。
-        let visibleTop = tableView.frame.minY
-        let visibleBottom = tableView.frame.maxY
+        let visibleTop = scrollView.frame.minY
+        let visibleBottom = scrollView.frame.maxY
             - (isSelectionMode ? Self.bulkBarHeight : 0)
         // 端に入った向きは、境目から少し (16pt) 外れるまで保つ。
         // 境目ぎりぎりで指がわずかに揺れるたび、流れが入ったり
@@ -1045,15 +1107,15 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         let delta = CGFloat(dragAutoScrollDirection)
             * Self.dragScrollSpeed(forDepth: depth) * CGFloat(dt)
         guard delta != 0 else { return }
-        let minOffset = -tableView.contentInset.top
+        let minOffset = -scrollView.contentInset.top
         let maxOffset = max(minOffset,
-            tableView.contentSize.height + tableView.contentInset.bottom
-                - tableView.bounds.height)
-        let newY = min(maxOffset, max(minOffset, tableView.contentOffset.y + delta))
-        guard newY != tableView.contentOffset.y else { return }
-        tableView.contentOffset = CGPoint(x: tableView.contentOffset.x, y: newY)
+            scrollView.contentSize.height + scrollView.contentInset.bottom
+                - scrollView.bounds.height)
+        let newY = min(maxOffset, max(minOffset, scrollView.contentOffset.y + delta))
+        guard newY != scrollView.contentOffset.y else { return }
+        scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: newY)
         // 流れた分、止まっている指の下の行が変わるので、範囲を取り直す。
-        if let row = dragRow(at: tableView.convert(finger, from: view)) {
+        if let row = dragIndex(at: scrollView.convert(finger, from: view), in: scrollView) {
             applyDragSelection(toRow: row)
         }
     }
@@ -1067,6 +1129,46 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         }
         let firstRect = tableView.rectForRow(at: IndexPath(row: 0, section: 0))
         return point.y < firstRect.minY ? 0 : displayItems.count - 1
+    }
+
+    /// 指の位置にある項目の番号 (表示の並び順)。受け口が付いている
+    /// 側に合わせて、一覧は dragRow、グリッドは dragGridItem で出す。
+    /// 座標は、それぞれのスクロール側の座標で渡す。
+    private func dragIndex(at point: CGPoint, in scrollView: UIScrollView) -> Int? {
+        if scrollView === collectionView {
+            return dragGridItem(at: point)
+        }
+        return dragRow(at: point)
+    }
+
+    /// グリッド表示で、指の位置にある項目の番号。カードの上に
+    /// あればそのカード、列の間や行の間の隙間・上下の端の外側に
+    /// あるときは一番近いカードに寄せる (端までなぞったときに
+    /// 範囲が端まで届くように)。
+    private func dragGridItem(at point: CGPoint) -> Int? {
+        guard !displayItems.isEmpty else { return nil }
+        if let indexPath = collectionView.indexPathForItem(at: point) {
+            return indexPath.item
+        }
+        // 隙間の上では、一番近いカードに寄せる。距離はカードの
+        // 枠から外れた分だけで測る (枠の中は 0)。
+        var bestItem: Int?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for item in displayItems.indices {
+            guard let attributes = collectionView.layoutAttributesForItem(
+                at: IndexPath(item: item, section: 0)) else { continue }
+            let frame = attributes.frame
+            let dx = point.x < frame.minX ? frame.minX - point.x
+                : (point.x > frame.maxX ? point.x - frame.maxX : 0)
+            let dy = point.y < frame.minY ? frame.minY - point.y
+                : (point.y > frame.maxY ? point.y - frame.maxY : 0)
+            let distance = dx * dx + dy * dy
+            if distance < bestDistance {
+                bestDistance = distance
+                bestItem = item
+            }
+        }
+        return bestItem
     }
 
     /// なぞった範囲へ選択の状態を反映する。範囲に入った項目はなぞり
@@ -1360,8 +1462,11 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             exitSelectionMode()
         } else {
             isSelectionMode = true
-            // なぞり選択の受け口は、選択中だけ有効にする。
+            // なぞり選択の受け口は、選択中だけ有効にする
+            // (一覧側とグリッド側の両方。隠れている側はタッチが
+            // 来ないため、両方有効でも競合しない)。
             dragSelectionGesture.isEnabled = true
+            gridDragSelectionGesture.isEnabled = true
             selectButton.setTitle("選択を終える", for: .normal)
             updateControlsVisibility()
             reloadContent()
@@ -1372,6 +1477,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     private func exitSelectionMode() {
         isSelectionMode = false
         dragSelectionGesture.isEnabled = false
+        gridDragSelectionGesture.isEnabled = false
         finishDragSelection()
         selectedIDs = []
         selectButton.setTitle("選択する", for: .normal)

@@ -311,6 +311,71 @@ final class DragSelectionTests: XCTestCase {
         attachScreenshot("14-ドラッグ選択-斜めで2件選択")
     }
 
+    /// グリッド表示でもドラッグで選べることの確認。グリッドは2列で、
+    /// 仮サーバーの番組2件は同じ段の左右に並ぶ。1件目のカードから
+    /// 2件目のカードへ、横の動きが主体のドラッグで滑らせて、
+    /// 通った2件とも選択されることを確かめる (グリッド側の受け口は
+    /// 向きを問わず取り込む形)。
+    /// 終わったら一覧表示へ戻す (表示の控えは端末に残るため、
+    /// あとのテストへ影響を残さない)。
+    func testGridDragSelectsAcrossCards() throws {
+        let homeTitle = app.staticTexts["スモークテスト番組"]
+        XCTAssertTrue(
+            homeTitle.waitForExistence(timeout: 30),
+            "入口の新着に番組が表示されませんでした")
+        app.buttons["もっと見る"].firstMatch.tap()
+
+        let title1 = app.staticTexts["スモークテスト番組"]
+        let title2 = app.staticTexts["スモークテスト番組2"]
+        XCTAssertTrue(
+            title1.waitForExistence(timeout: 15),
+            "録画一覧に1件目が表示されませんでした")
+        XCTAssertTrue(
+            title2.waitForExistence(timeout: 10),
+            "録画一覧に2件目が表示されませんでした")
+
+        // グリッド表示へ切り替える (既にグリッドのときは切り替え
+        // ボタンの文が逆になるため、そのときは押さない)。
+        let toGridButton = app.buttons["グリッド表示に切り替える"]
+        if toGridButton.waitForExistence(timeout: 5) {
+            toGridButton.tap()
+        }
+        XCTAssertTrue(
+            app.buttons["一覧表示に切り替える"].waitForExistence(timeout: 10),
+            "グリッド表示へ切り替わりませんでした")
+        XCTAssertTrue(
+            title2.waitForExistence(timeout: 10),
+            "グリッド表示に2件目が表示されませんでした")
+        attachScreenshot("15-ドラッグ選択-グリッド")
+
+        // 選択モードに入る。
+        let selectButton = app.buttons["選択する"]
+        XCTAssertTrue(
+            selectButton.waitForExistence(timeout: 10),
+            "「選択する」のピルが表示されませんでした")
+        selectButton.tap()
+        XCTAssertTrue(
+            app.staticTexts["0 件選択中"].waitForExistence(timeout: 10),
+            "選択モードの操作帯が表示されませんでした")
+
+        // 1件目のカードの上から2件目のカードの上まで指を滑らせる。
+        let start = title1.coordinate(
+            withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = title2.coordinate(
+            withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end)
+
+        // 通った2件とも選択される。
+        XCTAssertTrue(
+            app.staticTexts["2 件選択中"].waitForExistence(timeout: 10),
+            "グリッドのドラッグで2件選べませんでした")
+        attachScreenshot("16-ドラッグ選択-グリッドで2件選択")
+
+        // 選択を終えて、一覧表示へ戻す。
+        app.buttons["選択を終える"].tap()
+        app.buttons["一覧表示に切り替える"].tap()
+    }
+
     /// 失敗したときの切り分け用に、節目で画面写真を残す。
     private func attachScreenshot(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
