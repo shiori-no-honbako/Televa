@@ -817,11 +817,15 @@ final class PlayerViewController: UIViewController {
     /// 映像の下の情報欄 (Web 版パネルに相当)。中身が長いときはスクロールする。
     private let scrollView = UIScrollView()
     private let infoTitleLabel = UILabel()
-    /// 番組名の行。番組名のタップで説明のシートを開く (YouTube の
-    /// 再生画面と同じ出し方)。押せる示しは、右端の小さい
-    /// 下向き印だけに留める。
+    /// 番組名の行。番組名のタップで説明を開く (YouTube の再生画面と
+    /// 同じ出し方)。題名の横に印のボタンは置かない (YouTube の実物に
+    /// 合わせ、2026-11-29 に下向き印を外した)。
     private let titleRowView = UIStackView()
-    private let titleChevronView = UIImageView()
+    /// 番組名が2行に収まらないときに、右端を薄く消すためのマスク
+    /// (NEXT の行と同じやり方・同じ度合い)。
+    private let titleFadeMask = CAGradientLayer()
+    /// 題名のはみ出しを最後に判定したときの、題名の幅。
+    private var titleFadeCheckedWidth: CGFloat = -1
     private let logoImageView = UIImageView()
     private let channelLabel = UILabel()
     private let programTimeLabel = UILabel()
@@ -2019,28 +2023,17 @@ final class PlayerViewController: UIViewController {
         infoTitleLabel.attributedText = decoratedProgramTitle(
             program.title, font: infoTitleLabel.font, textColor: AppPalette.text,
             lineHeightMultiple: 1.45)
-        // YouTube の再生画面と同じく、番組名は2行まで (長い題名は
-        // 末尾を省略する)。全文は説明のシートでも出る。
+        // YouTube の再生画面と同じく、番組名は2行まで。収まらない
+        // ときは「…」で省略せず、右端を薄く消して見せる
+        // (updateTitleFade。NEXT の行と同じやり方)。全文は説明でも出る。
         infoTitleLabel.numberOfLines = 2
-        infoTitleLabel.lineBreakMode = .byTruncatingTail
+        infoTitleLabel.lineBreakMode = .byWordWrapping
 
         // 説明は番組名のタップで開く (YouTube の再生画面と同じ
         // 出し方。以前は映像の下に説明カードを常時出していた)。
-        // 押せる示しは、番組名の右端の小さい下向き印だけに
-        // 留める。説明も詳細も無い録画では、印もタップも付けない
-        // (開く中身が無いため)。
-        titleChevronView.image = UIImage(
-            systemName: "chevron.down",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
-        titleChevronView.tintColor = AppPalette.metaText
-        titleChevronView.contentMode = .center
-        titleChevronView.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            titleChevronView.widthAnchor.constraint(equalToConstant: 16),
-            titleChevronView.heightAnchor.constraint(equalToConstant: 24),
-        ])
+        // 題名の横に印は置かない。説明も詳細も無い録画では
+        // タップも付けない (開く中身が無いため)。
         titleRowView.addArrangedSubview(infoTitleLabel)
-        titleRowView.addArrangedSubview(titleChevronView)
         titleRowView.axis = .horizontal
         titleRowView.alignment = .top
         titleRowView.spacing = 8
@@ -2053,8 +2046,6 @@ final class PlayerViewController: UIViewController {
             titleRowView.accessibilityTraits = .button
             titleRowView.accessibilityLabel = program.title
             titleRowView.accessibilityHint = "説明を開きます"
-        } else {
-            titleChevronView.isHidden = true
         }
 
         // 局の並び: ロゴ 44x36 (角丸 3pt) + 「Ch: 番号 局名」14pt + 時刻 12.5pt。
@@ -3055,6 +3046,41 @@ final class PlayerViewController: UIViewController {
     /// 説明のパネルを開く。番組名・説明の全文・詳細の節を、中の
     /// スクロールに並べる。出し方は他のパネルと同じく、映像の下の
     /// 領域の切り替え。
+    /// 番組名のはみ出しに合わせて、右端を薄く消すマスクを付け外し
+    /// する。題名が2行に収まらないときだけ、右端の約 16pt を透明へ
+    /// 向かうグラデーションで消す (「…」の省略記号は使わない。
+    /// NEXT の行のフェードと同じやり方・同じ度合い)。収まって
+    /// いるときはマスクを付けない。判定は題名の幅が変わったとき
+    /// だけ行い、マスクの形は配置のたびに合わせ直す。
+    private func updateTitleFade() {
+        let width = infoTitleLabel.bounds.width
+        guard width > 0 else { return }
+        if width != titleFadeCheckedWidth {
+            titleFadeCheckedWidth = width
+            // 行数の上限を外して測り直し、実際の表示高さと比べる。
+            let savedLines = infoTitleLabel.numberOfLines
+            infoTitleLabel.numberOfLines = 0
+            let fullHeight = infoTitleLabel.sizeThatFits(
+                CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            infoTitleLabel.numberOfLines = savedLines
+            let overflows = fullHeight > infoTitleLabel.bounds.height + 1
+            if overflows, infoTitleLabel.layer.mask == nil {
+                infoTitleLabel.layer.mask = titleFadeMask
+            } else if !overflows, infoTitleLabel.layer.mask != nil {
+                infoTitleLabel.layer.mask = nil
+            }
+        }
+        if infoTitleLabel.layer.mask != nil {
+            titleFadeMask.frame = infoTitleLabel.bounds
+            titleFadeMask.colors = [
+                UIColor.white.cgColor, UIColor.white.cgColor, UIColor.clear.cgColor]
+            titleFadeMask.locations = [
+                0, NSNumber(value: Float(max(0, (width - 16) / width))), 1]
+            titleFadeMask.startPoint = CGPoint(x: 0, y: 0.5)
+            titleFadeMask.endPoint = CGPoint(x: 1, y: 0.5)
+        }
+    }
+
     @objc private func openDescriptionSheet() {
         guard !isFullscreen, !miniPlayerIsMiniAppearance,
               presentedViewController == nil else { return }
@@ -4698,6 +4724,7 @@ final class PlayerViewController: UIViewController {
         if !upNextSections.isEmpty {
             refreshUpNextTableHeight()
         }
+        updateTitleFade()
         // 全画面で設定パネルを開いている間は、高さの上限 (画面の
         // 55%) を画面の大きさに追いつかせる (回転で高さが変わるため)。
         if isFullscreen, settingsPanelOpen,
