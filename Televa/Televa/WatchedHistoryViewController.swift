@@ -151,12 +151,9 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
 
     /// 見出し帯 (設定まわりの画面と同じ形)。
     private func buildHeadingBar() {
-        headingBar.backgroundColor = AppPalette.panel
+        // 見出しは帯の地を敷かず、画面の地 (黒) へそのまま載せる。
+        headingBar.backgroundColor = .clear
         headingBar.translatesAutoresizingMaskIntoConstraints = false
-        headingBar.layer.shadowColor = UIColor.black.cgColor
-        headingBar.layer.shadowOpacity = 0.12
-        headingBar.layer.shadowOffset = CGSize(width: 0, height: 3)
-        headingBar.layer.shadowRadius = 7
         let headingLabel = UILabel()
         headingLabel.text = "視聴履歴"
         headingLabel.font = .scaledSystemFont(ofSize: 22, weight: .semibold)

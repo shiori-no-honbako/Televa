@@ -3336,7 +3336,7 @@ final class LivePlayerViewController: UIViewController {
 
         // 幕: 画面全体に薄くかぶさり、押すとパネルを閉じる (Web 版と同じ)。
         let backdrop = UIView()
-        backdrop.backgroundColor = UIColor(red: 0x1E / 255, green: 0x13 / 255, blue: 0x10 / 255, alpha: 0.5)
+        backdrop.backgroundColor = AppPalette.background.withAlphaComponent(0.5)
         backdrop.isHidden = true
         backdrop.translatesAutoresizingMaskIntoConstraints = false
         backdrop.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(hideRemotePanel)))
@@ -3418,7 +3418,7 @@ final class LivePlayerViewController: UIViewController {
         }
         switch mode {
         case .belowVideo:
-            backdrop.backgroundColor = UIColor(red: 0x1E / 255, green: 0x13 / 255, blue: 0x10 / 255, alpha: 0.5)
+            backdrop.backgroundColor = AppPalette.background.withAlphaComponent(0.5)
             remotePlacementConstraints = [
                 backdrop.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
                 backdrop.leadingAnchor.constraint(equalTo: host.leadingAnchor),

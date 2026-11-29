@@ -187,12 +187,9 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
 
     /// 見出し帯 (視聴履歴の画面と同じ形)。
     private func buildHeadingBar() {
-        headingBar.backgroundColor = AppPalette.panel
+        // 見出しは帯の地を敷かず、画面の地 (黒) へそのまま載せる。
+        headingBar.backgroundColor = .clear
         headingBar.translatesAutoresizingMaskIntoConstraints = false
-        headingBar.layer.shadowColor = UIColor.black.cgColor
-        headingBar.layer.shadowOpacity = 0.12
-        headingBar.layer.shadowOffset = CGSize(width: 0, height: 3)
-        headingBar.layer.shadowRadius = 7
         let headingLabel = UILabel()
         headingLabel.text = "マイリスト"
         headingLabel.font = .scaledSystemFont(ofSize: 22, weight: .semibold)
@@ -242,7 +239,9 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
         sortButton.layer.cornerRadius = 14
         sortButton.layer.borderWidth = 1
         sortButton.layer.borderColor = AppPalette.fieldBorder.cgColor
-        sortButton.showsMenuAsPrimaryAction = true
+        // 並び替えの選択は、下から出る一覧シートで行う
+        // (YouTube の再生リストの並び替えと同じ形)。
+        sortButton.addTarget(self, action: #selector(sortButtonTapped), for: .touchUpInside)
         sortButton.translatesAutoresizingMaskIntoConstraints = false
         sortRowView.addSubview(sortButton)
         sortRowView.translatesAutoresizingMaskIntoConstraints = false
@@ -263,11 +262,20 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
     private func updateSortRow() {
         countLabel.text = total > 0 ? "\(total)件" : ""
         sortButton.setTitle(sortOrder.title, for: .normal)
-        sortButton.menu = UIMenu(children: SortOrder.allCases.map { order in
-            UIAction(title: order.title, state: order == sortOrder ? .on : .off) { [weak self] _ in
-                self?.changeSortOrder(order)
-            }
-        })
+    }
+
+    /// 並び替えボタンを押したら、下から一覧シートを出して
+    /// 選ばせる。現在の選択にはチェック印が付く。
+    @objc private func sortButtonTapped() {
+        let orders = SortOrder.allCases
+        let sheet = OptionSheetViewController(
+            title: "並び替え",
+            options: orders.map { $0.title },
+            selectedIndex: orders.firstIndex(of: sortOrder) ?? 0
+        ) { [weak self] index in
+            self?.changeSortOrder(orders[index])
+        }
+        present(sheet, animated: true)
     }
 
     /// 並び替えの切り替え。変えたら1ページ目から読み直す (Web 版と同じ)。
@@ -768,5 +776,134 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)
+    }
+}
+
+/// 下から出る選択肢の一覧シート (YouTube の再生リストの
+/// 並び替えと同じ形)。現在の選択の左にチェック印が付く。
+/// カードの外側を触ると閉じる。選ぶと閉じてから知らせる。
+final class OptionSheetViewController: UIViewController {
+    private let sheetTitle: String
+    private let options: [String]
+    private let selectedIndex: Int
+    private let onSelect: (Int) -> Void
+    private let cardView = UIView()
+
+    init(title: String, options: [String], selectedIndex: Int,
+         onSelect: @escaping (Int) -> Void) {
+        self.sheetTitle = title
+        self.options = options
+        self.selectedIndex = selectedIndex
+        self.onSelect = onSelect
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        // 背面の暗い部分を触ると閉じる。受け口は背面専用の
+        // ビューにだけ付け、カードの中身のタップと競合させない。
+        let dimView = UIView()
+        dimView.backgroundColor = UIColor.black.withAlphaComponent(0.4)
+        dimView.translatesAutoresizingMaskIntoConstraints = false
+        dimView.addGestureRecognizer(
+            UITapGestureRecognizer(target: self, action: #selector(dismissSheet)))
+        view.addSubview(dimView)
+
+        cardView.backgroundColor = AppPalette.panel
+        cardView.layer.cornerRadius = 12
+        cardView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        cardView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(cardView)
+
+        let titleLabel = UILabel()
+        titleLabel.text = sheetTitle
+        titleLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = AppPalette.text
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(titleLabel)
+
+        let rowsStack = UIStackView()
+        rowsStack.axis = .vertical
+        rowsStack.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(rowsStack)
+        for (index, option) in options.enumerated() {
+            rowsStack.addArrangedSubview(makeRow(index: index, title: option))
+        }
+
+        NSLayoutConstraint.activate([
+            dimView.topAnchor.constraint(equalTo: view.topAnchor),
+            dimView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            dimView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            dimView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            cardView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            cardView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            cardView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            titleLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 16),
+            titleLabel.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
+            titleLabel.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -16),
+            rowsStack.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 8),
+            rowsStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+            rowsStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+            rowsStack.bottomAnchor.constraint(
+                equalTo: cardView.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+        ])
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // カードは下からせり上がる (背面の暗転は遷移側に任せる)。
+        cardView.transform = CGAffineTransform(translationX: 0, y: cardView.bounds.height)
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       options: [.curveEaseOut]) {
+            self.cardView.transform = .identity
+        }
+    }
+
+    private func makeRow(index: Int, title: String) -> UIControl {
+        let row = UIControl()
+        row.tag = index
+        row.addTarget(self, action: #selector(rowTapped(_:)), for: .touchUpInside)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        let checkView = UIImageView(
+            image: index == selectedIndex
+                ? UIImage(systemName: "checkmark")?
+                    .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal)
+                : nil)
+        checkView.contentMode = .center
+        checkView.translatesAutoresizingMaskIntoConstraints = false
+        let label = UILabel()
+        label.text = title
+        label.font = .scaledSystemFont(ofSize: 15)
+        label.textColor = AppPalette.text
+        label.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(checkView)
+        row.addSubview(label)
+        NSLayoutConstraint.activate([
+            row.heightAnchor.constraint(equalToConstant: 52),
+            checkView.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 8),
+            checkView.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            checkView.widthAnchor.constraint(equalToConstant: 32),
+            label.leadingAnchor.constraint(equalTo: checkView.trailingAnchor, constant: 4),
+            label.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -16),
+            label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+        ])
+        return row
+    }
+
+    @objc private func rowTapped(_ sender: UIControl) {
+        let index = sender.tag
+        dismiss(animated: true) { [weak self] in
+            self?.onSelect(index)
+        }
+    }
+
+    @objc private func dismissSheet() {
+        dismiss(animated: true)
     }
 }
