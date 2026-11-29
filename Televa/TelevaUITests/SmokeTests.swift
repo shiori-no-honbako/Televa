@@ -101,16 +101,23 @@ final class SmokeTests: XCTestCase {
     /// 再生位置の表示が 0:00 から進むまで待つ。表示は操作帯の中にあり、
     /// 操作帯が隠れている間は要素として見つからないため、そのときは
     /// 映像をタップして操作帯を出し直す。
+    ///
+    /// 文字の読み取りは、要素の取得 (snapshot) を1回だけにして行う。
+    /// 「あることの確認」と「文字の読み取り」を分けると、実行環境が
+    /// 遅いときに、その間に操作帯が自動で隠れて (3.5秒) 要素が消え、
+    /// 読み取り自体がテストの失敗として記録されてしまう
+    /// (run 46286847603 でこの形で失敗した)。取得に失敗したら、
+    /// 隠れたものとしてタップで出し直す。
     private func waitForPlaybackToAdvance(timeout: TimeInterval) -> Bool {
         let timeLabel = app.descendants(matching: .any)["player.currentTime"]
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if timeLabel.exists {
+            if let snapshot = try? timeLabel.snapshot() {
                 // 時刻表示は「現在時刻 / 全体の長さ」の1つの文字列
                 // (版0.97から)。進んだかどうかは「/」より前の
                 // 現在時刻の部分で見る。
-                let currentPart = timeLabel.label
-                    .components(separatedBy: " / ").first ?? timeLabel.label
+                let currentPart = snapshot.label
+                    .components(separatedBy: " / ").first ?? snapshot.label
                 if currentPart != "0:00" { return true }
             } else {
                 tapVideoArea()
