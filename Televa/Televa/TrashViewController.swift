@@ -828,9 +828,9 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         case .purgeFar:
             return items.sorted { ($0.purgeDate ?? .distantPast) > ($1.purgeDate ?? .distantPast) }
         case .sizeDescending:
-            return items.sorted { ($0.program.file_size ?? 0) > ($1.program.file_size ?? 0) }
+            return items.sorted { ($0.program.recorded_video.file_size ?? 0) > ($1.program.recorded_video.file_size ?? 0) }
         case .sizeAscending:
-            return items.sorted { ($0.program.file_size ?? 0) < ($1.program.file_size ?? 0) }
+            return items.sorted { ($0.program.recorded_video.file_size ?? 0) < ($1.program.recorded_video.file_size ?? 0) }
         }
     }
 
