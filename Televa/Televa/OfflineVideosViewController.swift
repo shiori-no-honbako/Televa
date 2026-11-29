@@ -80,7 +80,17 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        // 見出し帯を自前で出すため、ナビゲーションバーは隠す
+        // (ゴミ箱・マイリスト・視聴履歴と同じ扱い)。これを忘れると、
+        // 題名がナビゲーションバーと見出し帯で二重に出る。
+        navigationController?.setNavigationBarHidden(true, animated: animated)
         reload()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // 隠すのはこの画面の間だけ。遷移先では元に戻す。
+        navigationController?.setNavigationBarHidden(false, animated: animated)
     }
 
     /// 見出し帯 (視聴履歴の画面と同じ形)。右端に「すべて削除」を置く。
