@@ -132,6 +132,8 @@ final class LivePlayerViewController: UIViewController {
     /// 操作帯の出し入れ (録画再生と同じ作り)。
     private var controlsVisible = true
     private var hideTimer: Timer?
+    /// フォアグラウンドへ戻った合図の受け口 (消去タイマーの仕掛け直し用)。
+    private var foregroundObserver: NSObjectProtocol?
     /// 小さい窓へ移る「⌄」ボタン。映像の左上に重ねて出し、操作帯と
     /// 一緒に透明度で出し入れする (録画再生と同じ置き場所・扱い)。
     /// 小さい窓への受け口が無い開き方 (入れ物を介さない押し込み)
@@ -381,6 +383,15 @@ final class LivePlayerViewController: UIViewController {
         commentOverlay.unlimited = SettingsStore.shared.showCommentsUnlimited
         commentOverlay.setDisplayEnabled(SettingsStore.shared.showComments && !audioOnly)
         commentOverlay.start()
+        // フォアグラウンドへ戻ったときも、消去タイマーを仕掛け直す
+        // (ロック画面やコントロールセンターで操作して戻った場合は、
+        // 画面の出入りの合図が来ないため。録画再生と同じ)。
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.scheduleHideControls()
+        }
         startStream()
         // 実況コメントの接続は、画面が開ききってから始める
         // (startCommentSession は viewDidAppear 側。開く処理の最中に
@@ -432,6 +443,9 @@ final class LivePlayerViewController: UIViewController {
         // 同じ)。チャンネル名は下の番組情報にも出ているため重複に
         // なる。戻る・小さくする手段は、映像の左上の「⌄」にそろえる。
         navigationController?.setNavigationBarHidden(true, animated: animated)
+        // 別の画面から戻ってきたとき用に、消去タイマーを仕掛け直す
+        // (録画再生と同じ。再生中でなければ判定で仕掛けられない)。
+        scheduleHideControls()
         // 設定でデータ放送機能のオン/オフが変わっていたら、入り口の
         // 出し分けと実行中の重ね合わせに反映する。
         refreshDataBroadcastAvailability()
@@ -2085,6 +2099,9 @@ final class LivePlayerViewController: UIViewController {
 
     deinit {
         clockTimer?.invalidate()
+        if let foregroundObserver {
+            NotificationCenter.default.removeObserver(foregroundObserver)
+        }
     }
 
     /// 時計の表示を今の状態に合わせる (1秒ごとにタイマーから呼ぶ)。
@@ -3958,6 +3975,11 @@ extension LivePlayerViewController: VLCMediaPlayerDelegate {
             } else if self.vlcPlayer?.state == .playing {
                 // 再生が始まったので、開始の見張りは止める。
                 self.didStartPlaying = true
+                // 再生が実際に始まった合図で、消去タイマーを必ず
+                // 仕掛ける (録画再生と同じ。開いた直後は画面の
+                // 出入りの時点ではまだ再生が始まっておらず、仕掛け
+                // られないままになるため)。
+                self.scheduleHideControls()
                 self.startWatchdog?.invalidate()
                 self.startWatchdog = nil
                 if self.messageLabel.text == "再生を開始できませんでした。" {

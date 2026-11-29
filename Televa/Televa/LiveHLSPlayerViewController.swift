@@ -172,6 +172,8 @@ final class LiveHLSPlayerViewController: UIViewController {
     /// 再生中はしばらく触らなければ自動で消す (従来の画面と同じ)。
     private var controlsVisible = true
     private var hideControlsTimer: Timer?
+    /// フォアグラウンドへ戻った合図の受け口 (消去タイマーの仕掛け直し用)。
+    private var foregroundObserver: NSObjectProtocol?
 
     // MARK: - 全画面 (この画面の中の状態)
 
@@ -388,6 +390,9 @@ final class LiveHLSPlayerViewController: UIViewController {
         clockTimer?.invalidate()
         keepAliveTimer?.invalidate()
         hideControlsTimer?.invalidate()
+        if let foregroundObserver {
+            NotificationCenter.default.removeObserver(foregroundObserver)
+        }
         itemStatusObservation?.invalidate()
         timeControlObservation?.invalidate()
         commentSession?.stop()
@@ -401,6 +406,9 @@ final class LiveHLSPlayerViewController: UIViewController {
         // 出ているため重複になる。戻る・小さくする手段は、映像の
         // 左上の「⌄」にそろえる。
         navigationController?.setNavigationBarHidden(true, animated: animated)
+        // 別の画面から戻ってきたとき用に、消去タイマーを仕掛け直す
+        // (再生中でなければ判定で仕掛けられない)。
+        scheduleHideControls()
         // 字幕の出し分けを、設定の変更に追いつかせる。
         applyCaptionDisplayState()
         // データ放送の入り口の出し分けを、設定の変更に追いつかせる。
@@ -535,6 +543,15 @@ final class LiveHLSPlayerViewController: UIViewController {
         commentOverlay.unlimited = SettingsStore.shared.showCommentsUnlimited
         commentOverlay.setDisplayEnabled(SettingsStore.shared.showComments)
         commentOverlay.start()
+        // フォアグラウンドへ戻ったときも、消去タイマーを仕掛け直す
+        // (ロック画面やコントロールセンターで操作して戻った場合は、
+        // 画面の出入りの合図が来ないため。従来の画面と同じ)。
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.scheduleHideControls()
+        }
         startPlayback()
     }
 

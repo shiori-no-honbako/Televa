@@ -898,6 +898,8 @@ final class PlayerViewController: UIViewController {
     /// 操作帯の出し入れ (Web 版と同じく、再生中はしばらく触らなければ消える)。
     private var controlsVisible = true
     private var hideTimer: Timer?
+    /// フォアグラウンドへ戻った合図の受け口 (消去タイマーの仕掛け直し用)。
+    private var foregroundObserver: NSObjectProtocol?
     /// 操作帯の並び (映像の下辺)。盛り上がりの帯を差し込むために控えを持つ。
     private let controlsStackView = UIStackView()
     /// 操作帯の高さの決まり。盛り上がりの帯を差し込んだときに広げる。
@@ -1054,6 +1056,16 @@ final class PlayerViewController: UIViewController {
         }
         setupFastSeek()
         setupHighlightReel()
+        // フォアグラウンドへ戻ったときも、消去タイマーを仕掛け直す
+        // (ロック画面やコントロールセンターで操作して戻った場合は、
+        // 画面の出入りの合図が来ないため。再生中でなければ
+        // scheduleHideControls 側の判定で仕掛けられない)。
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.scheduleHideControls()
+        }
         // 録画中の番組は追いかけ再生として、先端追従を効かせる。
         chaseFollowActive = recordingInProgress
         beginNowPlaying()
@@ -4249,6 +4261,12 @@ final class PlayerViewController: UIViewController {
                 // 残っていたら消す (VLCKit 経路の扱いに揃える)。
                 if newPlayer.timeControlStatus == .playing {
                     self.playbackDidStart = true
+                    // 再生が実際に始まった合図で、消去タイマーを必ず
+                    // 仕掛ける。開いた直後は、画面の出入りや操作の
+                    // 時点ではまだ再生が始まっておらず、再生中判定で
+                    // 仕掛けられないままになるため、ここが要る。
+                    // 外部機器の操作で再生が戻ったときも同じ合図で拾う。
+                    self.scheduleHideControls()
                     if let pendingSeek = self.pendingPreStartSeek {
                         self.pendingPreStartSeek = nil
                         // fMP4 経路の試みでは、進み具合の判定の基準を
@@ -4760,6 +4778,9 @@ final class PlayerViewController: UIViewController {
 
     deinit {
         clockTimer?.invalidate()
+        if let foregroundObserver {
+            NotificationCenter.default.removeObserver(foregroundObserver)
+        }
     }
 
     /// 時計の表示を今の状態に合わせる (1秒ごとにタイマーから呼ぶ)。
@@ -6306,6 +6327,7 @@ final class PlayerViewController: UIViewController {
             },
             seekTo: { [weak self] position in
                 self?.seek(to: position)
+                self?.scheduleHideControls()
             },
             // 車のナビやイヤホンの「次へ／前へ」は、画面のチャプター移動ボタンと同じ処理へつなぐ。
             // チャプターが無い録画ではボタンも押せないので、その場合は受け付けない。
@@ -6930,6 +6952,11 @@ extension PlayerViewController: VLCMediaPlayerDelegate {
             if vlcPlayer.state == .playing {
                 self.vlcDidStartPlaying = true
                 self.playbackDidStart = true
+                // 再生が実際に始まった合図で、消去タイマーを必ず
+                // 仕掛ける (AVPlayer 経路の再生状態の観測と同じ。
+                // シークの最中に再生判定が落ちて仕掛け直しに失敗
+                // しても、再生へ戻ったこの合図で仕掛け直される)。
+                self.scheduleHideControls()
                 self.vlcResumeAfterSeek = false
                 self.vlcStartWatchdog?.invalidate()
                 self.vlcStartWatchdog = nil
