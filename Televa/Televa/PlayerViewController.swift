@@ -3204,6 +3204,11 @@ final class PlayerViewController: UIViewController {
 
         upNextTableView.backgroundColor = AppPalette.background
         upNextTableView.separatorStyle = .none
+        // iOS 15 以降の既定では、セクション見出しの上に 22pt の余分な空きが付く
+        // (録画一覧の表でも同じ理由で 0 にしている)。「次に観る」では段が 1 つしか
+        // 無いときにその空きだけが残って見えるので、ここでも 0 にそろえる。
+        // 段が無い場合はセクション自体を作らないため、場所は残らない。
+        upNextTableView.sectionHeaderTopPadding = 0
         upNextTableView.rowHeight = UITableView.automaticDimension
         upNextTableView.estimatedRowHeight = 96
         upNextTableView.isScrollEnabled = false
