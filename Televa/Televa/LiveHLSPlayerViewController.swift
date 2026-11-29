@@ -237,10 +237,11 @@ final class LiveHLSPlayerViewController: UIViewController {
     private var selectedPanelTab: PanelTab = .program
     /// この画面に実物があるタブ (並び順は従来の画面と同じ)。
     private var availablePanelTabs: [PanelTab] { [.program, .channel, .comment, .twitter] }
-    /// 番組情報 (土台) の下に並べるカード。
-    private let channelCard = UIView()
-    private let commentCard = UIView()
-    private let twitterCard = UIView()
+    /// 番組情報 (土台) の下に置く、パネルの入り口のカード
+    /// (チャンネル/コメント/Twitter を1枚にまとめ、横スワイプで
+    /// 切り替える。PanelCardCarouselView)。押すと、そのパネルが
+    /// 映像の下の領域で開く。
+    private let panelCarousel = PanelCardCarouselView()
     /// 入れ物で開いているパネル (nil は番組情報だけの状態)。
     private var openPanel: PanelTab?
     /// パネルの入れ物 (映像の下の領域に、番組情報と切り替えて出す)。
@@ -930,21 +931,9 @@ final class LiveHLSPlayerViewController: UIViewController {
         twitterPanel.onNotice = { [weak self] text in
             self?.messageLabel.text = text
         }
-        // 番組情報 (土台) の末尾に、3つのカードを並べる。
-        buildPanelCard(channelCard, title: "チャンネル",
-                       subText: "局の一覧から切り替え",
-                       action: #selector(openChannelPanel))
-        buildPanelCard(commentCard, title: "コメント",
-                       subText: "実況コメントの表示と投稿",
-                       action: #selector(openCommentPanel))
-        buildPanelCard(twitterCard, title: "Twitter",
-                       subText: "投稿とタイムライン",
-                       action: #selector(openTwitterPanel))
-        infoStack.addArrangedSubview(channelCard)
-        infoStack.addArrangedSubview(commentCard)
-        infoStack.addArrangedSubview(twitterCard)
-        infoStack.setCustomSpacing(16, after: channelCard)
-        infoStack.setCustomSpacing(16, after: commentCard)
+        // 番組情報 (土台) の末尾に、パネルの入り口のカードを置く。
+        buildPanelCarousel()
+        infoStack.addArrangedSubview(panelCarousel)
 
         // MARK: データ放送の入り口 (リモコンの浮きボタンとパネル)
         // 浮きボタンは情報欄の右下に浮かせる (従来の画面と同じ:
@@ -1094,54 +1083,42 @@ final class LiveHLSPlayerViewController: UIViewController {
 
     // MARK: - パネルのカードと入れ物 (チャンネル/コメント/Twitter)
 
-    /// 番組情報の下に並べるカードを作る (従来の画面と同じ形:
-    /// 地は panel、角丸 12、題名 15pt + 右端の ›、下に補助の行)。
-    private func buildPanelCard(_ card: UIView, title: String, subText: String,
-                                action: Selector) {
-        card.backgroundColor = AppPalette.panel
-        card.layer.cornerRadius = 12
-        card.clipsToBounds = true
-        let titleLabel = UILabel()
-        titleLabel.text = title
-        titleLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
-        titleLabel.textColor = AppPalette.text
-        let chevron = UIImageView(image: UIImage(
-            systemName: "chevron.right",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
-        chevron.tintColor = AppPalette.metaText
-        chevron.contentMode = .scaleAspectFit
-        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), chevron])
-        header.axis = .horizontal
-        header.spacing = 6
-        header.alignment = .center
-        let subLabel = UILabel()
-        subLabel.text = subText
-        subLabel.font = .scaledSystemFont(ofSize: 13)
-        subLabel.textColor = AppPalette.metaText
-        subLabel.numberOfLines = 1
-        let stack = UIStackView(arrangedSubviews: [header, subLabel])
-        stack.axis = .vertical
-        stack.spacing = 6
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        stack.isUserInteractionEnabled = false
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-        ])
-        card.addGestureRecognizer(UITapGestureRecognizer(target: self, action: action))
-        card.isAccessibilityElement = true
-        card.accessibilityTraits = .button
-        card.accessibilityLabel = title
+    /// パネルの入り口のカードを組み立てる。押すと、いま出ている
+    /// カードのパネルを開く (カードを選ぶのと同じ入口)。
+    private func buildPanelCarousel() {
+        panelCarousel.onSelect = { [weak self] key in
+            guard let self, let tab = PanelTab(rawValue: key) else { return }
+            self.applyPanelTab(tab)
+        }
+        refreshPanelCarousel()
     }
 
-    @objc private func openChannelPanel() { applyPanelTab(.channel) }
-    @objc private func openCommentPanel() { applyPanelTab(.comment) }
-    @objc private func openTwitterPanel() { applyPanelTab(.twitter) }
+    /// カードの中身を組み直す。並びはパネルを開いた後の横スワイプ
+    /// 切替と同じ (swipePanelOrder)。中身は定型の一文だけ (新しい
+    /// 取得はしない)。出すパネルが無ければカードごと隠す。
+    private func refreshPanelCarousel() {
+        let items: [PanelCardCarouselView.Item] = swipePanelOrder().map { tab in
+            switch tab {
+            case .channel:
+                return PanelCardCarouselView.Item(
+                    key: tab.rawValue, title: "チャンネル",
+                    accessory: nil, preview: "局の一覧から切り替え")
+            case .comment:
+                return PanelCardCarouselView.Item(
+                    key: tab.rawValue, title: "コメント",
+                    accessory: nil, preview: "実況コメントの表示と投稿")
+            case .twitter:
+                return PanelCardCarouselView.Item(
+                    key: tab.rawValue, title: "Twitter",
+                    accessory: nil, preview: "投稿とタイムライン")
+            case .program:
+                return PanelCardCarouselView.Item(
+                    key: tab.rawValue, title: "", accessory: nil, preview: nil)
+            }
+        }
+        panelCarousel.setItems(items)
+        panelCarousel.isHidden = items.isEmpty
+    }
 
     /// パネルを設定の出し分けで出すかどうか。番組情報は土台として
     /// 常に出す (従来の画面と同じ)。
@@ -1158,9 +1135,7 @@ final class LiveHLSPlayerViewController: UIViewController {
     /// カードの出し分けを設定に合わせる。選択中のパネルが隠れたら、
     /// 番組情報に倒す。
     private func refreshPanelCards() {
-        channelCard.isHidden = !isPanelTabVisible(.channel)
-        commentCard.isHidden = !isPanelTabVisible(.comment)
-        twitterCard.isHidden = !isPanelTabVisible(.twitter)
+        refreshPanelCarousel()
         if !availablePanelTabs.contains(selectedPanelTab) || !isPanelTabVisible(selectedPanelTab) {
             selectedPanelTab = .program
         }

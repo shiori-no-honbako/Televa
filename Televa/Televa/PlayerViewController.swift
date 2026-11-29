@@ -740,14 +740,11 @@ final class PlayerViewController: UIViewController {
     /// 操作のカプセル行 (横スクロール)。中身は従来の操作ボタン一式。
     private let actionScrollView = UIScrollView()
     private let actionButtonStack = UIStackView()
-    /// コメントカード (件数と先頭のコメントを出し、押すとパネルで
-    /// 一覧を開く)。シリーズと Twitter も同じ形のカードにする。
-    private let commentCard = UIView()
-    private let commentCardCountLabel = UILabel()
-    private let commentPreviewLabel = UILabel()
-    private let seriesCard = UIView()
-    private let seriesCardSubLabel = UILabel()
-    private let twitterCard = UIView()
+    /// パネルの入り口のカード (1枚を横スワイプで切り替える。
+    /// PanelCardCarouselView)。中身はコメント (件数と先頭の
+    /// コメント)・シリーズ・Twitter で、並びと出し分けはパネルを
+    /// 開いた後の横スワイプ切替と同じ。
+    private let panelCarousel = PanelCardCarouselView()
     /// パネルの入れ物 (映像の下の領域に、番組情報と切り替えて出す)。
     /// シートとしての提示はやめた (PlayerPanelContainerView の頭書き
     /// 参照)。普段は隠れている。
@@ -2252,23 +2249,22 @@ final class PlayerViewController: UIViewController {
         }
         refreshDownloadButton()
 
-        // パネルのカード (コメント・シリーズ・Twitter)。説明は
-        // カードではなく番組名のタップで開く形にした。
-        // 出し分けは従来のタブの出し分けと同じ条件で、組み直しは
-        // refreshInfoTabVisibility が担う。
-        buildCommentCard()
-        buildSeriesCard()
-        buildTwitterCard()
+        // パネルの入り口のカード (コメント・シリーズ・Twitter を
+        // 1枚にまとめ、横スワイプで切り替える)。説明はカードでは
+        // なく番組名のタップで開く形にした。出し分けは従来のタブの
+        // 出し分けと同じ条件で、組み直しは refreshInfoTabVisibility
+        // が担う。
+        buildPanelCarousel()
         // 「次に観る」の欄は、番組情報の並びの末尾に置く (パネルの
         // 切り替えには関わらない)。中身が無ければ欄ごと隠れる。
         buildUpNextSection()
 
         // 情報欄の縦並び (YouTube の再生画面の順): 知らせ → 番組名 →
         // 局の並び → 状態行 → ジャンル → 操作のカプセル行 →
-        // コメントカード → シリーズカード → Twitter カード → 次に観る。
+        // パネルのカード → 次に観る。
         let infoStack = UIStackView(arrangedSubviews: [
             messageLabel, titleRowView, broadcasterRow, statusLabel, genreFlowView,
-            actionScrollView, commentCard, seriesCard, twitterCard, upNextContainer,
+            actionScrollView, panelCarousel, upNextContainer,
         ])
         infoStack.axis = .vertical
         infoStack.spacing = 12
@@ -2280,8 +2276,6 @@ final class PlayerViewController: UIViewController {
         infoStack.setCustomSpacing(8, after: statusLabel)
         infoStack.setCustomSpacing(14, after: genreFlowView)
         infoStack.setCustomSpacing(14, after: actionScrollView)
-        infoStack.setCustomSpacing(10, after: commentCard)
-        infoStack.setCustomSpacing(10, after: seriesCard)
         scrollView.addSubview(infoStack)
 
         // 映像の高さは「幅なりの 16:9」と「情報欄の最低限 (120pt) を残して収まる高さ」の
@@ -2865,9 +2859,7 @@ final class PlayerViewController: UIViewController {
     /// 選択中のパネルが隠れたら、開いているシートを閉じて番組情報に
     /// 倒す (番組情報は常に出る)。
     private func refreshInfoTabVisibility() {
-        commentCard.isHidden = !isInfoTabVisible(.comment)
-        seriesCard.isHidden = !isInfoTabVisible(.series)
-        twitterCard.isHidden = !isInfoTabVisible(.twitter)
+        refreshPanelCarousel()
         if !availableInfoTabs.contains(selectedInfoTab) || !isInfoTabVisible(selectedInfoTab) {
             if openPanel == selectedInfoTab {
                 closePanelIfNeeded()
@@ -2876,128 +2868,72 @@ final class PlayerViewController: UIViewController {
         }
     }
 
-    /// パネルのカードの土台 (地は面の色、角丸 12、内側の余白 12)。
-    /// 頭の行 (題名＋任意の控え＋右端の矢印) と、その下の補助の行を
-    /// 並べる。押したときの行き先は action で受ける。
-    private func buildPanelCard(_ card: UIView, title: String,
-                                accessoryLabel: UILabel?, subLabel: UILabel?,
-                                action: Selector) {
-        card.backgroundColor = AppPalette.panel
-        card.layer.cornerRadius = 12
-        card.clipsToBounds = true
-        let titleLabel = UILabel()
-        titleLabel.text = title
-        titleLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
-        titleLabel.textColor = AppPalette.text
-        let chevron = UIImageView(image: UIImage(
-            systemName: "chevron.right",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
-        chevron.tintColor = AppPalette.metaText
-        chevron.contentMode = .scaleAspectFit
-        var headerParts: [UIView] = [titleLabel]
-        if let accessoryLabel {
-            headerParts.append(accessoryLabel)
+    /// パネルの入り口のカードを組み立てる。押すと、いま出ている
+    /// カードのパネルを開く (カードを選ぶのと同じ入口)。
+    private func buildPanelCarousel() {
+        panelCarousel.onSelect = { [weak self] key in
+            guard let self, let tab = InfoTab(rawValue: key) else { return }
+            self.applyInfoTab(tab)
         }
-        headerParts.append(UIView())
-        headerParts.append(chevron)
-        let header = UIStackView(arrangedSubviews: headerParts)
-        header.axis = .horizontal
-        header.spacing = 6
-        header.alignment = .center
-        var rows: [UIView] = [header]
-        if let subLabel {
-            rows.append(subLabel)
-        }
-        let stack = UIStackView(arrangedSubviews: rows)
-        stack.axis = .vertical
-        stack.spacing = 6
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        stack.isUserInteractionEnabled = false
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-        ])
-        card.addGestureRecognizer(UITapGestureRecognizer(target: self, action: action))
-        card.isAccessibilityElement = true
-        card.accessibilityTraits = .button
-        card.accessibilityLabel = title
+        refreshPanelCarousel()
     }
 
-    /// コメントカード。件数と、先頭のコメント (無ければ取得の状態) を出す。
-    private func buildCommentCard() {
-        commentCardCountLabel.font = .scaledSystemFont(ofSize: 15)
-        commentCardCountLabel.textColor = AppPalette.metaText
-        commentPreviewLabel.font = .scaledSystemFont(ofSize: 13)
-        commentPreviewLabel.textColor = AppPalette.metaText
-        commentPreviewLabel.numberOfLines = 1
-        commentPreviewLabel.lineBreakMode = .byTruncatingTail
-        buildPanelCard(commentCard, title: "コメント",
-                       accessoryLabel: commentCardCountLabel,
-                       subLabel: commentPreviewLabel,
-                       action: #selector(openCommentPanel))
-        commentCard.isHidden = !isInfoTabVisible(.comment)
-        updateCommentCardPreview()
-    }
-
-    /// シリーズカード。補助の行には、取得できたらシリーズの題名を出す。
-    private func buildSeriesCard() {
-        seriesCardSubLabel.text = "同じシリーズの録画"
-        seriesCardSubLabel.font = .scaledSystemFont(ofSize: 13)
-        seriesCardSubLabel.textColor = AppPalette.metaText
-        seriesCardSubLabel.numberOfLines = 1
-        seriesCardSubLabel.lineBreakMode = .byTruncatingTail
-        buildPanelCard(seriesCard, title: "シリーズ",
-                       accessoryLabel: nil,
-                       subLabel: seriesCardSubLabel,
-                       action: #selector(openSeriesPanel))
-        seriesCard.isHidden = !isInfoTabVisible(.series)
-    }
-
-    /// Twitter カード。
-    private func buildTwitterCard() {
-        let subLabel = UILabel()
-        subLabel.text = "投稿とタイムライン"
-        subLabel.font = .scaledSystemFont(ofSize: 13)
-        subLabel.textColor = AppPalette.metaText
-        subLabel.numberOfLines = 1
-        buildPanelCard(twitterCard, title: "Twitter",
-                       accessoryLabel: nil,
-                       subLabel: subLabel,
-                       action: #selector(openTwitterPanel))
-        twitterCard.isHidden = !isInfoTabVisible(.twitter)
-    }
-
-    /// コメントカードの件数と冒頭を、取得の状態に合わせて出し直す。
-    /// シートが作られていたら、題名の件数も追いつかせる。
-    private func updateCommentCardPreview() {
-        commentCardCountLabel.text = commentCount.map { "\($0)" }
-        if let first = jikkyoComments.first {
-            commentPreviewLabel.text = first.text
-        } else {
-            switch jikkyoLoadState {
-            case .loading:
-                commentPreviewLabel.text = "コメントを取得しています…"
-            case .failed:
-                commentPreviewLabel.text = "コメントを取得できませんでした"
-            case .loaded:
-                commentPreviewLabel.text = "コメントはありません"
+    /// カードの中身を、手元にある情報から組み直す。並びはパネルを
+    /// 開いた後の横スワイプ切替と同じ (swipePanelOrder)。出す
+    /// パネルが無ければカードごと隠す。
+    /// - コメント: 件数と、先頭のコメント (無ければ取得の状態)
+    /// - シリーズ: 取得できたらシリーズの題名、無ければ定型の一文
+    /// - Twitter: 定型の一文
+    private func refreshPanelCarousel() {
+        let items: [PanelCardCarouselView.Item] = swipePanelOrder().map { tab in
+            switch tab {
+            case .comment:
+                return PanelCardCarouselView.Item(
+                    key: tab.rawValue, title: "コメント",
+                    accessory: commentCount.map { "\($0)" },
+                    preview: commentPreviewText())
+            case .series:
+                return PanelCardCarouselView.Item(
+                    key: tab.rawValue, title: "シリーズ",
+                    accessory: nil,
+                    preview: seriesTabSeriesTitle ?? "同じシリーズの録画")
+            case .twitter:
+                return PanelCardCarouselView.Item(
+                    key: tab.rawValue, title: "Twitter",
+                    accessory: nil, preview: "投稿とタイムライン")
+            case .info:
+                return PanelCardCarouselView.Item(
+                    key: tab.rawValue, title: "", accessory: nil, preview: nil)
             }
         }
+        panelCarousel.setItems(items)
+        panelCarousel.isHidden = items.isEmpty
+    }
+
+    /// コメントカードの補助の行に出す文 (先頭のコメントか、
+    /// 取得の状態に合わせた文)。
+    private func commentPreviewText() -> String {
+        if let first = jikkyoComments.first {
+            return first.text
+        }
+        switch jikkyoLoadState {
+        case .loading:
+            return "コメントを取得しています…"
+        case .failed:
+            return "コメントを取得できませんでした"
+        case .loaded:
+            return "コメントはありません"
+        }
+    }
+
+    /// コメントの件数と冒頭が変わったら、カードを出し直す。
+    /// パネルが開いていたら、題名の件数も追いつかせる。
+    private func updateCommentCardPreview() {
+        refreshPanelCarousel()
         if openPanel == .comment {
             panelContainer.updateTitle(commentCount.map { "コメント \($0)" } ?? "コメント")
         }
     }
-
-    @objc private func openCommentPanel() { applyInfoTab(.comment) }
-
-    @objc private func openSeriesPanel() { applyInfoTab(.series) }
-
-    @objc private func openTwitterPanel() { applyInfoTab(.twitter) }
 
     /// パネルを切り替える。切り替えの状態は利用者設定に保存し、
     /// 次に開いたとき (と Web 版) に引き継ぐ (生放送側と同じ扱い)。
@@ -3245,7 +3181,7 @@ final class PlayerViewController: UIViewController {
             self.seriesTableView.reloadData()
             self.updateSeriesStatus()
             // カードの補助の行とパネルの題名にも題名を反映する。
-            self.seriesCardSubLabel.text = series.title
+            self.refreshPanelCarousel()
             if self.openPanel == .series {
                 self.panelContainer.updateTitle(series.title)
             }

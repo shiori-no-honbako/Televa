@@ -460,3 +460,339 @@ extension PlayerPanelContainerView: UIGestureRecognizerDelegate {
             && otherGestureRecognizer.view is UIScrollView
     }
 }
+
+// MARK: - パネルの入り口のカード (1枚を横スワイプで切り替える)
+
+/// 再生画面の番組情報の下に置く、パネルの入り口のカード。
+///
+/// 以前はパネルごとにカードを縦に並べていたが、YouTube の再生画面
+/// の形に合わせ、カードは1枚だけにして横スワイプで隣のパネルの
+/// カードへ切り替える形に変えた (2026-11-29 のユーザーの指示)。
+/// カードの右上には位置を示す点を出す (パネルが2つ以上のとき
+/// だけ)。カードを押すと、そのパネルが今までどおり映像の下の
+/// 領域で開く (開く処理はホスト側が onSelect で行う)。
+///
+/// 中身 (名前・件数などの控え・短い補助文) はホストが手元にある
+/// 情報から渡す。ここでは新しい取得はしない。並び順と、設定で
+/// 隠れているパネルを飛ばす扱いは、パネルを開いた後の横スワイプ
+/// 切替 (PlayerPanelContainerView) と同じになるよう、ホストが
+/// 並びを決めて渡す。
+///
+/// 横スワイプの判定と追従は、パネルの入れ物の横スワイプと同じ
+/// 決まりにそろえる (横向きの動きがはっきり大きいときだけ受け、
+/// 引っ張りは90ptまで指のとおり、それより先は重くする。確定は
+/// 70pt超の引きか500pt/秒超の弾き)。このカードは情報欄の縦
+/// スクロールの中にあるため、引き受けた間は親のスクロールを止める。
+final class PanelCardCarouselView: UIView {
+    /// カード1枚分の中身。key はホスト側のパネルの識別子で、
+    /// 中身を差し替えても同じパネルのカードを出し続けるために使う。
+    struct Item {
+        var key: String
+        var title: String
+        /// 題名の隣に出る控え (コメントの件数など)。無ければ出さない。
+        var accessory: String?
+        /// 下の行に出る短い文。無ければ行ごと出さない。
+        var preview: String?
+    }
+
+    /// スワイプで滑らせる中身一式 (題名の行と補助の行)。
+    private let contentView = UIView()
+    private let titleLabel = UILabel()
+    private let accessoryLabel = UILabel()
+    private let previewLabel = UILabel()
+    /// 右上の位置を示す点の並び。
+    private let dotsStack = UIStackView()
+    private var dotViews: [UIView] = []
+
+    private var items: [Item] = []
+    private var currentIndex = 0
+    /// 切り替えの最中かどうか。
+    private var isSwitchAnimating = false
+    /// 切り替えの入場で、中身をどちらから滑り込ませるか。
+    /// applyCurrentItem が消費する (0 は切り替えでない通常の差し替え)。
+    private var pendingSwitchDirection = 0
+
+    /// カードが押されたときの知らせ (いま出ているパネルの key)。
+    /// パネルを開く処理はホスト側が行う。
+    var onSelect: ((String) -> Void)?
+
+    /// 横スワイプで隣のパネルのカードへ切り替える操作。
+    private let swipePanGesture = UIPanGestureRecognizer()
+    /// 引っ張りの最中に止めている、親のスクロール。
+    private weak var dragLockedScrollView: UIScrollView?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = AppPalette.panel
+        layer.cornerRadius = 12
+        clipsToBounds = true
+
+        titleLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = AppPalette.text
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        accessoryLabel.font = .scaledSystemFont(ofSize: 15)
+        accessoryLabel.textColor = AppPalette.metaText
+        accessoryLabel.numberOfLines = 1
+        previewLabel.font = .scaledSystemFont(ofSize: 13)
+        previewLabel.textColor = AppPalette.metaText
+        previewLabel.numberOfLines = 1
+        previewLabel.lineBreakMode = .byTruncatingTail
+
+        dotsStack.axis = .horizontal
+        dotsStack.spacing = 4
+        dotsStack.alignment = .center
+        dotsStack.isUserInteractionEnabled = false
+
+        // 頭の行: 題名＋控えが左、位置を示す点が右上。
+        let header = UIStackView(arrangedSubviews: [
+            titleLabel, accessoryLabel, UIView(), dotsStack,
+        ])
+        header.axis = .horizontal
+        header.spacing = 6
+        header.alignment = .center
+        let stack = UIStackView(arrangedSubviews: [header, previewLabel])
+        stack.axis = .vertical
+        stack.spacing = 6
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(stack)
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentView)
+        NSLayoutConstraint.activate([
+            contentView.topAnchor.constraint(equalTo: topAnchor),
+            contentView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+        ])
+
+        let tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        // 横スワイプが受けたときは、押したことにはしない。
+        tapGesture.require(toFail: swipePanGesture)
+        addGestureRecognizer(tapGesture)
+        swipePanGesture.addTarget(self, action: #selector(handleSwipePan(_:)))
+        swipePanGesture.delegate = self
+        addGestureRecognizer(swipePanGesture)
+
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// いま出ているパネルの key (無ければ nil)。
+    var currentKey: String? {
+        items.indices.contains(currentIndex) ? items[currentIndex].key : nil
+    }
+
+    /// 中身を差し替える。いま出ているパネルが新しい並びにもあれば、
+    /// そのカードを出し続ける。無ければ先頭のカードに倒す。
+    func setItems(_ newItems: [Item]) {
+        let previousKey = currentKey
+        items = newItems
+        if let previousKey,
+           let index = newItems.firstIndex(where: { $0.key == previousKey }) {
+            currentIndex = index
+        } else {
+            currentIndex = 0
+        }
+        applyCurrentItem()
+    }
+
+    /// いまの位置の中身を、ラベルと点へ反映する。切り替えの入場が
+    /// 残っていれば、方向の先から滑り込ませる。
+    private func applyCurrentItem() {
+        guard items.indices.contains(currentIndex) else {
+            titleLabel.text = nil
+            accessoryLabel.text = nil
+            previewLabel.text = nil
+            previewLabel.isHidden = true
+            rebuildDots()
+            return
+        }
+        let item = items[currentIndex]
+        titleLabel.text = item.title
+        accessoryLabel.text = item.accessory
+        accessoryLabel.isHidden = item.accessory == nil
+        previewLabel.text = item.preview
+        previewLabel.isHidden = item.preview == nil
+        accessibilityLabel = item.title
+        rebuildDots()
+        if pendingSwitchDirection != 0 {
+            let direction = pendingSwitchDirection
+            pendingSwitchDirection = 0
+            layoutIfNeeded()
+            contentView.transform = CGAffineTransform(
+                translationX: CGFloat(direction) * 90, y: 0)
+            contentView.alpha = 0
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.curveEaseOut, .allowUserInteraction]) {
+                self.contentView.transform = .identity
+                self.contentView.alpha = 1
+            }
+        }
+    }
+
+    /// 位置を示す点を並べ直す。パネルが2つ以上のときだけ出し、
+    /// いまの位置は横長の点にする (YouTube のカードと同じ)。
+    private func rebuildDots() {
+        for dot in dotViews {
+            dotsStack.removeArrangedSubview(dot)
+            dot.removeFromSuperview()
+        }
+        dotViews = []
+        guard items.count >= 2 else {
+            dotsStack.isHidden = true
+            return
+        }
+        dotsStack.isHidden = false
+        for index in items.indices {
+            let dot = UIView()
+            dot.layer.cornerRadius = 3
+            dot.backgroundColor = index == currentIndex
+                ? AppPalette.text
+                : AppPalette.secondaryText.withAlphaComponent(0.45)
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            let width: CGFloat = index == currentIndex ? 18 : 6
+            NSLayoutConstraint.activate([
+                dot.widthAnchor.constraint(equalToConstant: width),
+                dot.heightAnchor.constraint(equalToConstant: 6),
+            ])
+            dotsStack.addArrangedSubview(dot)
+            dotViews.append(dot)
+        }
+    }
+
+    @objc private func handleTap() {
+        guard let key = currentKey, !isSwitchAnimating else { return }
+        onSelect?(key)
+    }
+
+    // MARK: - 横スワイプで隣のパネルのカードへ
+
+    private func hasNeighbor(direction: Int) -> Bool {
+        items.indices.contains(currentIndex + direction)
+    }
+
+    @objc private func handleSwipePan(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            // 親の縦スクロールと同時に始まっているため、こちらが
+            // 引き受けた時点でスクロールを止める。
+            if let scrollView = ancestorScrollView() {
+                scrollView.isScrollEnabled = false
+                dragLockedScrollView = scrollView
+            }
+        case .changed:
+            let translationX = gesture.translation(in: self).x
+            contentView.transform = CGAffineTransform(
+                translationX: rubberizedOffset(translationX), y: 0)
+        case .ended, .cancelled:
+            releaseDragLockedScrollView()
+            let translationX = gesture.translation(in: self).x
+            let velocityX = gesture.velocity(in: self).x
+            let direction: Int
+            if abs(translationX) >= 24 {
+                direction = translationX < 0 ? 1 : -1
+            } else if abs(velocityX) >= 200 {
+                direction = velocityX < 0 ? 1 : -1
+            } else {
+                direction = 0
+            }
+            if direction != 0, hasNeighbor(direction: direction),
+               abs(translationX) > 70 || abs(velocityX) > 500 {
+                switchToNeighbor(direction: direction)
+            } else {
+                UIView.animate(
+                    withDuration: 0.3, delay: 0,
+                    usingSpringWithDamping: 1.0, initialSpringVelocity: 0,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    self.contentView.transform = .identity
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    /// 隣のカードへ切り替える。今の中身を横へ滑らせて消し、
+    /// 新しい中身は applyCurrentItem の側で方向の先から滑り込む。
+    private func switchToNeighbor(direction: Int) {
+        guard hasNeighbor(direction: direction), !isSwitchAnimating else { return }
+        isSwitchAnimating = true
+        UIView.animate(withDuration: 0.16, delay: 0,
+                       options: [.curveEaseIn, .allowUserInteraction]) {
+            self.contentView.transform = CGAffineTransform(
+                translationX: CGFloat(-direction) * 90, y: 0)
+            self.contentView.alpha = 0
+        } completion: { [weak self] _ in
+            guard let self else { return }
+            self.currentIndex += direction
+            self.pendingSwitchDirection = direction
+            self.isSwitchAnimating = false
+            self.contentView.transform = .identity
+            self.contentView.alpha = 1
+            self.applyCurrentItem()
+        }
+    }
+
+    /// 横の引っ張りの追従量 (入れ物の横スワイプと同じ決まり:
+    /// 90pt までは指のとおり、それより先は重くする)。
+    private func rubberizedOffset(_ translationX: CGFloat) -> CGFloat {
+        let limit: CGFloat = 90
+        guard abs(translationX) > limit else { return translationX }
+        return (translationX > 0 ? 1 : -1)
+            * (limit + (abs(translationX) - limit) * 0.3)
+    }
+
+    /// 親をたどって一番近いスクロールを探す (このカードは情報欄の
+    /// 縦スクロールの中に置かれる)。
+    private func ancestorScrollView() -> UIScrollView? {
+        var view = superview
+        while let current = view {
+            if let scrollView = current as? UIScrollView { return scrollView }
+            view = current.superview
+        }
+        return nil
+    }
+
+    private func releaseDragLockedScrollView() {
+        dragLockedScrollView?.isScrollEnabled = true
+        dragLockedScrollView = nil
+    }
+}
+
+// MARK: - 横スワイプの受け付け判定
+
+extension PanelCardCarouselView: UIGestureRecognizerDelegate {
+    /// 横スワイプを始めてよいかどうか。横向きの動きが縦より
+    /// はっきり大きいときだけ受け、その方向に隣のパネルが
+    /// 無ければ受けない (情報欄の縦スクロールには譲る)。
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === swipePanGesture,
+              !isSwitchAnimating, items.count >= 2 else { return false }
+        let velocity = swipePanGesture.velocity(in: self)
+        guard abs(velocity.x) > 80,
+              abs(velocity.x) > abs(velocity.y) * 1.6 else { return false }
+        return hasNeighbor(direction: velocity.x < 0 ? 1 : -1)
+    }
+
+    /// 親のスクロールとは同時に受ける (横スワイプをこちらが
+    /// 拾えるようにするため)。引き受けたら、スクロール側は
+    /// handleSwipePan の側で止める。
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        gestureRecognizer === swipePanGesture
+            && otherGestureRecognizer.view is UIScrollView
+    }
+}
