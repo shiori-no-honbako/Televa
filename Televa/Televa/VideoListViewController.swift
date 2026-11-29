@@ -4962,6 +4962,11 @@ final class CompactVideoCell: UITableViewCell {
     private let menuButton = UIButton(type: .system)
     private let mylistButton = UIButton(type: .system)
     private let ripple = RippleSurface()
+    /// 行の中身を全部入れる板。横滑りではこの板ごとずらす。
+    /// セルの contentView はセルのレイアウトが frame を管理する
+    /// ため、ずらす対象にすると移動がレイアウトに吸収されて
+    /// 中身が動かなくなる (実機で確認した崩れの原因)。
+    private let bodyView = UIView()
     private var durationBadgeTrailingConstraint: NSLayoutConstraint?
     private var cardMenuProvider: (() -> UIMenu?)?
     private var onMylistButtonTap: (() -> Void)?
@@ -4987,13 +4992,19 @@ final class CompactVideoCell: UITableViewCell {
         backgroundColor = .clear
         selectionStyle = .none
 
+        // 板は画面の地と同じ色で塗り、不透明にする (横滑りで
+        // ずれたときに、後ろの帯が文字の隙間から透けないため)。
+        bodyView.backgroundColor = AppPalette.background
+        bodyView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(bodyView)
+
         // サムネイル (左、小さめの 16:9)。
         thumbnailView.contentMode = .scaleAspectFill
         thumbnailView.clipsToBounds = true
         thumbnailView.backgroundColor = AppPalette.placeholder
         thumbnailView.layer.cornerRadius = 8
         thumbnailView.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(thumbnailView)
+        bodyView.addSubview(thumbnailView)
 
         // 長さの表示 (サムネイルの右下)。
         durationBadge.font = .scaledSystemFont(ofSize: 10, weight: .semibold)
@@ -5168,7 +5179,7 @@ final class CompactVideoCell: UITableViewCell {
         textStack.axis = .vertical
         textStack.spacing = 3
         textStack.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(textStack)
+        bodyView.addSubview(textStack)
 
         // 選択の印は丸 (26px)。サムネイルの左上に、角から 8px
         // 内側へ置く (大きなカード・グリッドと同じ位置)。
@@ -5187,7 +5198,7 @@ final class CompactVideoCell: UITableViewCell {
         selectionCheckView.isHidden = true
         selectionCheckView.translatesAutoresizingMaskIntoConstraints = false
         selectionMarkView.addSubview(selectionCheckView)
-        contentView.addSubview(selectionMarkView)
+        bodyView.addSubview(selectionMarkView)
 
         // 「⋮」ボタン (右端の上の方)。
         menuButton.setImage(VideoCell.verticalEllipsisImage, for: .normal)
@@ -5202,28 +5213,33 @@ final class CompactVideoCell: UITableViewCell {
                 completion(self?.cardMenuProvider?()?.children ?? [])
             },
         ])
-        contentView.addSubview(menuButton)
+        bodyView.addSubview(menuButton)
 
         // マイリストのボタン (右端の下の方)。
         mylistButton.isHidden = true
         mylistButton.translatesAutoresizingMaskIntoConstraints = false
         mylistButton.addTarget(self, action: #selector(mylistButtonTapped), for: .touchUpInside)
-        contentView.addSubview(mylistButton)
+        bodyView.addSubview(mylistButton)
 
         // 波紋の入れ物は行の一番上に重ねる (操作は受けない)。
-        contentView.addSubview(ripple.container)
+        bodyView.addSubview(ripple.container)
 
         let durationTrailing = durationBadge.trailingAnchor.constraint(
             equalTo: thumbnailView.trailingAnchor, constant: -4)
         durationBadgeTrailingConstraint = durationTrailing
         let textTrailing = textStack.trailingAnchor.constraint(
-            equalTo: contentView.trailingAnchor, constant: -40)
+            equalTo: bodyView.trailingAnchor, constant: -40)
         textStackTrailingConstraint = textTrailing
         NSLayoutConstraint.activate([
-            thumbnailView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            thumbnailView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            bodyView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            bodyView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            bodyView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            bodyView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            thumbnailView.leadingAnchor.constraint(equalTo: bodyView.leadingAnchor, constant: 16),
+            thumbnailView.topAnchor.constraint(equalTo: bodyView.topAnchor, constant: 12),
             thumbnailView.bottomAnchor.constraint(
-                lessThanOrEqualTo: contentView.bottomAnchor, constant: -12),
+                lessThanOrEqualTo: bodyView.bottomAnchor, constant: -12),
             thumbnailView.widthAnchor.constraint(equalToConstant: 136),
             thumbnailView.heightAnchor.constraint(equalToConstant: 76.5),
 
@@ -5262,17 +5278,17 @@ final class CompactVideoCell: UITableViewCell {
 
             textStack.leadingAnchor.constraint(equalTo: thumbnailView.trailingAnchor, constant: 12),
             textTrailing,
-            textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 12),
+            textStack.topAnchor.constraint(equalTo: bodyView.topAnchor, constant: 12),
             textStack.bottomAnchor.constraint(
-                lessThanOrEqualTo: contentView.bottomAnchor, constant: -12),
+                lessThanOrEqualTo: bodyView.bottomAnchor, constant: -12),
 
-            menuButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
-            menuButton.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
+            menuButton.trailingAnchor.constraint(equalTo: bodyView.trailingAnchor, constant: -4),
+            menuButton.topAnchor.constraint(equalTo: bodyView.topAnchor, constant: 2),
             menuButton.widthAnchor.constraint(equalToConstant: 36),
             menuButton.heightAnchor.constraint(equalToConstant: 36),
 
-            mylistButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
-            mylistButton.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
+            mylistButton.trailingAnchor.constraint(equalTo: bodyView.trailingAnchor, constant: -4),
+            mylistButton.bottomAnchor.constraint(equalTo: bodyView.bottomAnchor, constant: -2),
             mylistButton.widthAnchor.constraint(equalToConstant: 36),
             mylistButton.heightAnchor.constraint(equalToConstant: 36),
 
@@ -5298,13 +5314,13 @@ final class CompactVideoCell: UITableViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        ripple.update(bounds: contentView.bounds, cornerRadius: 0)
+        ripple.update(bounds: bodyView.bounds, cornerRadius: 0)
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
         guard let touch = touches.first else { return }
-        ripple.startRipple(at: touch.location(in: contentView))
+        ripple.startRipple(at: touch.location(in: bodyView))
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -5567,8 +5583,10 @@ extension VideoGridCell: SwipeDeleteBandCell {
 }
 
 extension CompactVideoCell: SwipeDeleteBandCell {
-    var swipeMovingView: UIView { contentView }
-    var swipeBandSuperview: UIView { self }
-    var swipeBandFrame: CGRect { bounds }
+    // ずらすのは contentView ではなく、中身を入れた板 (bodyView)。
+    // 帯は contentView の中で板の後ろに差し込む。
+    var swipeMovingView: UIView { bodyView }
+    var swipeBandSuperview: UIView { contentView }
+    var swipeBandFrame: CGRect { contentView.bounds }
     var swipeBandCornerRadius: CGFloat { 0 }
 }

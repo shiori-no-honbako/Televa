@@ -12,6 +12,9 @@ protocol SwipeDeleteBandCell: UIView {
     /// 帯を差し込む親 (中身の後ろに入れる)。
     var swipeBandSuperview: UIView { get }
     /// 帯の範囲 (親の座標系)。高さはこの範囲いっぱいに使う。
+    /// これは掴む前に一度だけ読む値。中身をずらした後の frame は
+    /// 「ずれた後の外接矩形」になるため、滑らせている途中で
+    /// 読み直すと帯の位置がずれていく (実機で確認した崩れの原因)。
     var swipeBandFrame: CGRect { get }
     /// 帯の右側の角の丸み (カードに合わせる。行全体なら 0)。
     var swipeBandCornerRadius: CGFloat { get }
@@ -64,6 +67,10 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         weak var cell: SwipeDeleteBandCell?
         let band: UIView
         let icon: UIImageView
+        /// 掴む前に読み取った帯の範囲 (帯の親の座標系)。
+        /// 滑らせている間はこの控えだけを使い、ずらした後の
+        /// セルの frame は読み直さない。
+        let bandFrame: CGRect
         var reveal: CGFloat
         var baseReveal: CGFloat
     }
@@ -106,12 +113,13 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         }
         let moving = cell.swipeMovingView
         let band = active.band
+        let bandFrame = active.bandFrame
         if animated {
             UIView.animate(withDuration: 0.2, animations: {
                 moving.transform = .identity
                 band.frame = CGRect(
-                    x: cell.swipeBandFrame.maxX, y: cell.swipeBandFrame.minY,
-                    width: 0, height: cell.swipeBandFrame.height)
+                    x: bandFrame.maxX, y: bandFrame.minY,
+                    width: 0, height: bandFrame.height)
                 band.alpha = 0
             }, completion: { _ in band.removeFromSuperview() })
         } else {
@@ -166,14 +174,14 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
             let translation = pan.translation(in: scrollView)
             let reveal = min(
                 max(active.baseReveal - translation.x, 0),
-                active.cell?.swipeBandFrame.width ?? 0)
+                active.bandFrame.width)
             applyReveal(reveal, to: active)
         case .ended:
             guard let active else { return }
             let translation = pan.translation(in: scrollView)
             let velocity = pan.velocity(in: scrollView)
             let reveal = active.baseReveal - translation.x
-            let bandWidth = active.cell?.swipeBandFrame.width ?? 0
+            let bandWidth = active.bandFrame.width
             scrollView.isScrollEnabled = true
             if reveal >= bandWidth * 0.5 || (reveal >= openReveal && velocity.x < -500) {
                 commitDelete(active)
@@ -204,6 +212,9 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         reset(animated: false)
         guard canDelete(target.index) else { return }
         let cell = target.cell
+        // 帯の範囲は、中身をずらす前にここで一度だけ読み取る。
+        // 以後は Active の控えを使う (ずらした後の frame は
+        // 外接矩形になり、位置の計算がずれていくため)。
         let bandFrame = cell.swipeBandFrame
         let band = UIView()
         band.backgroundColor = .systemRed
@@ -223,7 +234,7 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         band.addSubview(icon)
         cell.swipeBandSuperview.insertSubview(band, belowSubview: cell.swipeMovingView)
         active = Active(index: target.index, cell: cell, band: band, icon: icon,
-                        reveal: 0, baseReveal: 0)
+                        bandFrame: bandFrame, reveal: 0, baseReveal: 0)
         scrollView.isScrollEnabled = false
         applyReveal(0, to: active!)
     }
@@ -233,7 +244,7 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         var updated = active
         updated.reveal = reveal
         self.active = updated
-        let bandFrame = cell.swipeBandFrame
+        let bandFrame = active.bandFrame
         cell.swipeMovingView.transform = CGAffineTransform(translationX: -reveal, y: 0)
         active.band.frame = CGRect(
             x: bandFrame.maxX - reveal, y: bandFrame.minY,
@@ -263,7 +274,7 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
             onDelete(index)
             return
         }
-        let bandFrame = cell.swipeBandFrame
+        let bandFrame = active.bandFrame
         self.active = nil
         tapGesture?.isEnabled = false
         // 最後まで滑らせた形に合わせて、中身を左へ抜いてから実行する。
@@ -288,7 +299,7 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
     @objc private func handleTap(_ tap: UITapGestureRecognizer) {
         guard let active, let scrollView, let cell = active.cell else { return }
         let location = tap.location(in: scrollView)
-        let bandFrameInScroll = cell.convert(cell.swipeBandFrame, to: scrollView)
+        let bandFrameInScroll = cell.swipeBandSuperview.convert(active.bandFrame, to: scrollView)
         let openBandFrame = CGRect(
             x: bandFrameInScroll.maxX - active.reveal, y: bandFrameInScroll.minY,
             width: active.reveal, height: bandFrameInScroll.height)
