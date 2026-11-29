@@ -559,6 +559,19 @@ final class PlayerViewController: UIViewController {
     /// 向きとレイアウトを切り替えて行う (映像の枠も、コメント・字幕・
     /// 波形の重ね物も、置き場所を変えない)。
     private var isFullscreen = false
+    /// 全画面のスワイプ (通常表示で上へ引くと全画面、全画面で
+    /// 下へ引くと戻る)。判定の境目は引く距離の半分 (140pt)。
+    private let fullscreenSwipePan = UIPanGestureRecognizer()
+    /// 入る側で、映像の高さを指に付いて動かしている間は true
+    /// (高さの自動計算を止める)。
+    private var fullscreenSwipeDriving = false
+    /// 境目を越えて全画面への切り替えを始めたら true (その後の
+    /// 指の動きは受けない)。
+    private var fullscreenSwipeCommitted = false
+    /// 引っ張り始めの映像の高さ (戻すときの基準)。
+    private var fullscreenSwipeStartHeight: CGFloat = 0
+    /// 切り替わりが決まる引く距離 (pt)。行きも戻りも同じ。
+    private let fullscreenSwipeThreshold: CGFloat = 140
     /// 通常表示で映像の入れ物を画面の上端 (安全領域) へ固定する決まり。
     /// 全画面へ移るときに外し、画面いっぱいの決まりへ切り替える。
     private var videoContainerTopConstraint: NSLayoutConstraint?
@@ -1406,6 +1419,11 @@ final class PlayerViewController: UIViewController {
         // 映像をタップしたら操作帯を出し入れする (Web 版と同じ作り)。
         let tap = UITapGestureRecognizer(target: self, action: #selector(toggleControls))
         surfaceView.addGestureRecognizer(tap)
+        // 全画面のスワイプ (上へ引くと全画面、全画面で下へ引くと戻る)。
+        fullscreenSwipePan.addTarget(self, action: #selector(handleFullscreenSwipe(_:)))
+        fullscreenSwipePan.delegate = self
+        fullscreenSwipePan.maximumNumberOfTouches = 1
+        surfaceView.addGestureRecognizer(fullscreenSwipePan)
 
         // 真ん中の並びの絵の大きさは本家の比率に寄せる (再生/一時停止が
         // 一番大きく、少し戻る/少し進む、場面移動の順に小さく)。
@@ -4725,7 +4743,8 @@ final class PlayerViewController: UIViewController {
         // 収まらない (主に横向き) なら収まる高さまで縮める。
         // 映像自体は resizeAspect で全体が収まるため、切れることはない。
         // 全画面の間は高さの決まり自体を外しているため、ここでは触らない。
-        if !isFullscreen, let heightConstraint = videoHeightConstraint {
+        // 全画面のスワイプで高さを指に付いて動かしている間も触らない。
+        if !isFullscreen, !fullscreenSwipeDriving, let heightConstraint = videoHeightConstraint {
             let ideal = view.bounds.width * 9.0 / 16.0
             let available = view.bounds.height
                 - view.safeAreaInsets.top
@@ -6712,6 +6731,79 @@ final class PlayerViewController: UIViewController {
         }
     }
 
+    /// 全画面のスワイプ。YouTube の実物に合わせ、指に付いて途中
+    /// まで動き、境目 (引く距離の半分) を越えた時点で切り替わり
+    /// が決まる形にする (指を離した瞬間に決まるのではない)。
+    /// - 入る側 (通常表示で上へ引く): 映像の高さが指に付いて
+    ///   広がる。境目を越えたら、その場で enterFullscreen へ
+    ///   切り替える (回転は切り替え側の動きが引き受ける)。
+    ///   境目未満で離したら、高さを元の値へ戻す。
+    /// - 終える側 (全画面で下へ引く): 映像の入れ物が指に付いて
+    ///   縮む。境目を越えたら、その場で exitFullscreen へ切り
+    ///   替える。境目未満で離したら、縮みを元へ戻す。
+    /// 入り方 (ボタン/スワイプ) によらず、状態の切り替えは
+    /// enterFullscreen / exitFullscreen に一本化されているため、
+    /// ボタンで入ってスワイプで戻る (その逆も) でずれない。
+    @objc private func handleFullscreenSwipe(_ gesture: UIPanGestureRecognizer) {
+        let translation = gesture.translation(in: view)
+        switch gesture.state {
+        case .began:
+            fullscreenSwipeCommitted = false
+            if !isFullscreen {
+                fullscreenSwipeDriving = true
+                fullscreenSwipeStartHeight = videoHeightConstraint?.constant
+                    ?? view.bounds.width * 9 / 16
+            }
+        case .changed:
+            guard !fullscreenSwipeCommitted else { return }
+            if isFullscreen {
+                let drag = max(translation.y, 0)
+                if drag >= fullscreenSwipeThreshold {
+                    fullscreenSwipeCommitted = true
+                    // 縮みは短く元へ戻しつつ、切り替え (回転) 側の
+                    // 動きへ渡す。
+                    UIView.animate(withDuration: 0.2) {
+                        self.videoContainer.transform = .identity
+                    }
+                    exitFullscreen()
+                } else {
+                    let scale = 1 - 0.5 * min(
+                        drag / (fullscreenSwipeThreshold * 2), 1)
+                    videoContainer.transform = CGAffineTransform(
+                        scaleX: scale, y: scale)
+                }
+            } else {
+                let extra = max(-translation.y, 0)
+                let maxHeight = view.bounds.height
+                    - view.safeAreaInsets.top - view.safeAreaInsets.bottom
+                videoHeightConstraint?.constant = min(
+                    fullscreenSwipeStartHeight + extra, maxHeight)
+                if extra >= fullscreenSwipeThreshold {
+                    fullscreenSwipeCommitted = true
+                    fullscreenSwipeDriving = false
+                    enterFullscreen()
+                }
+            }
+        case .ended, .cancelled:
+            guard !fullscreenSwipeCommitted else { return }
+            if isFullscreen {
+                UIView.animate(withDuration: 0.25) {
+                    self.videoContainer.transform = .identity
+                }
+            } else if fullscreenSwipeDriving {
+                let startHeight = fullscreenSwipeStartHeight
+                UIView.animate(withDuration: 0.25, animations: {
+                    self.videoHeightConstraint?.constant = startHeight
+                    self.view.layoutIfNeeded()
+                }) { _ in
+                    self.fullscreenSwipeDriving = false
+                }
+            }
+        default:
+            break
+        }
+    }
+
     /// 全画面へ移る。別の画面へは移らず、この画面のまま、映像の
     /// 入れ物を画面いっぱいに広げ、情報欄などを隠し、横向きを要求
     /// する。映像の枠も、コメント・字幕・波形の重ね物も、置き場所を
@@ -7532,5 +7624,19 @@ extension UIViewController {
             mask = .portrait
         }
         scene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+    }
+}
+
+extension PlayerViewController: UIGestureRecognizerDelegate {
+    /// 全画面のスワイプの受け付け判定。向きがはっきり勝つとき
+    /// だけ受ける (通常表示の下向きは、小さい窓への引き下げが
+    /// 使うため、上向きだけを全画面に割り当てる)。
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === fullscreenSwipePan else { return true }
+        let velocity = fullscreenSwipePan.velocity(in: view)
+        if isFullscreen {
+            return velocity.y > 40 && velocity.y > abs(velocity.x) * 1.1
+        }
+        return velocity.y < -40 && -velocity.y > abs(velocity.x) * 1.1
     }
 }
