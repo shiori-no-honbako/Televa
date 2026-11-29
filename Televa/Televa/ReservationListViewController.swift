@@ -10,6 +10,8 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     private let tableView = UITableView(frame: .zero, style: .plain)
     /// 削除したことを知らせる、下端の短い知らせ。
     private let noticeView = BottomNoticeView()
+    /// 横滑り削除の部品 (帯はカードの高さいっぱいに広がる形)。
+    private let swipeDelete = SwipeDeleteController()
     private let headerView = SPHeaderView()
     private let listHeaderView = UIView()
     private let countLabel = UILabel()
@@ -192,6 +194,7 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         refreshControl.tintColor = AppPalette.metaText
         tableView.refreshControl = refreshControl
         noticeView.install(in: view)
+        setupSwipeDelete()
 
         // 中央の状態表示 (読み込み中・案内・空・失敗)。
         statusLabel.font = .scaledSystemFont(ofSize: 14)
@@ -256,6 +259,7 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     /// 切り替えの段は重ね物の下段に残り、上端に留まる
     /// (生放送一覧のカテゴリ帯と同じ)。
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        swipeDelete.reset()
         guard scrollView === tableView else { return }
         let scrolled = scrollView.contentOffset.y + headerTotalHeight
         let hidden = min(max(scrolled, 0), SPHeaderView.height)
@@ -516,45 +520,53 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     /// 左へ滑らせると右端から赤い削除の帯 (ゴミ箱の印) が出て、
     /// 最後まで滑らせるか、出た帯を押すと、その場で削除する
     /// (確認の窓は出さない。YouTube の再生リストと同じ形)。
+    /// 横滑り削除の用意。帯の形は共用部品 (SwipeDeleteController) で
+    /// カードの高さいっぱいに広がる四角い形にそろえる (標準の横滑りは
+    /// 背の高い行で帯が浮いたカプセル形になるため)。
+    private func setupSwipeDelete() {
+        swipeDelete.targetProvider = { [weak self] point in
+            guard let self,
+                  let indexPath = self.tableView.indexPathForRow(at: point),
+                  self.reservations.indices.contains(indexPath.row),
+                  let cell = self.tableView.cellForRow(at: indexPath) as? SwipeDeleteBandCell
+            else { return nil }
+            return (indexPath.row, cell)
+        }
+        swipeDelete.onDelete = { [weak self] row in
+            guard let self, self.reservations.indices.contains(row) else { return }
+            self.swipeDeleteReservation(self.reservations[row])
+        }
+        swipeDelete.install(on: tableView)
+    }
+
+    /// 横滑りからの予約の削除 (確認の窓は出さない)。
     /// 削除できたら行を取り除いて、下端に短い知らせを出す。
     /// 削除の口は詳細画面と同じ deleteReservation を使う。
     /// 詳細画面の削除 (確認の窓つき) はそのまま残してある。
-    func tableView(_ tableView: UITableView,
-                   trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
-        -> UISwipeActionsConfiguration? {
-        guard reservations.indices.contains(indexPath.row) else { return nil }
-        let reservation = reservations[indexPath.row]
-        let delete = UIContextualAction(style: .destructive, title: nil) { [weak self] _, _, completion in
-            completion(true)
+    private func swipeDeleteReservation(_ reservation: Reservation) {
+        Task { [weak self] in
             guard let self else { return }
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    try await APIClient.shared.deleteReservation(id: reservation.id)
-                    if let row = self.reservations.firstIndex(where: { $0.id == reservation.id }) {
-                        self.reservations.remove(at: row)
-                        self.tableView.deleteRows(
-                            at: [IndexPath(row: row, section: 0)], with: .automatic)
-                        self.countLabel.text = "\(self.reservations.count)件"
-                        if self.reservations.isEmpty {
-                            self.showStatus("まだ録画予約がありません。\n番組表から録画予約を追加できます。")
-                        }
+            do {
+                try await APIClient.shared.deleteReservation(id: reservation.id)
+                if let row = self.reservations.firstIndex(where: { $0.id == reservation.id }) {
+                    self.reservations.remove(at: row)
+                    self.tableView.deleteRows(
+                        at: [IndexPath(row: row, section: 0)], with: .automatic)
+                    self.countLabel.text = "\(self.reservations.count)件"
+                    if self.reservations.isEmpty {
+                        self.showStatus("まだ録画予約がありません。\n番組表から録画予約を追加できます。")
                     }
-                    self.noticeView.show("予約を削除しました")
-                } catch {
-                    let alert = UIAlertController(
-                        title: "削除できませんでした",
-                        message: "通信に失敗しました。もう一度お試しください。",
-                        preferredStyle: .alert)
-                    alert.addAction(UIAlertAction(title: "OK", style: .default))
-                    self.present(alert, animated: true)
                 }
+                self.noticeView.show("予約を削除しました")
+            } catch {
+                let alert = UIAlertController(
+                    title: "削除できませんでした",
+                    message: "通信に失敗しました。もう一度お試しください。",
+                    preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.present(alert, animated: true)
             }
         }
-        delete.image = UIImage(
-            systemName: "trash",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
-        return UISwipeActionsConfiguration(actions: [delete])
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -864,6 +876,7 @@ final class ReservationCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        cleanupSwipeDeleteBand()
         logoView.image = nil
         logoView.isHidden = true
         onToggle = nil
@@ -951,4 +964,13 @@ extension ReservationListViewController: TabRootScrollingToTop {
     func scrollTabContentToTop() {
         tableView.scrollToTopForTabRetap()
     }
+}
+
+// MARK: - 横滑り削除の帯の形 (SwipeDeleteBandCell)
+
+extension ReservationCell: SwipeDeleteBandCell {
+    var swipeMovingView: UIView { cardView }
+    var swipeBandSuperview: UIView { contentView }
+    var swipeBandFrame: CGRect { cardView.frame }
+    var swipeBandCornerRadius: CGFloat { 12 }
 }

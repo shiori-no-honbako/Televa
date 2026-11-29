@@ -66,6 +66,8 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
     private let tableView = UITableView(frame: .zero, style: .plain)
     /// 外したことを知らせる、下端の短い知らせ。
     private let noticeView = BottomNoticeView()
+    /// 横滑り削除の部品 (帯は行の高さいっぱいに広がる形)。
+    private let swipeDelete = SwipeDeleteController()
     /// 末尾の読み足し表示 (読み込み中の印)。テーブルの末尾に付け、
     /// 読み足していないときは高さ 0 で場所を取らない。
     private let loadMoreFooterView = UIView()
@@ -170,6 +172,7 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
             }
         }
         noticeView.install(in: view)
+        setupSwipeDelete()
     }
 
     /// 見出し帯 (視聴履歴の画面と同じ形)。
@@ -561,6 +564,7 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        swipeDelete.reset()
         loadMoreIfNeeded()
     }
 
@@ -592,20 +596,24 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
     /// (確認の窓は出さない。YouTube の再生リストと同じ形)。
     /// 外したら、下端に短い知らせを出す。外す処理自体は、
     /// カード上のボタンと同じ手順 (removeFromMylist) を使う。
-    func tableView(_ tableView: UITableView,
-                   trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
-        -> UISwipeActionsConfiguration? {
-        guard programs.indices.contains(indexPath.row) else { return nil }
-        let program = programs[indexPath.row]
-        let remove = UIContextualAction(style: .destructive, title: nil) { [weak self] _, _, completion in
-            self?.removeFromMylist(program: program)
-            self?.noticeView.show("マイリストから削除しました")
-            completion(true)
+    /// 帯の形は共用部品 (SwipeDeleteController) で、行の高さいっぱいに
+    /// 広がる四角い形にそろえる。
+    private func setupSwipeDelete() {
+        swipeDelete.targetProvider = { [weak self] point in
+            guard let self,
+                  let indexPath = self.tableView.indexPathForRow(at: point),
+                  self.programs.indices.contains(indexPath.row),
+                  let cell = self.tableView.cellForRow(at: indexPath) as? SwipeDeleteBandCell
+            else { return nil }
+            return (indexPath.row, cell)
         }
-        remove.image = UIImage(
-            systemName: "trash",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
-        return UISwipeActionsConfiguration(actions: [remove])
+        swipeDelete.onDelete = { [weak self] row in
+            guard let self, self.programs.indices.contains(row) else { return }
+            let program = self.programs[row]
+            self.removeFromMylist(program: program)
+            self.noticeView.show("マイリストから削除しました")
+        }
+        swipeDelete.install(on: tableView)
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

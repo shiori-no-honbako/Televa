@@ -28,6 +28,7 @@
 		200000000000000000000061 /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000057 /* NetworkMonitor.swift */; };
 		200000000000000000000062 /* PlaybackSettingsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000058 /* PlaybackSettingsViewController.swift */; };
 		200000000000000000000063 /* StreamRelayServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000059 /* StreamRelayServer.swift */; };
+		200000000000000000000221 /* SwipeDeleteBand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000220 /* SwipeDeleteBand.swift */; };
 		200000000000000000000065 /* SettingsCategoryViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000064 /* SettingsCategoryViewController.swift */; };
 		200000000000000000000067 /* TimeTableViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000066 /* TimeTableViewController.swift */; };
 		200000000000000000000211 /* TimeTableSearchViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000210 /* TimeTableSearchViewController.swift */; };
@@ -121,6 +122,7 @@
 		200000000000000000000057 /* NetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkMonitor.swift; sourceTree = "<group>"; };
 		200000000000000000000058 /* PlaybackSettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackSettingsViewController.swift; sourceTree = "<group>"; };
 		200000000000000000000059 /* StreamRelayServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamRelayServer.swift; sourceTree = "<group>"; };
+		200000000000000000000220 /* SwipeDeleteBand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeDeleteBand.swift; sourceTree = "<group>"; };
 		200000000000000000000064 /* SettingsCategoryViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsCategoryViewController.swift; sourceTree = "<group>"; };
 		200000000000000000000066 /* TimeTableViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeTableViewController.swift; sourceTree = "<group>"; };
 		200000000000000000000210 /* TimeTableSearchViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeTableSearchViewController.swift; sourceTree = "<group>"; };
@@ -284,6 +286,7 @@
 				200000000000000000000057 /* NetworkMonitor.swift */,
 				200000000000000000000058 /* PlaybackSettingsViewController.swift */,
 				200000000000000000000059 /* StreamRelayServer.swift */,
+				200000000000000000000220 /* SwipeDeleteBand.swift */,
 				200000000000000000000064 /* SettingsCategoryViewController.swift */,
 				200000000000000000000066 /* TimeTableViewController.swift */,
 				200000000000000000000210 /* TimeTableSearchViewController.swift */,
@@ -473,6 +476,7 @@
 				200000000000000000000061 /* NetworkMonitor.swift in Sources */,
 				200000000000000000000062 /* PlaybackSettingsViewController.swift in Sources */,
 				200000000000000000000063 /* StreamRelayServer.swift in Sources */,
+				200000000000000000000221 /* SwipeDeleteBand.swift in Sources */,
 				200000000000000000000065 /* SettingsCategoryViewController.swift in Sources */,
 				200000000000000000000067 /* TimeTableViewController.swift in Sources */,
 				200000000000000000000211 /* TimeTableSearchViewController.swift in Sources */,
