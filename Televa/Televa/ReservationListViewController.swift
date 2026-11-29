@@ -571,10 +571,12 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     }
 }
 
-/// 予約カード1件。Web 版の予約カード (スマホ縦) の並び:
-/// 左の列に優先度の印と有効/無効の切り替え、右に題名 → 状態の印 →
-/// 局ロゴと局名 → 時刻 → 説明 → コメントと録画予定サイズ。
-/// 無効な予約は切り替え以外を薄く表示する (Web 版と同じ)。
+/// 予約カード1件。並びは録画一覧のカードにそろえ、題名 → 局ロゴと
+/// 局名・日時 → 状態の行 (状態の印・録画中・優先度・有効/無効の
+/// 切り替え) → 説明 → コメントと録画予定サイズ、とする。予約には
+/// サムネイルが無いため、画像の帯は作らない。余白・角丸・文字の
+/// 大きさは録画のカードと共通の値にする。無効な予約は切り替え
+/// 以外を薄く表示する。
 final class ReservationCell: UITableViewCell {
     static let reuseID = "ReservationCell"
 
@@ -583,6 +585,8 @@ final class ReservationCell: UITableViewCell {
     private let cardView = UIView()
     private let priorityBox = UIView()
     private let priorityLabel = UILabel()
+    private let priorityCaption = UILabel()
+    private let priorityGroup = UIStackView()
     private let toggle = UISwitch()
     private let toggleStateLabel = UILabel()
     private let recordingStack = UIStackView()
@@ -594,6 +598,8 @@ final class ReservationCell: UITableViewCell {
     private let logoView = UIImageView()
     private let channelLabel = UILabel()
     private let timeLabel = UILabel()
+    private let metaStack = UIStackView()
+    private let statusRow = UIStackView()
     private let descriptionLabel = UILabel()
     private let commentLabel = UILabel()
     private let sizeLabel = UILabel()
@@ -613,85 +619,21 @@ final class ReservationCell: UITableViewCell {
         cardView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(cardView)
 
-        // 左の列: 優先度の箱と、その下の切り替え。
-        priorityBox.layer.cornerRadius = 4
-        priorityBox.layer.borderWidth = 1
-        priorityBox.layer.borderColor = AppPalette.outlineBorder.cgColor
-        priorityBox.translatesAutoresizingMaskIntoConstraints = false
-        priorityLabel.font = .scaledSystemFont(ofSize: 15, weight: .bold)
-        priorityLabel.textColor = AppPalette.text
-        priorityLabel.textAlignment = .center
-        priorityLabel.translatesAutoresizingMaskIntoConstraints = false
-        priorityBox.addSubview(priorityLabel)
-        let priorityCaption = UILabel()
-        priorityCaption.text = "優先度"
-        priorityCaption.font = .scaledSystemFont(ofSize: 9.5)
-        priorityCaption.textColor = AppPalette.metaText
-        priorityCaption.textAlignment = .center
-        priorityCaption.translatesAutoresizingMaskIntoConstraints = false
-
-        toggle.translatesAutoresizingMaskIntoConstraints = false
-        toggle.addTarget(self, action: #selector(toggleChanged), for: .valueChanged)
-        toggleStateLabel.font = .scaledSystemFont(ofSize: 10)
-        toggleStateLabel.textColor = AppPalette.metaText
-        toggleStateLabel.textAlignment = .center
-        toggleStateLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        recordingDot.backgroundColor = AppPalette.recordingDot
-        recordingDot.layer.cornerRadius = 5
-        recordingDot.translatesAutoresizingMaskIntoConstraints = false
-        recordingLabel.text = "録画中"
-        recordingLabel.font = .scaledSystemFont(ofSize: 10)
-        recordingLabel.textColor = AppPalette.metaText
-        recordingLabel.textAlignment = .center
-        recordingLabel.translatesAutoresizingMaskIntoConstraints = false
-        recordingStack.addArrangedSubview(recordingDot)
-        recordingStack.addArrangedSubview(recordingLabel)
-        recordingStack.axis = .vertical
-        recordingStack.alignment = .center
-        recordingStack.spacing = 4
-        recordingStack.isHidden = true
-        recordingStack.translatesAutoresizingMaskIntoConstraints = false
-        recordingDot.widthAnchor.constraint(equalToConstant: 10).isActive = true
-        recordingDot.heightAnchor.constraint(equalToConstant: 10).isActive = true
-
-        let leftColumn = UIStackView(arrangedSubviews: [
-            priorityBox, priorityCaption, toggle, toggleStateLabel, recordingStack,
-        ])
-        leftColumn.axis = .vertical
-        leftColumn.alignment = .center
-        leftColumn.spacing = 4
-        leftColumn.setCustomSpacing(2, after: priorityBox)
-        leftColumn.setCustomSpacing(10, after: priorityCaption)
-        leftColumn.setCustomSpacing(2, after: toggle)
-        leftColumn.translatesAutoresizingMaskIntoConstraints = false
-        // 録画中は切り替えの代わりに録画中の印を出すため、両方を同じ列に
-        // 入れて出し分ける (録画中は toggle 側を隠す)。
-        cardView.addSubview(leftColumn)
-
-        // 右の本文。
-        titleLabel.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+        // 題名 (録画カードと同じ 15pt)。
+        titleLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
         titleLabel.textColor = AppPalette.text
         titleLabel.numberOfLines = 2
         titleLabel.lineBreakMode = .byTruncatingTail
 
-        statusChip.font = .scaledSystemFont(ofSize: 10.5, weight: .semibold)
-        statusChip.textColor = .white
-        statusChip.layer.cornerRadius = 4
-        statusChip.clipsToBounds = true
-        statusChip.textInsets = UIEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
-        statusChip.translatesAutoresizingMaskIntoConstraints = false
-        let chipRow = UIStackView(arrangedSubviews: [statusChip, UIView()])
-        chipRow.axis = .horizontal
-        chipRow.translatesAutoresizingMaskIntoConstraints = false
-
+        // 局ロゴと局名・日時 (録画カードと同じ寸法と並び: ロゴ
+        // 24x14・角丸 4、局名 12.5pt、その下に日時 12pt、間は 1pt)。
         logoView.contentMode = .scaleAspectFill
         logoView.clipsToBounds = true
         logoView.backgroundColor = AppPalette.placeholder
         logoView.layer.cornerRadius = 4
         logoView.isHidden = true
         logoView.translatesAutoresizingMaskIntoConstraints = false
-        channelLabel.font = .scaledSystemFont(ofSize: 11.5)
+        channelLabel.font = .scaledSystemFont(ofSize: 12.5)
         channelLabel.textColor = AppPalette.metaText
         channelLabel.numberOfLines = 1
         channelLabel.lineBreakMode = .byTruncatingTail
@@ -700,22 +642,103 @@ final class ReservationCell: UITableViewCell {
         metaRow.alignment = .center
         metaRow.spacing = 8
         metaRow.translatesAutoresizingMaskIntoConstraints = false
-
-        timeLabel.font = .scaledSystemFont(ofSize: 11)
+        timeLabel.font = .scaledSystemFont(ofSize: 12)
         timeLabel.textColor = AppPalette.metaText
         timeLabel.numberOfLines = 1
         timeLabel.lineBreakMode = .byTruncatingTail
+        metaStack.addArrangedSubview(metaRow)
+        metaStack.addArrangedSubview(timeLabel)
+        metaStack.axis = .vertical
+        metaStack.spacing = 1
+        metaStack.translatesAutoresizingMaskIntoConstraints = false
 
-        descriptionLabel.font = .scaledSystemFont(ofSize: 10)
+        // 状態の印 (録画カードの印と同じ寸法: 10.5pt、角丸 4、
+        // 内側の余白は上下 3・左右 7)。
+        statusChip.font = .scaledSystemFont(ofSize: 10.5, weight: .semibold)
+        statusChip.textColor = .white
+        statusChip.layer.cornerRadius = 4
+        statusChip.clipsToBounds = true
+        statusChip.textInsets = UIEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
+        statusChip.translatesAutoresizingMaskIntoConstraints = false
+
+        // 録画中の印 (丸と文字を横並びに)。
+        recordingDot.backgroundColor = AppPalette.recordingDot
+        recordingDot.layer.cornerRadius = 5
+        recordingDot.translatesAutoresizingMaskIntoConstraints = false
+        recordingLabel.text = "録画中"
+        recordingLabel.font = .scaledSystemFont(ofSize: 10)
+        recordingLabel.textColor = AppPalette.metaText
+        recordingLabel.translatesAutoresizingMaskIntoConstraints = false
+        recordingStack.addArrangedSubview(recordingDot)
+        recordingStack.addArrangedSubview(recordingLabel)
+        recordingStack.axis = .horizontal
+        recordingStack.alignment = .center
+        recordingStack.spacing = 4
+        recordingStack.isHidden = true
+        recordingStack.translatesAutoresizingMaskIntoConstraints = false
+        recordingDot.widthAnchor.constraint(equalToConstant: 10).isActive = true
+        recordingDot.heightAnchor.constraint(equalToConstant: 10).isActive = true
+
+        // 優先度の印 (見出しと数字の箱を横並びに)。
+        priorityBox.layer.cornerRadius = 4
+        priorityBox.layer.borderWidth = 1
+        priorityBox.layer.borderColor = AppPalette.outlineBorder.cgColor
+        priorityBox.translatesAutoresizingMaskIntoConstraints = false
+        priorityLabel.font = .scaledSystemFont(ofSize: 13, weight: .bold)
+        priorityLabel.textColor = AppPalette.text
+        priorityLabel.textAlignment = .center
+        priorityLabel.translatesAutoresizingMaskIntoConstraints = false
+        priorityBox.addSubview(priorityLabel)
+        priorityCaption.text = "優先度"
+        priorityCaption.font = .scaledSystemFont(ofSize: 10)
+        priorityCaption.textColor = AppPalette.metaText
+        priorityCaption.translatesAutoresizingMaskIntoConstraints = false
+        priorityGroup.addArrangedSubview(priorityCaption)
+        priorityGroup.addArrangedSubview(priorityBox)
+        priorityGroup.axis = .horizontal
+        priorityGroup.alignment = .center
+        priorityGroup.spacing = 4
+        priorityGroup.translatesAutoresizingMaskIntoConstraints = false
+
+        // 有効/無効の切り替えと状態の文字 (横並び。状態の文字が
+        // 切り替えの左に来る)。
+        toggle.translatesAutoresizingMaskIntoConstraints = false
+        toggle.addTarget(self, action: #selector(toggleChanged), for: .valueChanged)
+        toggleStateLabel.font = .scaledSystemFont(ofSize: 10.5)
+        toggleStateLabel.textColor = AppPalette.metaText
+        toggleStateLabel.translatesAutoresizingMaskIntoConstraints = false
+        let toggleGroup = UIStackView(arrangedSubviews: [toggleStateLabel, toggle])
+        toggleGroup.axis = .horizontal
+        toggleGroup.alignment = .center
+        toggleGroup.spacing = 6
+        toggleGroup.translatesAutoresizingMaskIntoConstraints = false
+
+        // 状態の行: 印 → 録画中 → 優先度 → (空き) → 状態と切り替え。
+        let statusSpacer = UIView()
+        statusSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        statusRow.addArrangedSubview(statusChip)
+        statusRow.addArrangedSubview(recordingStack)
+        statusRow.addArrangedSubview(priorityGroup)
+        statusRow.addArrangedSubview(statusSpacer)
+        statusRow.addArrangedSubview(toggleGroup)
+        statusRow.axis = .horizontal
+        statusRow.alignment = .center
+        statusRow.spacing = 8
+        statusRow.translatesAutoresizingMaskIntoConstraints = false
+
+        // 説明 (録画カードと同じ 12pt)。
+        descriptionLabel.font = .scaledSystemFont(ofSize: 12)
         descriptionLabel.textColor = AppPalette.metaText
         descriptionLabel.numberOfLines = 2
         descriptionLabel.lineBreakMode = .byTruncatingTail
 
-        commentLabel.font = .scaledSystemFont(ofSize: 10.5)
+        // 最下段: コメント (左) と録画予定サイズ (右)。文字の
+        // 大きさは録画カードの容量表示と同じ 11pt。
+        commentLabel.font = .scaledSystemFont(ofSize: 11)
         commentLabel.textColor = AppPalette.metaText
         commentLabel.numberOfLines = 1
         commentLabel.lineBreakMode = .byTruncatingTail
-        sizeLabel.font = .scaledSystemFont(ofSize: 10.5)
+        sizeLabel.font = .scaledSystemFont(ofSize: 11)
         sizeLabel.textColor = AppPalette.metaText
         sizeLabel.textAlignment = .right
         let bottomRow = UIStackView(arrangedSubviews: [commentLabel, sizeLabel])
@@ -725,23 +748,22 @@ final class ReservationCell: UITableViewCell {
         sizeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         commentLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        // 本文の縦並び: 題名 → 局名・日時 → 状態の行 → 説明 → 最下段。
         textStack.addArrangedSubview(titleLabel)
-        textStack.addArrangedSubview(chipRow)
-        textStack.addArrangedSubview(metaRow)
-        textStack.addArrangedSubview(timeLabel)
+        textStack.addArrangedSubview(metaStack)
+        textStack.addArrangedSubview(statusRow)
         textStack.addArrangedSubview(descriptionLabel)
         textStack.addArrangedSubview(bottomRow)
         textStack.axis = .vertical
         textStack.translatesAutoresizingMaskIntoConstraints = false
-        textStack.setCustomSpacing(5, after: titleLabel)
-        textStack.setCustomSpacing(5, after: chipRow)
-        textStack.setCustomSpacing(1, after: metaRow)
-        textStack.setCustomSpacing(4, after: timeLabel)
-        textStack.setCustomSpacing(5, after: descriptionLabel)
+        textStack.setCustomSpacing(4, after: titleLabel)
+        textStack.setCustomSpacing(6, after: metaStack)
+        textStack.setCustomSpacing(4, after: statusRow)
+        textStack.setCustomSpacing(4, after: descriptionLabel)
         cardView.addSubview(textStack)
 
         // 波紋の入れ物はカードの一番上に重ねる (操作は受けないため、
-        // 左の列の切り替えは今までどおり直接触れる)。
+        // 状態の行の切り替えは今までどおり直接触れる)。
         cardView.addSubview(ripple.container)
 
         NSLayoutConstraint.activate([
@@ -749,19 +771,16 @@ final class ReservationCell: UITableViewCell {
             cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
             cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
             cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            priorityBox.widthAnchor.constraint(equalToConstant: 38),
-            priorityBox.heightAnchor.constraint(equalToConstant: 30),
+            priorityBox.widthAnchor.constraint(equalToConstant: 32),
+            priorityBox.heightAnchor.constraint(equalToConstant: 24),
             priorityLabel.centerXAnchor.constraint(equalTo: priorityBox.centerXAnchor),
             priorityLabel.centerYAnchor.constraint(equalTo: priorityBox.centerYAnchor),
             logoView.widthAnchor.constraint(equalToConstant: 24),
             logoView.heightAnchor.constraint(equalToConstant: 14),
-            leftColumn.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 9),
-            leftColumn.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 10),
-            leftColumn.widthAnchor.constraint(equalToConstant: 46),
-            textStack.leadingAnchor.constraint(equalTo: leftColumn.trailingAnchor, constant: 10),
-            textStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -9),
-            textStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 8),
-            textStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -8),
+            textStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
+            textStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 10),
+            textStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -10),
         ])
     }
 
@@ -776,7 +795,7 @@ final class ReservationCell: UITableViewCell {
     // カードへのタッチで波紋を出す。押したときの反応は波紋だけで、
     // 地の変化は付けない (他のカードとそろえる)。タッチは中身の
     // 部品 (文字や絵) では受けず、カード面を通してセルまで届く。
-    // 左の列の切り替えへのタッチは切り替え側が受け取るため、
+    // 状態の行の切り替えへのタッチは切り替え側が受け取るため、
     // こちらには届かない。スクロールが始まると「取り消し」が
     // 届くので、そこで波紋を取り消す。
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -852,10 +871,13 @@ final class ReservationCell: UITableViewCell {
         sizeLabel.text = ReservationStatusDisplay.sizeText(
             bytes: reservation.estimated_recording_file_size)
 
-        // 無効な予約は本文を薄くする (切り替えだけははっきり見せる)。
+        // 無効な予約は本文を薄くする (状態の文字と切り替えだけは
+        // はっきり見せる)。
         let dimmed: CGFloat = isEnabled ? 1 : 0.45
-        textStack.alpha = dimmed
-        priorityBox.alpha = dimmed
+        for view in [titleLabel, metaStack, statusChip, recordingStack,
+                     priorityGroup, descriptionLabel, commentLabel, sizeLabel] {
+            view.alpha = dimmed
+        }
     }
 
     /// いまこの行が表している予約の局の ID (ロゴの取り込み完了時に、
