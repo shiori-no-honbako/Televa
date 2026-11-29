@@ -411,6 +411,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         listTitleLabel.text = "録画番組一覧"
         listTitleLabel.font = .scaledSystemFont(ofSize: 22, weight: .bold)
         listTitleLabel.textColor = AppPalette.text
+        // 見出し行は幅が足りないときに見出し文字の側を縮める
+        // (切り替えボタンが幅 0 に潰れた実害があったため。
+        // ボタンの側は下の制約で幅を固定する)。
+        listTitleLabel.setContentCompressionResistancePriority(
+            .defaultLow, for: .horizontal)
         listTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         listHeaderView.addSubview(listTitleLabel)
         countLabel.font = .scaledSystemFont(ofSize: 14)
@@ -644,6 +649,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             displayToggleButton.trailingAnchor.constraint(equalTo: filterButton.leadingAnchor, constant: -8),
             displayToggleButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
             displayToggleButton.heightAnchor.constraint(equalToConstant: 28),
+            // 幅は固定する。絵だけのボタンを中身の大きさ任せに
+            // すると、戻る印が出る押し込み表示では見出し行の
+            // 幅が足りず、ボタンが幅 0 に潰れて消えてしまう。
+            displayToggleButton.widthAnchor.constraint(equalToConstant: 44),
             tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
