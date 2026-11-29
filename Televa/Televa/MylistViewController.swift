@@ -10,9 +10,9 @@ import UIKit
 ///   追加順のときは、登録の並びを保つ取り方 (order=ids) でサーバーから取り、
 ///   録画順のときは、登録済みの番号の範囲内で録画日時の順に並べ替えて取る
 ///   (Web 版と同じ取り方)。
-/// - 並びは録画一覧と同じカード (VideoCell) で、30件ごとのページ分け、
-///   ページ送りは一覧の上と下の両方に置く (録画一覧・視聴履歴と同じ)。
-/// - カードを押すと再生画面へ移る。カードの「⋮」ボタンのメニューに
+/// - 並びは細い行 (CompactVideoCell) で、30件ごとのページ分け、
+///   ページ送りは一覧の上と下の両方に置く (視聴履歴と同じ)。
+/// - 行を押すと再生画面へ移る。行の「⋮」ボタンのメニューに
 ///   「マイリストから削除」を置く。録画一覧と同じ「録画ファイル情報を
 ///   表示」「視聴済みにする」「保護する／外す」(拡張版だけ) も一緒に出す。
 ///
@@ -141,7 +141,7 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
 
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.register(VideoCell.self, forCellReuseIdentifier: VideoCell.reuseID)
+        tableView.register(CompactVideoCell.self, forCellReuseIdentifier: CompactVideoCell.reuseID)
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 125
         tableView.backgroundColor = AppPalette.background
@@ -507,12 +507,9 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: VideoCell.reuseID, for: indexPath) as! VideoCell
+        let cell = tableView.dequeueReusableCell(withIdentifier: CompactVideoCell.reuseID, for: indexPath) as! CompactVideoCell
         let program = programs[indexPath.row]
         cell.configure(with: program)
-        // 一覧全体で1枚の面にする (Web 版の組み方)。
-        cell.configureGroupPosition(
-            VideoCell.groupPosition(row: indexPath.row, count: programs.count))
         cell.configureOfflineBadge(
             downloaded: OfflineVideoLibrary.shared.contains(videoID: program.id),
             phase: OfflineDownloadManager.shared.phase(for: program.id))
@@ -551,7 +548,7 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
                 return
             }
             self.logoCache.setObject(image, forKey: channelID as NSString)
-            if let cell = self.tableView.cellForRow(at: indexPath) as? VideoCell,
+            if let cell = self.tableView.cellForRow(at: indexPath) as? CompactVideoCell,
                self.programs.indices.contains(indexPath.row),
                self.programs[indexPath.row].channel?.id == channelID {
                 cell.setLogo(image)
@@ -562,7 +559,7 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
     /// サムネイルをセルへ出す。端末に控えがあれば、その場でこのセルへ
     /// 即座に出す。セルが作り直されても、控えのある番組は仮の絵のままに
     /// ならない。控えが無いときだけサーバーへ取りに行く。
-    private func loadThumbnail(for program: RecordedProgram, into cell: VideoCell) {
+    private func loadThumbnail(for program: RecordedProgram, into cell: CompactVideoCell) {
         if let cached = thumbnailCache.object(forKey: NSNumber(value: program.id)) {
             cell.setThumbnail(cached)
             return
@@ -623,7 +620,7 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
     /// セルが使い回されて別の番組に変わっていたら出さない。
     private func applyThumbnail(_ image: UIImage, videoID: Int) {
         guard let row = thumbnailRow(videoID: videoID),
-              let cell = tableView.cellForRow(at: IndexPath(row: row, section: 0)) as? VideoCell,
+              let cell = tableView.cellForRow(at: IndexPath(row: row, section: 0)) as? CompactVideoCell,
               cell.thumbnailProgramID == videoID else { return }
         cell.setThumbnail(image)
     }

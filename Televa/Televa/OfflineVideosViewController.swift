@@ -42,7 +42,7 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
 
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.register(VideoCell.self, forCellReuseIdentifier: VideoCell.reuseID)
+        tableView.register(CompactVideoCell.self, forCellReuseIdentifier: CompactVideoCell.reuseID)
         tableView.register(OfflineProgressCell.self, forCellReuseIdentifier: OfflineProgressCell.reuseID)
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 125
@@ -209,15 +209,11 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
             return cell
         }
         let cell = tableView.dequeueReusableCell(
-            withIdentifier: VideoCell.reuseID, for: indexPath) as! VideoCell
+            withIdentifier: CompactVideoCell.reuseID, for: indexPath) as! CompactVideoCell
         let record = records[indexPath.row]
         cell.configure(with: record.makeProgram())
-        // ダウンロード済みの一覧全体で1枚の面にする (他の一覧と同じ組み方)。
-        cell.configureGroupPosition(
-            VideoCell.groupPosition(row: indexPath.row, count: records.count))
         cell.configureOfflineBadge(downloaded: true, phase: nil)
         cell.configureCardMenu(nil)
-        cell.configureSelection(active: false, selected: false)
         if let url = OfflineVideoLibrary.shared.thumbnailURL(for: record),
            let data = try? Data(contentsOf: url),
            let image = UIImage(data: data) {
