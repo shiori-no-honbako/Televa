@@ -178,9 +178,10 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
     /// チューナーの使用区間 (改造サーバーが番組表の応答に付けるもの)。
     /// 時刻軸の使用帯の描画に使う (拡張版だけ)。
     private var tunerBusyIntervals: [TimeTableTunerBusyInterval] = []
-    /// 使用帯の色付けの境目になる台数 (Web 版の固定値と同じ 2)。
-    /// この台数以上使われている区間だけに色を付ける。
-    private static let maxTunerCount = 2
+    /// 接続先サーバーのチューナーの総数 (番組表の応答に付いてくるもの)。
+    /// 同時使用数がこの総数以上になった区間だけを「満杯」として色を付ける。
+    /// 総数が分からない (応答に無い・null) ときは満杯の色付けをしない。
+    private var tunerTotalCount: Int?
     private var isLoading = false
 
     // MARK: 表示位置の保存と復元 (拡張版だけ)
@@ -776,6 +777,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
                 // オンのときだけ受け取る (トグルの対象からは外した)。
                 self.tunerBusyIntervals = SettingsStore.shared.timeTableReservationHighlightEnabled
                     ? (response.tuner_busy_intervals ?? []) : []
+                self.tunerTotalCount = response.tuner_total_count
                 self.statusLabel.text = self.channels.isEmpty ? "番組表がありません。" : nil
                 self.buildGrid()
                 self.hasCompletedInitialLoad = true
@@ -904,7 +906,10 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             if SettingsStore.shared.timeTableReservationHighlightEnabled {
                 let hourEnd = hourDate.addingTimeInterval(3600)
                 for interval in tunerBusyIntervals {
-                    guard interval.tuner_count >= Self.maxTunerCount else { continue }
+                    // 満杯の判定は接続先サーバーの総数で行う。総数が
+                    // 分からないときは、どの区間も満杯として塗らない。
+                    guard let tunerTotalCount,
+                          interval.tuner_count >= tunerTotalCount else { continue }
                     guard let start = interval.startDate, let end = interval.endDate else { continue }
                     let segmentStart = max(start, hourDate)
                     let segmentEnd = min(end, hourEnd)

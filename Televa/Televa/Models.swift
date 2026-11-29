@@ -824,9 +824,14 @@ struct TimeTableResponse: Codable {
     /// 予約の取得に失敗したときなどは空で返る。通常のサーバーの応答には
     /// 項目自体が無いため任意にしている。
     let tuner_busy_intervals: [TimeTableTunerBusyInterval]?
+    /// 接続先サーバーのチューナーの総数 (ローカル改造のサーバーが付ける)。
+    /// 使用区間が「満杯」かどうかの判定に使う。サーバーが総数を
+    /// 知らせてこないとき (通常のサーバー、取得失敗など) は nil で、
+    /// その場合は満杯の塗りを出さない。
+    let tuner_total_count: Int?
 
     private enum CodingKeys: String, CodingKey {
-        case channels, date_range, tuner_busy_intervals
+        case channels, date_range, tuner_busy_intervals, tuner_total_count
     }
 
     init(from decoder: Decoder) throws {
@@ -841,6 +846,8 @@ struct TimeTableResponse: Codable {
             ?? TimeTableDateRange(earliest: "", latest: "")
         tuner_busy_intervals = try container.decodeIfPresent(
             [TimeTableTunerBusyInterval].self, forKey: .tuner_busy_intervals)
+        tuner_total_count = try container.decodeIfPresent(
+            Int.self, forKey: .tuner_total_count)
     }
 }
 
