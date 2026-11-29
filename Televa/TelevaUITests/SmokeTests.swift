@@ -373,8 +373,11 @@ final class DragSelectionTests: XCTestCase {
 
         // グリッド表示へ切り替える。切り替えボタンは絵だけの
         // ボタンで、説明文での検索が不安定だったため、固定の
-        // 識別子で探し、説明文の値でいまの表示を判定する
-        // (既にグリッドのときは押さない)。
+        // 識別子で探し、説明文の値でいまの表示を判定する。
+        // 切り替えは3形式の順送り (カード → グリッド → 細い行)
+        // で、説明文は「次の形式へ切り替える」を指す。まず
+        // カードの一覧 (説明文が「グリッド表示に切り替える」) へ
+        // そろえてから、1回押してグリッドにする。
         let toggle = app.buttons["displayToggleButton"]
         if !toggle.waitForExistence(timeout: 10) {
             // 探せなかったときは、画面の階層を記録に残す
@@ -382,15 +385,19 @@ final class DragSelectionTests: XCTestCase {
             print(app.debugDescription)
         }
         XCTAssertTrue(toggle.exists, "表示の切り替えボタンが見つかりませんでした")
-        if toggle.label == "グリッド表示に切り替える" {
+        for _ in 0..<2 where toggle.label != "グリッド表示に切り替える" {
             toggle.tap()
-            let flipped = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "label == %@", "一覧表示に切り替える"),
-                object: toggle)
-            XCTAssertEqual(
-                XCTWaiter.wait(for: [flipped], timeout: 10), .completed,
-                "グリッド表示へ切り替わりませんでした")
         }
+        XCTAssertEqual(
+            toggle.label, "グリッド表示に切り替える",
+            "カードの一覧へそろえられませんでした")
+        toggle.tap()
+        let flipped = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "細い行に切り替える"),
+            object: toggle)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [flipped], timeout: 10), .completed,
+            "グリッド表示へ切り替わりませんでした")
         XCTAssertTrue(
             title2.waitForExistence(timeout: 10),
             "グリッド表示に2件目が表示されませんでした")
@@ -420,9 +427,10 @@ final class DragSelectionTests: XCTestCase {
             "グリッドのドラッグで2件選べませんでした")
         attachScreenshot("16-ドラッグ選択-グリッドで2件選択")
 
-        // 選択を終えて、一覧表示へ戻す。
+        // 選択を終えて、カードの一覧へ戻す (グリッドからは
+        // 順送りで2回押す: グリッド → 細い行 → カード)。
         app.buttons["選択を終える"].tap()
-        if toggle.label == "一覧表示に切り替える" {
+        for _ in 0..<2 where toggle.label != "グリッド表示に切り替える" {
             toggle.tap()
         }
     }
