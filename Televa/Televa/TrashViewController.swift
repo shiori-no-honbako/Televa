@@ -4,80 +4,58 @@ import UIKit
 ///
 /// なぞり選択の始め方の判定を、受け口が始まる前に済ませるための
 /// もの。この受け口は選択中だけ有効になる (有効化は画面側)。
-/// 選択中は、項目の上から始めたドラッグをなぞり選択として優先
-/// して取り込む: 指の動きを親に渡さず手元に留め、縦の動きが
-/// はっきりした時点で取り込む。一覧のスクロールはこの受け口が
-/// 失敗するまで始めないよう頼んである (require(toFail:)) ため、
-/// 取り込みが決まるまでの間は一覧が動かず、決まった瞬間に位置が
-/// 跳ぶこともない。判定前に指が離れればタップとしてそのまま
-/// 処理される。
-/// 向きの判定は、指が動くたびに繰り返し行う。実物の指は、触れた
-/// 直後に接地面が落ち着くまでの横揺れや、滑らせ始めの斜めの
-/// 動きを含み、最初の少しの移動だけで向きを決めると、その
-/// 一瞬の傾きで判定がスクロール側へ倒れて、もう取り戻せない。
-/// 取り込む条件は「縦の動きが 10pt 以上で、横の動きの 0.6 倍
-/// 以上」。縦と横がほぼ同じ 45 度のドラッグでも取り込む
-/// (自動テストで、45 度のドラッグが「縦が横以上」の条件では
-/// 最後まで取り込まれないことを確認した)。取り込まないのは、
-/// 横の動きが縦の1.5倍以上で、移動量も 28pt 以上あるとき
-/// (はっきり横へのドラッグ) だけ。それ以外の斜めのドラッグは、
-/// 向きがはっきりするまで判定を持ち越す。決まらないまま
-/// スクロールへ渡すことはしない: 先頭で下へ引く動きを渡すと
-/// 引っ張って更新が走り、読み直しで選択中が終わってしまう
-/// (自動テストで確認した実害)。
+/// 判定の決まり (2026-11-29 のユーザーの決定で作り替え):
+/// - 項目の上で触って、少し止まってから動かす → その触っている
+///   間はなぞり選択。
+/// - 触ってすぐ動かす → スクロール。その途中で指を離さずに
+///   少し止まって、また動かしても、スクロールのまま (判定は
+///   触り始めで決め、そのタッチの間は切り替えない)。
+/// 具体的には、触れてから 0.22 秒の間は判定を持ち越す。その間に
+/// 触れた位置から 12pt を超えて動いたら「すぐ動かした」とみて、
+/// 受け口を失敗させてスクロールへ渡す。12pt 以内の小さなずれは、
+/// 指を止めている間の揺れとして失敗にしない。持ち越しの間に
+/// 大きく動かなかったタッチは、0.22 秒を過ぎてから動いた時点で
+/// なぞり選択として取り込む。向きは問わない (グリッドの列を
+/// またぐ横方向のなぞりも、止まってからなら同じに始まる)。
+/// 一覧のスクロールはこの受け口が失敗するまで始めないよう
+/// 頼んである (require(toFail:)) ため、判定が決まるまでの間は
+/// 一覧が動かず、決まった瞬間に位置が跳ぶこともない。判定前に
+/// 指が離れればタップとしてそのまま処理される。
 /// 項目の上でない場所 (見出しなど) から始めたタッチは、画面側の
 /// shouldReceive でこの受け口に渡さないため、選択中でもそちらは
 /// そのままスクロールになる。選択中の眺めるためのスクロールは、
 /// その場所からのドラッグと、なぞり選択中の端での自動スクロール
 /// で行う。
-///
-/// グリッド表示では、もう1つの判定の形も使う
-/// (commitsRegardlessOfDirection)。グリッドは2列で、隣の列へ
-/// 移る動きは横が主体になるため、縦の動きで判定すると列を
-/// またいだなぞりが始まらない。グリッドは縦スクロールしか
-/// ないので、横の動きをスクロールへ渡す必要もない。そちらでは
-/// 向きを問わず、指が一定量 (12pt) 動いた時点で取り込む。
 /// 変遷: 当初は「指を少し止めてから動かしたときだけ取り込む」
-/// 形で、普通に押して滑らせる動きでは始まらなかった。次に
-/// 「12pt 動いた時点で一度だけ向きを判定する」形に変えたが、
-/// 実機ではまだ始まらなかった (自動テストのまっすぐな指の
-/// 動きでは通ることを確認済み)。実物の指の始まりの傾きで
-/// 一度だけの判定が倒れるのを避けるため、判定を繰り返す形に
-/// 変えた。
+/// 形 (止まっている間に 10pt 動くと失敗) で、実用にならなかった。
+/// 次に「動きの向きで判定する」形 (縦がはっきりしたら取り込み、
+/// 横がはっきりしたら失敗。判定は動くたびに繰り返す) にしたが、
+/// ユーザーの決定で、判定を触り始めの「止まったかどうか」に
+/// 戻した。以前と違い、ずれの許容量を 12pt と広めに取り、
+/// 時間内に大きく動いた場合は失敗ではなくスクロールへの
+/// 受け渡しとして扱う (そのタッチでは選択に戻らない)。
 final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
-    /// なぞり選択として取り込むまでに要る、縦の動きの量。
-    /// タップと区別するための最小の動きで、これ未満で指が
-    /// 離れたらタップとして扱う。
-    private static let commitVerticalDistance: CGFloat = 10
-    /// 取り込むときに要る、横の動きに対する縦の動きの割合。
-    /// 45 度 (縦と横が同じ) でも取り込むための値。
-    private static let commitRatio: CGFloat = 0.6
-    /// 横の動きがはっきりしたと言える移動量。この量まで動いて、
-    /// なお横の動きが縦の1.5倍以上なら、取り込まずに失敗させる。
-    private static let failDistance: CGFloat = 28
-    /// 横と見なす、縦の動きに対する横の動きの割合。
-    private static let failRatio: CGFloat = 1.5
-    /// 向きを問わず取り込む形 (グリッド用) で、取り込むまでに
-    /// 要る移動量。タップと区別するための最小の動き。
-    private static let commitAnyDirectionDistance: CGFloat = 12
-
-    /// 向きを問わず取り込むかどうか (グリッド表示の受け口だけ
-    /// オンにする)。オンのときは、指が commitAnyDirectionDistance
-    /// 以上動いた時点でなぞり選択として取り込み、向きによる
-    /// 失敗はしない。既定はオフ (一覧表示の判定)。
-    var commitsRegardlessOfDirection = false
+    /// 止まったとみなすまでの時間 (秒)。触れてからこの時間が
+    /// 過ぎるまでは、判定を持ち越す。
+    private static let holdDuration: TimeInterval = 0.22
+    /// 止まっている間に許す、触れた位置からのずれ (pt)。この量を
+    /// 超えて時間内に動いたら、スクロールとして受け渡す。
+    private static let holdTolerance: CGFloat = 12
 
     /// 指が触れた位置 (受け口の付いている画面での座標)。
     /// 判定で受け口が始まる頃には指が少し動いているため、なぞり
     /// 選択の起点には、現在の位置ではなく この位置を使う。
     private(set) var startLocation: CGPoint = .zero
-    /// 判定が出たかどうか。
+    /// 指が触れた時刻 (判定の時間の基準)。
+    private var startTimestamp: TimeInterval = 0
+    /// 判定が出たかどうか。出たら、そのタッチの間は覆らない。
     private var decided = false
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         decided = false
         if let touch = touches.first, let view {
             startLocation = touch.location(in: view)
+            startTimestamp = touch.timestamp
         }
         super.touchesBegan(touches, with: event)
     }
@@ -91,27 +69,20 @@ final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
             super.touchesMoved(touches, with: event)
             return
         }
-        let point = touch.location(in: view)
-        let dx = point.x - startLocation.x
-        let dy = point.y - startLocation.y
-        if commitsRegardlessOfDirection {
-            // グリッド用: 向きを問わず、一定量動いたら取り込む。
-            // 決まらない間は親に渡さず、判定を持ち越す (一覧側と
-            // 同じく、決まらないドラッグをスクロールへ渡さない)。
-            if hypot(dx, dy) >= Self.commitAnyDirectionDistance {
-                decided = true
-                super.touchesMoved(touches, with: event)
-            }
-            return
-        }
-        if abs(dy) >= Self.commitVerticalDistance,
-           abs(dy) >= abs(dx) * Self.commitRatio {
-            // 縦の動きがはっきりした。なぞり選択として取り込む。
+        if touch.timestamp - startTimestamp >= Self.holdDuration {
+            // 少し止まってから動いた (持ち越しの間に大きく
+            // 動かなかった)。なぞり選択として取り込む。
             decided = true
             super.touchesMoved(touches, with: event)
-        } else if hypot(dx, dy) >= Self.failDistance,
-                  abs(dx) >= abs(dy) * Self.failRatio {
-            // 横の動きがはっきりした。取り込まず、スクロールへ渡す。
+            return
+        }
+        let point = touch.location(in: view)
+        let distance = hypot(
+            point.x - startLocation.x, point.y - startLocation.y)
+        if distance > Self.holdTolerance {
+            // 時間内に大きく動いた。スクロールとして受け渡す。
+            // このタッチの判定はここで確定し、途中で止まっても
+            // 選択へは切り替わらない。
             decided = true
             state = .failed
         }
@@ -262,11 +233,10 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 一覧の位置が跳ぶこともない。行でない場所からのタッチは
     /// 受け口に渡さない (shouldReceive)。
     private let dragSelectionGesture = DragSelectionPanGestureRecognizer()
-    /// グリッド表示側のなぞり選択の受け口。判定は向きを問わない形
-    /// (グリッドは2列で、列をまたぐ動きは横が主体になるため。
-    /// DragSelectionPanGestureRecognizer の
-    /// commitsRegardlessOfDirection を参照)。受け口以外は一覧側と
-    /// 共用し、処理は handleDragSelection で出し分ける。
+    /// グリッド表示側のなぞり選択の受け口。判定は一覧側と共用
+    /// (止まってから動かす形のため、列をまたぐ横のなぞりも
+    /// 同じに始まる)。受け口以外は一覧側と共用し、処理は
+    /// handleDragSelection で出し分ける。
     private let gridDragSelectionGesture = DragSelectionPanGestureRecognizer()
     /// いま なぞり選択を受けている受け口 (一覧側かグリッド側か)。
     /// 端での自動スクロールが、指の位置を取り直すときに使う。
@@ -393,10 +363,9 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         view.addSubview(collectionView)
         // グリッド表示でも なぞって連続で選べるよう、グリッド側にも
         // なぞり選択の受け口を付ける (録画一覧と同じ作り)。判定は
-        // 向きを問わない形にする。選択中だけ有効にし、それ以外
+        // 一覧側と共用。選択中だけ有効にし、それ以外
         // ではグリッドのスクロールに触れない。グリッドの
         // スクロールは、受け口が失敗するまで始めない (一覧側と同じ)。
-        gridDragSelectionGesture.commitsRegardlessOfDirection = true
         gridDragSelectionGesture.addTarget(
             self, action: #selector(handleDragSelection(_:)))
         gridDragSelectionGesture.delegate = self

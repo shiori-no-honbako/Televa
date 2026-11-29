@@ -188,11 +188,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 一覧の位置が跳ぶこともない。行でない場所からのタッチは
     /// 受け口に渡さない (shouldReceive) (ゴミ箱と同じ)。
     private let dragSelectionGesture = DragSelectionPanGestureRecognizer()
-    /// グリッド表示側のなぞり選択の受け口。判定は向きを問わない形
-    /// (グリッドは2列で、列をまたぐ動きは横が主体になるため。
-    /// DragSelectionPanGestureRecognizer の
-    /// commitsRegardlessOfDirection を参照)。受け口以外は一覧側と
-    /// 共用し、処理は handleDragSelection で出し分ける。
+    /// グリッド表示側のなぞり選択の受け口。判定は一覧側と共用
+    /// (止まってから動かす形のため、列をまたぐ横のなぞりも
+    /// 同じに始まる)。受け口以外は一覧側と共用し、処理は
+    /// handleDragSelection で出し分ける。
     private let gridDragSelectionGesture = DragSelectionPanGestureRecognizer()
     /// いま なぞり選択を受けている受け口 (一覧側かグリッド側か)。
     /// 端での自動スクロールが、指の位置を取り直すときに使う。
@@ -617,11 +616,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         view.addSubview(collectionView)
         // グリッド表示でも なぞって連続で選べるよう、グリッド側にも
         // なぞり選択の受け口を付ける (一覧側と同じ作り)。判定は
-        // 向きを問わない形にする (2列をまたぐ動きは横が主体に
-        // なるため)。選択中だけ有効にし、それ以外ではグリッドの
-        // スクロールに触れない。グリッドのスクロールは、受け口が
-        // 失敗するまで始めない (一覧側と同じ)。
-        gridDragSelectionGesture.commitsRegardlessOfDirection = true
+        // 一覧側と共用 (止まってから動かす形のため、2列をまたぐ
+        // 横の動きでも同じに始まる)。選択中だけ有効にし、それ以外
+        // ではグリッドのスクロールに触れない。グリッドのスクロール
+        // は、受け口が失敗するまで始めない (一覧側と同じ)。
         gridDragSelectionGesture.addTarget(
             self, action: #selector(handleDragSelection(_:)))
         gridDragSelectionGesture.delegate = self
