@@ -231,9 +231,21 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private let gridLayout = UICollectionViewFlowLayout()
     private lazy var collectionView = UICollectionView(
         frame: .zero, collectionViewLayout: gridLayout)
-    /// いまグリッド表示かどうか。表示状態 (並び順・
-    /// フィルタ) と一緒に端末へ保存する (saveViewState)。
-    private var isGridMode = false
+    /// 表示の形式 (カードの一覧・2列グリッド・細い行)。
+    /// 表示状態 (並び順・フィルタ) と一緒に端末へ保存する
+    /// (saveViewState)。
+    enum DisplayMode: String {
+        case cards
+        case grid
+        case compact
+    }
+    private var displayMode: DisplayMode = .cards
+    /// グリッド表示かどうか。表示の出し分けの多くは
+    /// 「グリッドか、それ以外 (テーブル) か」で足りるため、
+    /// 判定はこの形で残す。
+    private var isGridMode: Bool { displayMode == .grid }
+    /// 細い行の表示かどうか (テーブルを使う点はカードと同じ)。
+    private var isCompactMode: Bool { displayMode == .compact }
     /// グリッドの組み直しに使ったコレクションの幅。幅が変わったら
     /// (回転など) 列幅を決め直すために持つ。
     private var lastGridLayoutWidth: CGFloat = 0
@@ -537,6 +549,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         tableView.dataSource = self
         tableView.delegate = self
         tableView.register(VideoCell.self, forCellReuseIdentifier: VideoCell.reuseID)
+        tableView.register(CompactVideoCell.self, forCellReuseIdentifier: CompactVideoCell.reuseID)
         tableView.register(SeriesRowCell.self, forCellReuseIdentifier: SeriesRowCell.reuseID)
         // 行の高さは行の中身 (題名の行数) に合わせて自動で決める。
         // 推定値は、大きいサムネイル (幅なりの 16:9) + 題名・局と
@@ -824,7 +837,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             + Self.buttonRowHeight
     }
 
-    // MARK: - 表示の切り替え (一覧⇔グリッド)
+    // MARK: - 表示の切り替え (カード⇔グリッド⇔細い行)
 
     /// 表示切り替えのボタンの絵と説明を、いまの表示に合わせる。
     /// 絵はいまの表示の形を出す (グリッド表示中はグリッドの絵、
@@ -832,18 +845,42 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 出ている表示と逆に見えてしまうため。説明文は操作の
     /// 案内として、切り替え先を指す文のままにする。
     private func updateDisplayToggleButton() {
-        let symbol = isGridMode ? "square.grid.2x2" : "list.bullet"
+        // 絵はいまの表示の形を出す (切り替え先の絵を出すと、画面に
+        // 出ている表示と逆に見えてしまうため)。割り当ては
+        // 2026-11-30 のユーザーの決定: カードの一覧は
+        // rectangle.grid.1x2、グリッドは square.grid.2x2、
+        // 細い行は list.bullet。
+        let symbol: String
+        let nextLabel: String
+        switch displayMode {
+        case .cards:
+            symbol = "rectangle.grid.1x2"
+            nextLabel = "グリッド表示に切り替える"
+        case .grid:
+            symbol = "square.grid.2x2"
+            nextLabel = "細い行に切り替える"
+        case .compact:
+            symbol = "list.bullet"
+            nextLabel = "カード表示に切り替える"
+        }
         displayToggleButton.setImage(
             UIImage(systemName: symbol,
                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))?
                 .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal),
             for: .normal)
-        displayToggleButton.accessibilityLabel = isGridMode
-            ? "一覧表示に切り替える" : "グリッド表示に切り替える"
+        // 説明文は操作の案内として、切り替え先 (次の形式) を指す。
+        displayToggleButton.accessibilityLabel = nextLabel
     }
 
+    /// 切り替えはタップで順送り (カード → グリッド → 細い行 →
+    /// カード)。他の画面の切り替え (ゴミ箱を除く) と同じく、
+    /// 押すたびに1つ進む形にする。
     @objc private func toggleDisplayMode() {
-        isGridMode.toggle()
+        switch displayMode {
+        case .cards: displayMode = .grid
+        case .grid: displayMode = .compact
+        case .compact: displayMode = .cards
+        }
         applyDisplayMode()
         saveViewState()
     }
@@ -1773,7 +1810,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             "order": sortOrder,
             "unwatched_only": unwatchedOnly,
             "protected_only": protectedOnly,
-            "display_grid": isGridMode,
+            "display_mode": displayMode.rawValue,
         ]
         // スクロール位置は、目印が取れているときだけ一緒に保存する。
         if let markerID = scrollMarkerProgramID {
@@ -1797,7 +1834,15 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         unwatchedOnly = state["unwatched_only"] as? Bool ?? false
         // 録画の保護がオフでは、保護中のみフィルタは無いものとして扱う。
         protectedOnly = AppEdition.protectionEnabled && (state["protected_only"] as? Bool ?? false)
-        isGridMode = state["display_grid"] as? Bool ?? false
+        // 表示の形式は3値で保存する。3値化より前の2値の控え
+        // (display_grid) しか無いときは、true をグリッド、
+        // false をカードの一覧として読み替える。
+        if let raw = state["display_mode"] as? String,
+           let mode = DisplayMode(rawValue: raw) {
+            displayMode = mode
+        } else if let wasGrid = state["display_grid"] as? Bool {
+            displayMode = wasGrid ? .grid : .cards
+        }
         if let markerID = state["scroll_program_id"] as? Int {
             pendingScrollRestore = (
                 programID: markerID,
@@ -1994,6 +2039,33 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                 row: indexPath.row, count: searchSeriesResults.count))
             return cell
         }
+        // 細い行の形式では、マイリスト等と同じ細い行のセルで出す。
+        // 印・進み具合・長さ・ダウンロードの印・選択の印は、
+        // 細い行のセルの側にカードと同じ出し方がそろっている。
+        if isCompactMode {
+            let cell = tableView.dequeueReusableCell(withIdentifier: CompactVideoCell.reuseID, for: indexPath) as! CompactVideoCell
+            let program = programs[indexPath.row]
+            cell.configure(with: program)
+            cell.configureOfflineBadge(
+                downloaded: OfflineVideoLibrary.shared.contains(videoID: program.id),
+                phase: OfflineDownloadManager.shared.phase(for: program.id))
+            cell.configureSelection(
+                active: isSelectionMode,
+                selected: selectedProgramsByID[program.id] != nil)
+            cell.configureCardMenu(isSelectionMode ? nil : { [weak self] in
+                self?.cardMenu(for: program)
+            })
+            cell.configureMylistButton(style: nil)
+            loadThumbnail(for: program, intoCompactCell: cell)
+            if let channelID = program.channel?.id {
+                if let cached = logoCache.object(forKey: channelID as NSString) {
+                    cell.setLogo(cached)
+                } else {
+                    loadLogo(channelID: channelID, at: indexPath)
+                }
+            }
+            return cell
+        }
         let cell = tableView.dequeueReusableCell(withIdentifier: VideoCell.reuseID, for: indexPath) as! VideoCell
         let program = programs[indexPath.row]
         // 録画一覧の行は YouTube 式に簡素化し、説明文は出さない。
@@ -2048,6 +2120,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                self.programs[indexPath.row].channel?.id == channelID {
                 cell.setLogo(image)
             }
+            if let cell = self.tableView.cellForRow(at: indexPath) as? CompactVideoCell,
+               self.programs.indices.contains(indexPath.row),
+               self.programs[indexPath.row].channel?.id == channelID {
+                cell.setLogo(image)
+            }
             // グリッドのセルはロゴを出さない (局名の文字だけ) ため、
             // 反映は行のセルだけにする。
         }
@@ -2076,6 +2153,15 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// ある番組は仮の絵のままにならない。控えが無いときだけサーバーへ
     /// 取りに行く。
     private func loadThumbnail(for program: RecordedProgram, into cell: VideoCell) {
+        if let image = localThumbnail(for: program) {
+            cell.setThumbnail(image)
+            return
+        }
+        fetchThumbnail(videoID: program.id, isRetry: false)
+    }
+
+    /// 細い行のセルへサムネイルを出す (決め方は行のセルと同じ)。
+    private func loadThumbnail(for program: RecordedProgram, intoCompactCell cell: CompactVideoCell) {
         if let image = localThumbnail(for: program) {
             cell.setThumbnail(image)
             return
@@ -2142,6 +2228,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
            cell.thumbnailProgramID == videoID {
             cell.setThumbnail(image)
         }
+        if let cell = tableView.cellForRow(at: indexPath) as? CompactVideoCell,
+           cell.thumbnailProgramID == videoID {
+            cell.setThumbnail(image)
+        }
         if let cell = collectionView.cellForItem(at: indexPath) as? VideoGridCell,
            cell.thumbnailProgramID == videoID {
             cell.setThumbnail(image)
@@ -2187,6 +2277,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             }
             let indexPath = IndexPath(row: row, section: programsSection)
             if let cell = tableView.cellForRow(at: indexPath) as? VideoCell {
+                cell.configureSelection(
+                    active: true, selected: selectedProgramsByID[program.id] != nil)
+            }
+            if let cell = tableView.cellForRow(at: indexPath) as? CompactVideoCell {
                 cell.configureSelection(
                     active: true, selected: selectedProgramsByID[program.id] != nil)
             }
@@ -2509,6 +2603,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             if let index = programs.firstIndex(where: { $0.id == id }) {
                 if let cell = tableView.cellForRow(
                     at: IndexPath(row: index, section: programsSection)) as? VideoCell {
+                    cell.configureSelection(active: true, selected: target)
+                }
+                if let cell = tableView.cellForRow(
+                    at: IndexPath(row: index, section: programsSection)) as? CompactVideoCell {
                     cell.configureSelection(active: true, selected: target)
                 }
                 if let cell = collectionView.cellForItem(
