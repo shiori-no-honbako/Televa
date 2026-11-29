@@ -6,8 +6,9 @@ import UIKit
 /// - 実体は利用者設定の watched_history (Web 版と共通で、世帯で共有される)。
 ///   最後に見た順 (updated_at の新しい順) に並べ、番組情報は ID 指定
 ///   (order=ids) でサーバーから取る。並び替えの選択は出さない。
-/// - 並びは細い行 (CompactVideoCell) で、30件ごとのページ分け、
-///   ページ送りは一覧の上と下の両方に置く。
+/// - 並びは細い行 (CompactVideoCell) で、30件の刻みで取り、
+///   末尾近くまでスクロールすると次の刻みを自動で読み足す
+///   (録画一覧と同じ)。
 /// - 行を押すと再生画面へ移る。続きの位置は再生画面側が履歴から取る
 ///   ため、この画面では位置を渡さない。
 /// - 行の「⋮」ボタンのメニューに「視聴履歴から削除」を置く
@@ -24,35 +25,35 @@ import UIKit
 /// 高さ 60px・地は background-lighten-1、左端は矢印だけの戻るボタン、
 /// ページ名 22px。端からの横スワイプでも戻れる。
 final class WatchedHistoryViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
-    /// 1ページの件数。サーバー側の固定値 (PAGE_SIZE = 30) に合わせる。
-    private static let pageSize = 30
+    /// 末尾の読み足し表示の高さ。読み足している間だけ出し、
+    /// それ以外は 0 で場所を取らない (録画一覧と同じ)。
+    private static let loadMoreFooterHeight: CGFloat = 44
 
     private let backButton = RippleButton()
     /// 見出し帯。一覧まわりはこの帯の下端に留めて組むため保持する。
     private let headingBar = UIView()
-    private let topPaginationView = PaginationView()
-    /// 上のページ送りの高さ。番組が無いときは隠すだけでなく高さも畳む
-    /// (帯状の空白が残らないように)。
-    private var topPaginationHeightConstraint: NSLayoutConstraint?
     private let tableView = UITableView(frame: .zero, style: .plain)
-    private let bottomPaginationView = PaginationView()
-    private var bottomPaginationFooter: UIView?
+    /// 末尾の読み足し表示 (読み込み中の印)。テーブルの末尾に付け、
+    /// 読み足していないときは高さ 0 で場所を取らない。
+    private let loadMoreFooterView = UIView()
+    private let loadMoreIndicator = UIActivityIndicatorView(style: .medium)
     private let refreshControl = UIRefreshControl()
     private let statusLabel = UILabel()
 
-    /// 最後に見た順に並べた履歴の番組 ID。ページ取得の元になる。
+    /// 最後に見た順に並べた履歴の番組 ID。刻み取得の元になる。
     private var historyIDs: [Int] = []
-    /// いま表示しているページの番組 (最大で pageSize 件)。
+    /// 表示している番組 (先頭から、読み足した分まで)。
     private var programs: [RecordedProgram] = []
     /// 表示上の全件数 (サーバー応答の total。履歴のうち実在する録画の件数)。
     private var total = 0
-    private var currentPage = 1
+    /// 読み込み済みの刻みの数 (先頭から何刻み目まで取り込んだか)。
+    private var loadedPageCount = 0
     private var isLoading = false
-    /// 明示的なページ送りの前に取り込んだ、操作したページ送りの
-    /// 画面内位置の控え (録画一覧と同じ仕組み)。「ページ切り替え時に
-    /// 先頭へ移動」がオフのときだけ取り込み、切り替えの反映で
-    /// 一度だけ使って捨てる。
-    private var pagerPositionAnchor: PagerPositionAnchor?
+    /// 末尾への読み足しが進んでいるか。
+    private var isLoadingMore = false
+    /// 読み足しの世代。読み直しのたびに進め、古い読み足しの結果を
+    /// 捨てるために使う。
+    private var loadMoreSequence = 0
 
     private let thumbnailCache = NSCache<NSNumber, UIImage>()
     /// サムネイルを取得中の番組 ID と、失敗して取り直し待ちの番組 ID。
@@ -82,27 +83,17 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
         view.backgroundColor = AppPalette.background
         buildHeadingBar()
 
-        topPaginationView.onPageSelected = { [weak self] pagination, page in
-            self?.goToPage(page, from: pagination)
-        }
-        view.addSubview(topPaginationView)
-        topPaginationView.translatesAutoresizingMaskIntoConstraints = false
-
-        // 下のページ送りはテーブルの末尾に付ける (録画一覧と同じ)。
-        bottomPaginationView.onPageSelected = { [weak self] pagination, page in
-            self?.goToPage(page, from: pagination)
-        }
-        let footer = UIView()
-        footer.addSubview(bottomPaginationView)
-        bottomPaginationView.translatesAutoresizingMaskIntoConstraints = false
+        // 末尾の読み足し表示。読み込み中だけ印を回し、それ以外は
+        // 高さ 0 で場所を取らない (録画一覧と同じ)。
+        loadMoreIndicator.color = AppPalette.metaText
+        loadMoreIndicator.hidesWhenStopped = true
+        loadMoreIndicator.translatesAutoresizingMaskIntoConstraints = false
+        loadMoreFooterView.addSubview(loadMoreIndicator)
         NSLayoutConstraint.activate([
-            bottomPaginationView.topAnchor.constraint(equalTo: footer.topAnchor),
-            bottomPaginationView.bottomAnchor.constraint(equalTo: footer.bottomAnchor),
-            bottomPaginationView.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
-            bottomPaginationView.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            loadMoreIndicator.centerXAnchor.constraint(equalTo: loadMoreFooterView.centerXAnchor),
+            loadMoreIndicator.centerYAnchor.constraint(equalTo: loadMoreFooterView.centerYAnchor),
         ])
-        bottomPaginationFooter = footer
-        tableView.tableFooterView = footer
+        tableView.tableFooterView = loadMoreFooterView
 
         tableView.dataSource = self
         tableView.delegate = self
@@ -124,14 +115,8 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statusLabel)
 
-        topPaginationHeightConstraint = topPaginationView.heightAnchor
-            .constraint(equalToConstant: PaginationView.preferredHeight)
         NSLayoutConstraint.activate([
-            topPaginationView.topAnchor.constraint(equalTo: headingBar.bottomAnchor),
-            topPaginationView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            topPaginationView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            topPaginationHeightConstraint!,
-            tableView.topAnchor.constraint(equalTo: topPaginationView.bottomAnchor),
+            tableView.topAnchor.constraint(equalTo: headingBar.bottomAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
@@ -140,7 +125,6 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
             statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
             statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
         ])
-        updatePagination()
         offlineChangeObserver.handler = { [weak self] in
             guard let self, !self.programs.isEmpty else { return }
             if let visible = self.tableView.indexPathsForVisibleRows {
@@ -190,14 +174,9 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // テーブルの末尾に付けたページ送りは、幅と高さをテーブル幅に
-        // 合わせ直す (録画一覧と同じ)。
-        guard let footer = bottomPaginationFooter else { return }
-        let size = CGSize(width: tableView.bounds.width, height: PaginationView.preferredHeight)
-        if footer.frame.size != size {
-            footer.frame = CGRect(origin: .zero, size: size)
-            tableView.tableFooterView = footer
-        }
+        // テーブルの末尾に付けた読み足し表示は、幅と高さを
+        // テーブル幅と読み足し中かどうかに合わせ直す。
+        layoutLoadMoreFooter()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -207,8 +186,8 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
         navigationController?.setNavigationBarHidden(true, animated: animated)
         navigationController?.interactivePopGestureRecognizer?.isEnabled = true
         // 再生画面から戻ったときは、見た番組が先頭に来るよう取り直す。
-        // 並びが最後に見た順なので、開くたびに1ページ目から読み直す。
-        reloadHistory(page: 1)
+        // 並びが最後に見た順なので、開くたびに先頭から読み直す。
+        reloadHistory()
         // 進捗バーの元になる視聴履歴の控えも、開くたびに取り直す。
         WatchedHistoryProgressStore.shared.refreshIfNeeded()
     }
@@ -219,15 +198,18 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
     }
 
     @objc private func refresh() {
-        reloadHistory(page: 1)
+        reloadHistory()
     }
 
     // MARK: - 読み込み
 
-    /// 履歴の ID を取り直してから、指定ページの番組を取る。
+    /// 履歴の ID を取り直してから、先頭の刻みの番組を取る。
     /// 同期が効いていないときは通信せず、案内だけを出す。
+    /// preserveDepth が true のときは、読み足していた分まで取り直して
+    /// スクロール位置も保つ (番組への操作のあとの反映用)。
     /// 読み込み中に来た読み直しの控え (捨てず、終わったあとで行う)。
-    private var pendingReloadPage: Int?
+    /// 中身は「深さを保つ読み直しかどうか」。
+    private var pendingReloadPreserveDepth: Bool?
 
     /// 読み込みを始めた時点の認証・同期の世代。一覧の読み込み全体
     /// (履歴 ID の取得と、その後の録画情報の取得) を通して保持し、
@@ -238,34 +220,37 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
     private var loadAuthGeneration = 0
     private var loadSyncGeneration = 0
 
-    private func reloadHistory(page: Int) {
+    private func reloadHistory(preserveDepth: Bool = false) {
         guard !isLoading else {
-            pendingReloadPage = page
+            pendingReloadPreserveDepth = preserveDepth
             refreshControl.endRefreshing()
             return
         }
-        // ページ送り以外の読み直しでは、ページ送りの位置の控えは
-        // 使わない (残っていたら捨てる)。
-        pagerPositionAnchor = nil
         guard WatchedHistorySync.isEnabled else {
+            loadMoreSequence += 1
+            setLoadingMore(false)
             historyIDs = []
             programs = []
             total = 0
-            currentPage = 1
+            loadedPageCount = 0
             // 同期が効いていないときは、保留していた読み直しの要求も
             // ここではっきり捨てる (あとで古い要求が実行されないため)。
-            pendingReloadPage = nil
+            pendingReloadPreserveDepth = nil
             statusLabel.text = Self.guidanceText
             tableView.reloadData()
             refreshControl.endRefreshing()
-            updatePagination()
             return
         }
         failedLogoIDs.removeAll()
         isLoading = true
+        // 読み直しが始まったら、進んでいた読み足しは無効にする
+        // (古い結果が新しい一覧へ混ざらないため)。
+        loadMoreSequence += 1
+        setLoadingMore(false)
         loadAuthGeneration = SettingsStore.shared.authGeneration
         loadSyncGeneration = SettingsStore.shared.syncGeneration
-        updatePagination()
+        let targetPages = preserveDepth ? max(loadedPageCount, 1) : 1
+        let savedOffsetY = preserveDepth ? tableView.contentOffset.y : nil
         Task { [weak self] in
             guard let self else { return }
             guard let ids = await WatchedHistorySync.historyVideoIDs() else {
@@ -279,10 +264,9 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
                     || !WatchedHistorySync.isEnabled {
                     self.isLoading = false
                     self.refreshControl.endRefreshing()
-                    self.updatePagination()
-                    let next = self.pendingReloadPage ?? page
-                    self.pendingReloadPage = nil
-                    self.reloadHistory(page: next)
+                    let next = self.pendingReloadPreserveDepth ?? preserveDepth
+                    self.pendingReloadPreserveDepth = nil
+                    self.reloadHistory(preserveDepth: next)
                     return
                 }
                 self.statusLabel.text = "読み込めませんでした。\n接続先とネットワークを確認してください。"
@@ -293,13 +277,13 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
             if ids.isEmpty {
                 self.programs = []
                 self.total = 0
-                self.currentPage = 1
+                self.loadedPageCount = 0
                 self.statusLabel.text = Self.emptyText
                 self.tableView.reloadData()
                 self.finishLoadAndRunPendingReload()
                 return
             }
-            await self.loadPage(page)
+            await self.loadPages(upTo: targetPages, savedOffsetY: savedOffsetY)
         }
     }
 
@@ -311,16 +295,19 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
     private func finishLoadAndRunPendingReload() {
         isLoading = false
         refreshControl.endRefreshing()
-        updatePagination()
         // 変換の口の有無を確かめる (入口の出し分けの材料)。
         if let first = programs.first {
             Task {
                 await OfflineDownloadManager.shared.probeAPIAvailability(videoID: first.id)
             }
         }
-        if let pending = pendingReloadPage {
-            pendingReloadPage = nil
-            reloadHistory(page: pending)
+        // 画面を埋め切れていないときは、続きを読み足す。
+        DispatchQueue.main.async { [weak self] in
+            self?.loadMoreIfNeeded()
+        }
+        if let pending = pendingReloadPreserveDepth {
+            pendingReloadPreserveDepth = nil
+            reloadHistory(preserveDepth: pending)
         }
     }
 
@@ -339,57 +326,58 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
     private func abandonLoad() {
         isLoading = false
         refreshControl.endRefreshing()
-        updatePagination()
-        let next = pendingReloadPage ?? 1
-        pendingReloadPage = nil
-        reloadHistory(page: next)
+        let preserve = pendingReloadPreserveDepth ?? false
+        pendingReloadPreserveDepth = nil
+        reloadHistory(preserveDepth: preserve)
     }
 
-    /// 履歴の ID の並びのまま、指定ページの番組を取る。
-    private func loadPage(_ page: Int) async {
+    /// 履歴の ID の並びのまま、先頭から指定した刻みまでを続けて取り、
+    /// 表示を丸ごと差し替える。途中の刻みが取れなかったときは、
+    /// いま出ている表示をそのまま残す (失敗の文は、表示が空の
+    /// ときだけ出す)。
+    private func loadPages(upTo targetPages: Int, savedOffsetY: CGFloat?) async {
         // 取得の間に状態が変わっていたら、返ってきた番組は今の
         // 状態のものではないため、反映する前に照合する。
         let authAtStart = loadAuthGeneration
         let syncAtStart = loadSyncGeneration
         let idsAtStart = historyIDs
         do {
-            var response = try await APIClient.shared.fetchVideos(page: page, ids: idsAtStart)
-            guard isLoadValid(authGeneration: authAtStart, syncGeneration: syncAtStart,
-                              ids: idsAtStart) else {
-                abandonLoad()
-                return
-            }
-            // 指定ページが総ページ数を超えていたら、最後のページを取り直す
-            // (履歴から消してページが無くなっている場合。録画一覧と同じ)。
-            let lastPage = max(1, Int(ceil(Double(response.total) / Double(Self.pageSize))))
-            if page > lastPage {
-                response = try await APIClient.shared.fetchVideos(page: lastPage, ids: idsAtStart)
+            var collected: [RecordedProgram] = []
+            var seen = Set<Int>()
+            var fetchedTotal = 0
+            var lastFetchedPage = 0
+            var page = 1
+            while page <= targetPages {
+                let response = try await APIClient.shared.fetchVideos(page: page, ids: idsAtStart)
                 guard isLoadValid(authGeneration: authAtStart, syncGeneration: syncAtStart,
                                   ids: idsAtStart) else {
                     abandonLoad()
                     return
                 }
-                currentPage = lastPage
-            } else {
-                currentPage = page
+                fetchedTotal = response.total
+                lastFetchedPage = page
+                for program in response.recorded_programs
+                where seen.insert(program.id).inserted {
+                    collected.append(program)
+                }
+                // 全件そろったか、刻みが空で返ってきたら、そこで止める
+                // (履歴が減って目標の刻みが無くなっている場合)。
+                if collected.count >= fetchedTotal
+                    || response.recorded_programs.isEmpty { break }
+                page += 1
             }
-            total = response.total
-            programs = response.recorded_programs
+            total = fetchedTotal
+            programs = collected
+            loadedPageCount = lastFetchedPage
             // 履歴の ID はあるのに録画自体が残っていない場合は、空の表示にする。
             statusLabel.text = programs.isEmpty ? Self.emptyText : nil
             tableView.reloadData()
-            if let anchor = pagerPositionAnchor {
-                // 明示的なページ送りで「先頭へ移動」がオフのときは、
-                // 操作したページ送りが画面内の同じ位置に残るよう
-                // スクロール位置を合わせる (録画一覧と同じ)。
-                pagerPositionAnchor = nil
-                anchor.restore(in: tableView)
+            if let savedOffsetY {
+                restoreContentOffset(savedOffsetY)
             } else {
                 tableView.setContentOffset(.zero, animated: false)
             }
         } catch {
-            // 反映まで届かなかった控えは、ここで捨てる。
-            pagerPositionAnchor = nil
             guard isLoadValid(authGeneration: authAtStart, syncGeneration: syncAtStart,
                               ids: idsAtStart) else {
                 abandonLoad()
@@ -399,60 +387,134 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
                 statusLabel.text = "読み込めませんでした。\n接続先とネットワークを確認してください。"
             }
         }
-        isLoading = false
-        refreshControl.endRefreshing()
-        updatePagination()
-        if let pending = pendingReloadPage {
-            pendingReloadPage = nil
-            reloadHistory(page: pending)
-        }
+        finishLoadAndRunPendingReload()
     }
 
-    /// ページ送りから指定されたページへ移る。ID の並びは取り直さず、
-    /// 取得済みの並びでページだけ取り直す。
-    /// 並びは、取った時点のログイン・同期の世代と一体で扱う。世代が
-    /// 変わっていたら、前の状態の並びは使わず、破棄して取り直す
-    /// (ページ送りのたびに世代を今の値へ書き換えて取り繕うと、
-    /// 前のログインで取った並びがそのまま使われてしまうため)。
-    private func goToPage(_ page: Int, from paginationView: PaginationView) {
-        guard page != currentPage, !isLoading, !historyIDs.isEmpty else { return }
-        guard loadAuthGeneration == SettingsStore.shared.authGeneration,
-              loadSyncGeneration == SettingsStore.shared.syncGeneration else {
-            historyIDs = []
-            programs = []
-            total = 0
-            currentPage = 1
-            tableView.reloadData()
-            reloadHistory(page: 1)
-            return
-        }
-        // 「ページ切り替え時に先頭へ移動」がオフのときだけ、操作した
-        // ページ送りの画面内位置を控える (録画一覧と同じ)。
-        pagerPositionAnchor = SettingsStore.shared.scrollToTopOnPageChange
-            ? nil
-            : PagerPositionAnchor.capture(from: paginationView)
-        isLoading = true
-        updatePagination()
+    /// スクロール位置の控え (ピクセル) を、収まる範囲に丸めて戻す。
+    private func restoreContentOffset(_ offsetY: CGFloat) {
+        tableView.layoutIfNeeded()
+        let minY = -tableView.adjustedContentInset.top
+        let maxY = max(
+            tableView.contentSize.height - tableView.bounds.height
+                + tableView.adjustedContentInset.bottom,
+            minY)
+        tableView.setContentOffset(
+            CGPoint(x: tableView.contentOffset.x, y: min(max(offsetY, minY), maxY)),
+            animated: false)
+    }
+
+    /// 続きがあるかどうか。全件数との差で決める。
+    private var hasMoreToLoad: Bool {
+        programs.count < total
+    }
+
+    /// 末尾近くまでスクロールしていたら、次の刻みを読み足す。
+    /// 画面を埋め切れていない (スクロールできない) ときにも続きを
+    /// 読み足して埋めるため、読み込みの完了側からも呼ばれる。
+    private func loadMoreIfNeeded() {
+        guard hasMoreToLoad, !isLoading, !isLoadingMore else { return }
+        let distanceToBottom = tableView.contentSize.height
+            - tableView.bounds.height - tableView.contentOffset.y
+        guard distanceToBottom < max(tableView.bounds.height, 480) else { return }
+        loadMore()
+    }
+
+    /// 次の刻みを読み足す。その間だけ末尾に読み込み中の印を出す。
+    /// 失敗は静かに諦め、次に末尾へ来たときにまた試す。
+    /// 読み足しの間にログイン・同期の状態が変わっていたら、結果は
+    /// 反映せず、今の状態で読み直す (読み直しの作法と同じ)。
+    private func loadMore() {
+        loadMoreSequence += 1
+        let sequence = loadMoreSequence
+        let nextPage = loadedPageCount + 1
+        let authAtStart = SettingsStore.shared.authGeneration
+        let syncAtStart = SettingsStore.shared.syncGeneration
+        let idsAtStart = historyIDs
+        setLoadingMore(true)
         Task { [weak self] in
             guard let self else { return }
-            await self.loadPage(page)
+            do {
+                let response = try await APIClient.shared.fetchVideos(page: nextPage, ids: idsAtStart)
+                // 読み足しの間に読み直しが始まっていたら、この結果は
+                // 捨てる (読み直し側が末尾の表示も戻している)。
+                guard sequence == self.loadMoreSequence else { return }
+                guard self.isLoadValid(authGeneration: authAtStart, syncGeneration: syncAtStart,
+                                       ids: idsAtStart) else {
+                    self.setLoadingMore(false)
+                    self.abandonLoad()
+                    return
+                }
+                self.loadedPageCount = nextPage
+                self.total = response.total
+                // 読み足しの間に先頭へ新しい履歴が増えていると、刻みの
+                // 境目がずれて同じ番組が重なることがあるため、ID で
+                // 重なりを取り除く。
+                let existing = Set(self.programs.map { $0.id })
+                let fresh = response.recorded_programs.filter { !existing.contains($0.id) }
+                let start = self.programs.count
+                self.programs += fresh
+                self.setLoadingMore(false)
+                if !fresh.isEmpty {
+                    self.appendContent(from: start)
+                }
+                // まだ画面を埋めていないときは、続けて読み足す。
+                DispatchQueue.main.async { [weak self] in
+                    self?.loadMoreIfNeeded()
+                }
+            } catch {
+                guard sequence == self.loadMoreSequence else { return }
+                guard self.isLoadValid(authGeneration: authAtStart, syncGeneration: syncAtStart,
+                                       ids: idsAtStart) else {
+                    self.setLoadingMore(false)
+                    self.abandonLoad()
+                    return
+                }
+                self.setLoadingMore(false)
+            }
         }
     }
 
-    /// 総ページ数 (最低1)。
-    private var totalPages: Int {
-        max(1, Int(ceil(Double(total) / Double(Self.pageSize))))
+    /// 読み足した分だけ、行を差し込む (先頭からの読み直しでは使わない)。
+    private func appendContent(from start: Int) {
+        let end = programs.count
+        guard start < end else { return }
+        tableView.performBatchUpdates {
+            tableView.insertRows(
+                at: (start ..< end).map { IndexPath(row: $0, section: 0) },
+                with: .none)
+            if start > 0 {
+                tableView.reloadRows(
+                    at: [IndexPath(row: start - 1, section: 0)], with: .none)
+            }
+        }
     }
 
-    /// 上下両方のページ送りに、いまのページ状態を反映する。
-    private func updatePagination() {
-        for pagination in [topPaginationView, bottomPaginationView] {
-            pagination.update(currentPage: currentPage, totalPages: totalPages, isEnabled: !isLoading)
-            // 録画一覧と同じく、番組が1件も無いときはページ送りを出さない。
-            pagination.isHidden = total == 0
+    /// 読み足しの状態を、末尾の表示へ反映する。
+    private func setLoadingMore(_ loading: Bool) {
+        guard isLoadingMore != loading else { return }
+        isLoadingMore = loading
+        if loading {
+            loadMoreIndicator.startAnimating()
+        } else {
+            loadMoreIndicator.stopAnimating()
         }
-        // 上のページ送りは、隠すときは高さも畳む。
-        topPaginationHeightConstraint?.constant = total == 0 ? 0 : PaginationView.preferredHeight
+        layoutLoadMoreFooter()
+    }
+
+    /// 末尾の読み足し表示の大きさを合わせる (テーブルの末尾は
+    /// 枠の大きさで高さが決まるため)。
+    private func layoutLoadMoreFooter() {
+        let size = CGSize(
+            width: tableView.bounds.width,
+            height: isLoadingMore ? Self.loadMoreFooterHeight : 0)
+        if loadMoreFooterView.frame.size != size {
+            loadMoreFooterView.frame = CGRect(origin: .zero, size: size)
+            tableView.tableFooterView = loadMoreFooterView
+        }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        loadMoreIfNeeded()
     }
 
     /// 履歴が空のときの文 (Web 版の視聴履歴の空表示と同じ文面)。
@@ -674,7 +736,7 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
                 progress.dismiss(animated: true) { [weak self] in
                     guard let self else { return }
                     self.showAlert(title: "メタデータの再解析が完了しました。", message: nil)
-                    self.reloadHistory(page: self.currentPage)
+                    self.reloadHistory(preserveDepth: true)
                 }
             } catch {
                 progress.dismiss(animated: true) { [weak self] in
@@ -691,7 +753,7 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
             guard let self else { return }
             do {
                 try await APIClient.shared.markWatched(videoID: program.id, duration: program.duration)
-                self.reloadHistory(page: self.currentPage)
+                self.reloadHistory(preserveDepth: true)
             } catch {
                 self.showAlert(title: "視聴済みにできませんでした", message: nil)
             }
@@ -716,7 +778,7 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
             guard let self else { return }
             do {
                 _ = try await APIClient.shared.toggleProtection(videoID: program.id)
-                self.reloadHistory(page: self.currentPage)
+                self.reloadHistory(preserveDepth: true)
             } catch let error as APIError {
                 self.showAlert(title: error.protectionFailureMessage, message: nil)
             } catch {
@@ -725,13 +787,13 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
         }
     }
 
-    /// 視聴履歴から1件を外す。成功したら、いまのページを取り直す
-    /// (ページ自体が無くなっていたら最後のページに落ちる)。
+    /// 視聴履歴から1件を外す。成功したら、読み足していた分まで
+    /// 取り直して位置を保つ。
     private func removeFromHistory(program: RecordedProgram) {
         Task { [weak self] in
             guard let self else { return }
             if await WatchedHistorySync.removeEntry(videoID: program.id) {
-                self.reloadHistory(page: self.currentPage)
+                self.reloadHistory(preserveDepth: true)
             } else {
                 self.showAlert(title: "視聴履歴から削除できませんでした", message: nil)
             }
