@@ -18,13 +18,24 @@ protocol SwipeDeleteBandCell: UIView {
     var swipeBandFrame: CGRect { get }
     /// 帯の右側の角の丸み (カードに合わせる。行全体なら 0)。
     var swipeBandCornerRadius: CGFloat { get }
+    /// 帯が開くにつれて消す、行側の部分。行の右端に削除ボタン
+    /// (ゴミ箱の印) がある行では、帯の印と2つ並んで見えるため、
+    /// 帯の印が出てくる速さに合わせて透明にする (閉じれば戻る)。
+    /// 既定では何も消さない。
+    var swipeBandFadeOutViews: [UIView] { get }
 }
 
 extension SwipeDeleteBandCell {
+    var swipeBandFadeOutViews: [UIView] { [] }
+
     /// セルの使い回し時に、残っている帯と中身のずれを片付ける。
     /// 各セルの prepareForReuse から呼ぶ。
     func cleanupSwipeDeleteBand() {
         swipeMovingView.transform = .identity
+        // 消していた行側の部分も戻す。対象の透明度は、この仕組み
+        // 以外では変えていない前提で 1 に戻す (掴んだ時点の値への
+        // 復帰は、閉じる動きの側で行っている)。
+        swipeBandFadeOutViews.forEach { $0.alpha = 1 }
         swipeBandSuperview.subviews
             .filter { $0.accessibilityIdentifier == "swipeDeleteBand" }
             .forEach { $0.removeFromSuperview() }
@@ -71,6 +82,9 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         /// 滑らせている間はこの控えだけを使い、ずらした後の
         /// セルの frame は読み直さない。
         let bandFrame: CGRect
+        /// 帯に合わせて消す行側の部分と、掴んだ時点の透明度。
+        /// 閉じる・削除のときに、この値へ戻す。
+        let fadeOut: [(view: UIView, baseAlpha: CGFloat)]
         var reveal: CGFloat
         var baseReveal: CGFloat
     }
@@ -108,6 +122,7 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
 
     private func finishReset(_ active: Active, animated: Bool) {
         guard let cell = active.cell else {
+            restoreFadeOut(active)
             active.band.removeFromSuperview()
             return
         }
@@ -117,6 +132,7 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         if animated {
             UIView.animate(withDuration: 0.2, animations: {
                 moving.transform = .identity
+                self.restoreFadeOut(active)
                 band.frame = CGRect(
                     x: bandFrame.maxX, y: bandFrame.minY,
                     width: 0, height: bandFrame.height)
@@ -124,7 +140,15 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
             }, completion: { _ in band.removeFromSuperview() })
         } else {
             moving.transform = .identity
+            restoreFadeOut(active)
             band.removeFromSuperview()
+        }
+    }
+
+    /// 消していた行側の部分を、掴んだ時点の透明度へ戻す。
+    private func restoreFadeOut(_ active: Active) {
+        for item in active.fadeOut {
+            item.view.alpha = item.baseAlpha
         }
     }
 
@@ -233,8 +257,11 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         band.accessibilityIdentifier = "swipeDeleteBand"
         band.addSubview(icon)
         cell.swipeBandSuperview.insertSubview(band, belowSubview: cell.swipeMovingView)
+        // 帯に合わせて消す行側の部分 (削除ボタン等) と、その時点の
+        // 透明度を控える。閉じる・削除のときはこの値へ戻す。
+        let fadeOut = cell.swipeBandFadeOutViews.map { (view: $0, baseAlpha: $0.alpha) }
         active = Active(index: target.index, cell: cell, band: band, icon: icon,
-                        bandFrame: bandFrame, reveal: 0, baseReveal: 0)
+                        bandFrame: bandFrame, fadeOut: fadeOut, reveal: 0, baseReveal: 0)
         scrollView.isScrollEnabled = false
         applyReveal(0, to: active!)
     }
@@ -257,6 +284,13 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         active.icon.bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
         active.icon.center = CGPoint(x: iconCenterX, y: active.band.bounds.height / 2)
         active.icon.alpha = reveal > 20 ? 1 : reveal / 20
+        // 行側の削除ボタンは、帯の印が出てくる速さ (最初の 20pt)
+        // に合わせて消す。印が2つ並ばず、帯の印へ受け渡す形に
+        // なる。閉じるときは finishReset が元の透明度へ戻す。
+        let fade = min(max(reveal / 20, 0), 1)
+        for item in active.fadeOut {
+            item.view.alpha = item.baseAlpha * (1 - fade)
+        }
     }
 
     private func openBand(_ active: Active) {
@@ -292,6 +326,7 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         }, completion: { [weak self] _ in
             active.band.removeFromSuperview()
             cell.swipeMovingView.transform = .identity
+            self?.restoreFadeOut(active)
             self?.onDelete(index)
         })
     }
