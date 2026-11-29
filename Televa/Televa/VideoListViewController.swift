@@ -176,7 +176,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 上からのドラッグを なぞり選択として優先して取り込み、
     /// ここに来たものは そのまま なぞり選択になる。一覧の
     /// スクロールは、受け口が失敗するまで始めないよう頼んであるが、
-    /// 判定は指が少し動いた時点 (12pt) で出るので、決まった瞬間に
+    /// 判定は指が少し動いた時点で出るので、決まった瞬間に
     /// 一覧の位置が跳ぶこともない。行でない場所からのタッチは
     /// 受け口に渡さない (shouldReceive) (ゴミ箱と同じ)。
     private let dragSelectionGesture = DragSelectionPanGestureRecognizer()

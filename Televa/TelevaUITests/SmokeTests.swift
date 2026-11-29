@@ -168,3 +168,154 @@ final class SmokeTests: XCTestCase {
         add(attachment)
     }
 }
+
+/// ドラッグ選択 (なぞり選択) の確認専用のテスト。
+///
+/// 実機で「選択モードでカードの上から指を滑らせても連続で選べない」
+/// という報告が続いたため、受け口 (指の動きの判定) がシミュレータの
+/// 指の動きで実際に働くかを確かめる。材料は仮サーバーの番組2件。
+/// 「選択する」のピルは、拡張オプションの保護トグルがオンのときに
+/// 出るため、起動時の引数で解放とトグルをオンにして起動する。
+final class DragSelectionTests: XCTestCase {
+
+    /// 仮サーバーの接続先 (ワークフローが同じポートで起動する)。
+    private let stubBaseURL = "http://127.0.0.1:18080"
+
+    private var app: XCUIApplication!
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchArguments += [
+            "-viewer_url", stubBaseURL,
+            // 拡張オプションを解放し、保護トグルをオンにする
+            // (「選択する」のピルを出すため)。
+            "-viewer_customized_features_unlocked", "YES",
+            "-viewer_customized_protection_enabled", "YES",
+        ]
+        app.launch()
+    }
+
+    override func tearDownWithError() throws {
+        app?.terminate()
+        app = nil
+    }
+
+    func testDragSelectsAcrossCards() throws {
+        // 起動直後は「ビデオをみる」の入口 (新着の録画番組) が出る。
+        // まず新着の見出しの「もっと見る」から録画一覧へ入る
+        // (「選択する」のピルとドラッグ選択は録画一覧側の機能)。
+        let homeTitle = app.staticTexts["スモークテスト番組"]
+        XCTAssertTrue(
+            homeTitle.waitForExistence(timeout: 30),
+            "入口の新着に番組が表示されませんでした")
+        let moreButton = app.buttons["もっと見る"].firstMatch
+        XCTAssertTrue(
+            moreButton.waitForExistence(timeout: 10),
+            "「もっと見る」が表示されませんでした")
+        moreButton.tap()
+
+        // 録画一覧に仮サーバーの番組2件が出る。
+        let title1 = app.staticTexts["スモークテスト番組"]
+        let title2 = app.staticTexts["スモークテスト番組2"]
+        XCTAssertTrue(
+            title1.waitForExistence(timeout: 15),
+            "録画一覧に1件目が表示されませんでした")
+        XCTAssertTrue(
+            title2.waitForExistence(timeout: 10),
+            "録画一覧に2件目が表示されませんでした")
+        attachScreenshot("11-ドラッグ選択-一覧")
+
+        // 選択モードに入る。
+        let selectButton = app.buttons["選択する"]
+        XCTAssertTrue(
+            selectButton.waitForExistence(timeout: 10),
+            "「選択する」のピルが表示されませんでした")
+        selectButton.tap()
+        let countZero = app.staticTexts["0 件選択中"]
+        XCTAssertTrue(
+            countZero.waitForExistence(timeout: 10),
+            "選択モードの操作帯が表示されませんでした")
+        attachScreenshot("12-ドラッグ選択-選択モード")
+
+        // 1件目のカードの上から2件目のカードの上まで指を滑らせる。
+        let start = title1.coordinate(
+            withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = title2.coordinate(
+            withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end)
+
+        // 通った2件とも選択される。
+        let countTwo = app.staticTexts["2 件選択中"]
+        XCTAssertTrue(
+            countTwo.waitForExistence(timeout: 10),
+            "ドラッグで2件選べませんでした")
+        attachScreenshot("13-ドラッグ選択-2件選択")
+    }
+
+    /// 斜めのドラッグでも選べることの確認。実物の指のドラッグは
+    /// まっすぐ縦にはならず、横の動きを大きく含む。横の動きを
+    /// 含んだまま縦へ進むドラッグでも、縦の動きがはっきりした
+    /// 時点でなぞり選択が始まることを確かめる。
+    func testDragSelectsAcrossCardsDiagonally() throws {
+        let homeTitle = app.staticTexts["スモークテスト番組"]
+        XCTAssertTrue(
+            homeTitle.waitForExistence(timeout: 30),
+            "入口の新着に番組が表示されませんでした")
+        app.buttons["もっと見る"].firstMatch.tap()
+
+        let title1 = app.staticTexts["スモークテスト番組"]
+        let title2 = app.staticTexts["スモークテスト番組2"]
+        XCTAssertTrue(
+            title1.waitForExistence(timeout: 15),
+            "録画一覧に1件目が表示されませんでした")
+        XCTAssertTrue(
+            title2.waitForExistence(timeout: 10),
+            "録画一覧に2件目が表示されませんでした")
+
+        let selectButton = app.buttons["選択する"]
+        XCTAssertTrue(
+            selectButton.waitForExistence(timeout: 10),
+            "「選択する」のピルが表示されませんでした")
+        selectButton.tap()
+        XCTAssertTrue(
+            app.staticTexts["0 件選択中"].waitForExistence(timeout: 10),
+            "選択モードの操作帯が表示されませんでした")
+
+        // 1件目の右寄りから2件目の左寄りへ、横の動きを大きく
+        // 含む斜めのドラッグ。
+        let start = title1.coordinate(
+            withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        let end = title2.coordinate(
+            withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
+        start.press(forDuration: 0.01, thenDragTo: end)
+
+        // 切り分け用: 終わった時点の選択件数の表示と画面の要素を
+        // ログへ出す (失敗したときに、選択モードがどうなっていたか
+        // を後から追えるように)。
+        Thread.sleep(forTimeInterval: 1.0)
+        let countLabels = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS '件選択中'"))
+        var foundCounts: [String] = []
+        for i in 0..<countLabels.count {
+            foundCounts.append(countLabels.element(boundBy: i).label)
+        }
+        print("ドラッグ後の選択件数表示: \(foundCounts)")
+        if !app.staticTexts["2 件選択中"].exists {
+            print(app.debugDescription)
+        }
+
+        XCTAssertTrue(
+            app.staticTexts["2 件選択中"].waitForExistence(timeout: 10),
+            "斜めのドラッグで2件選べませんでした")
+        attachScreenshot("14-ドラッグ選択-斜めで2件選択")
+    }
+
+    /// 失敗したときの切り分け用に、節目で画面写真を残す。
+    private func attachScreenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
