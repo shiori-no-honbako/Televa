@@ -635,6 +635,11 @@ final class LiveHLSPlayerViewController: UIViewController {
         liveTimeLabel.text = channel.program_present.map { bandTimeText($0) } ?? ""
         liveTimeLabel.textColor = AppPalette.text
         liveTimeLabel.font = .scaledSystemFont(ofSize: 13, weight: .medium)
+        // 時刻は常に全文を出す。狭い画面ではボタンの幅の方が譲る
+        // (録画の操作帯と同じ決まり)。ボタンが 7 つあるこの画面では、
+        // 幅 375pt でも時刻が省略されず、ボタンは 37pt 前後まで
+        // 縮むことで収まる (報告書の計算を参照)。
+        liveTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         restartButton.setImage(
             UIImage.bundledTemplateIcon(named: "ic_player_restart", pointSize: 24,
                                         fallbackSystemName: "arrow.clockwise"),
@@ -673,8 +678,13 @@ final class LiveHLSPlayerViewController: UIViewController {
         for button in [restartButton, captureButton, captionButton, commentButton,
                        pipButton, settingsButton, fullscreenButton] {
             button.translatesAutoresizingMaskIntoConstraints = false
+            // 幅は通常 44。時刻表示と場所を取り合うときは、時刻を
+            // 潰さず幅だけが譲る (下限 30 は残す)。高さは 44 のまま。
+            let width = button.widthAnchor.constraint(equalToConstant: 44)
+            width.priority = .defaultHigh
             NSLayoutConstraint.activate([
-                button.widthAnchor.constraint(equalToConstant: 44),
+                width,
+                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 30),
                 button.heightAnchor.constraint(equalToConstant: 44),
             ])
         }
@@ -683,7 +693,10 @@ final class LiveHLSPlayerViewController: UIViewController {
             commentButton, pipButton, settingsButton, fullscreenButton,
         ])
         controlsRow.axis = .horizontal
-        controlsRow.spacing = 6
+        // 間隔は置かない (従来版・録画の操作帯と同じく、ボタンの箱
+        // 自身が絵との間を決める)。以前の 6pt × 8 か所は、時刻の
+        // 省略の一因だった。
+        controlsRow.spacing = 0
         controlsRow.alignment = .center
         controlsRow.translatesAutoresizingMaskIntoConstraints = false
         controlsContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -1058,8 +1071,9 @@ final class LiveHLSPlayerViewController: UIViewController {
     /// 番組の時刻表示 (従来の画面と同じ形)。
     /// 操作の帯の左に出す、放送中の番組の時刻。帯はボタンの並びで
     /// 幅が限られるため、日付を落として時刻だけの短い形にする
-    /// (日付つきの形では見切れてしまうため。ボタンの並びは
-    /// 押しつぶさない)。
+    /// (日付は情報エリアの局の行に出ている)。開始と終了の時刻は
+    /// 落とさない。幅が足りないときは時刻ではなくボタンの幅が
+    /// 譲る (操作帯の組み立て側の決まり)。
     private func bandTimeText(_ program: LiveProgram) -> String {
         guard let start = program.startDate, let end = program.endDate else {
             return program.timeRangeText

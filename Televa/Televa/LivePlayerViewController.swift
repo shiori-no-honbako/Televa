@@ -571,6 +571,9 @@ final class LivePlayerViewController: UIViewController {
         liveTimeLabel.text = channel.program_present.map { programTimeText($0) } ?? ""
         liveTimeLabel.textColor = AppPalette.text
         liveTimeLabel.font = .scaledSystemFont(ofSize: 13, weight: .medium)
+        // 時刻は常に全文を出す。狭い画面ではボタンの箱の幅の方が
+        // 譲る (録画の操作帯と同じ決まり)。
+        liveTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         captionButton.addTarget(self, action: #selector(toggleCaptions), for: .touchUpInside)
         updateCaptionButton()
         commentButton.addTarget(self, action: #selector(toggleComments), for: .touchUpInside)
@@ -601,9 +604,14 @@ final class LivePlayerViewController: UIViewController {
         // する (当たり判定もこの箱が担う)。絵は右側のボタン群の
         // 寸法 (24pt 相当) で各ボタンに設定する。箱同士の間隔は
         // 本家と同じく置かない (並び側の spacing 0)。
+        // 狭い画面で時刻表示と場所を取り合うときは、時刻を潰さず
+        // 箱の幅だけが譲るようにしておく (録画の操作帯と同じ決まり。
+        // 通常は 40 のまま)。
         for button in [restartButton, captureButton, captionButton, commentButton,
                        settingsButton, fullscreenEnterButton] {
-            button.widthAnchor.constraint(equalToConstant: 40).isActive = true
+            let width = button.widthAnchor.constraint(equalToConstant: 40)
+            width.priority = .defaultHigh
+            width.isActive = true
             button.heightAnchor.constraint(equalToConstant: 40).isActive = true
         }
         // 撮影ボタン (カメラ)。切り替えの並びの先頭に置く。
@@ -1119,12 +1127,16 @@ final class LivePlayerViewController: UIViewController {
         }
     }
 
-    /// 番組の時刻表示 (Web 版パネルの時刻と同じ形)。
+    /// 番組の時刻表示。操作帯の左に出すため、HLS の生放送画面と
+    /// そろえて時刻だけの形にする (日付つきの形は、帯の幅では
+    /// 狭い画面で見切れる。日付は情報エリアの局の行に出ている)。
+    /// 開始と終了の時刻は落とさない。28 時間表記は hourMinute 側で
+    /// 従来どおり効く。
     private func programTimeText(_ program: LiveProgram) -> String {
         guard let start = program.startDate, let end = program.endDate else {
             return program.timeRangeText
         }
-        return "\(TimeFormat.dateTime(start)) ～ \(TimeFormat.hourMinute(end))"
+        return "\(TimeFormat.hourMinute(start)) ～ \(TimeFormat.hourMinute(end))"
     }
 
     // MARK: - パネルのカードと入れ物 (チャンネル/コメント/Twitter)
