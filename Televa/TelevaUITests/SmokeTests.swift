@@ -136,11 +136,19 @@ final class SmokeTests: XCTestCase {
 
     /// 操作帯のボタンを押す。隠れていて押せないときは、映像をタップ
     /// して操作帯を出してから押し直す。
+    ///
+    /// 押すときは、要素の中心の座標をその場で押す。通常の tap() は
+    /// 要素の探し直しと「見える位置までスクロール」を挟むため、
+    /// 実行環境が遅いと、その間に操作帯が自動で隠れて (3.5秒) 要素が
+    /// 消え、押し直しも効かずに失敗することがある (run 46283931059 で
+    /// 「全画面を終了する」がこの形で失敗した)。座標で押せば、あること
+    /// を確かめた直後に押せるので、その隙がほぼ無くなる。
     private func tapControlsButton(_ element: XCUIElement, timeout: TimeInterval) {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if element.exists && element.isHittable {
-                element.tap()
+                element.coordinate(
+                    withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 return
             }
             if !element.exists {
