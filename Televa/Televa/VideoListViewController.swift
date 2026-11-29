@@ -58,8 +58,8 @@ enum AppPalette {
 /// 並びは Web 版と同じく、1枚の面の中に平らな行が並び、
 /// 行と行の間は内側の下線で区切る形。
 /// フィルタと並び替えは Web 版のスマホ縦の形に合わせ、「フィルタ」
-/// ボタンから開くメニューで切り替える。ボタンは見出し行の右端に、
-/// 「選択する」のピルと並べて置く。ゴミ箱・録画結果・容量の入口は
+/// ボタンから開くメニューで切り替える。ボタンは見出し行の直下の
+/// 専用の行に、「選択する」のピルと並べて置く。ゴミ箱・録画結果・容量の入口は
 /// この画面の上からは外し、マイページと録画予約タブへ移した。
 /// 検索は Web 版のヘッダーと同じく、ロゴ帯の右端の虫眼鏡から開く欄で
 /// 題名とシリーズ名をその場で絞り込む (絞り込みの扱いはフィルタと同じ)。
@@ -71,12 +71,17 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private static let viewStateKey = "KonomiTV-RecordedProgramsViewState"
 
     private let headerView = SPHeaderView()
-    /// 先頭まわり一式 (ロゴ帯・容量行・見出し行・上のページ送り) をまとめる枠。
-    /// テーブルの先頭に付けて、一覧と一緒にスクロールして流れる形にする
-    /// (Web 版のスマホ縦でページ全体がスクロールするのと同じ)。
+    /// 先頭まわり一式 (ロゴ帯・見出し行・ボタンの行・上のページ送り) を
+    /// まとめる枠。テーブルの先頭に付けて、一覧と一緒にスクロールして
+    /// 流れる形にする (Web 版のスマホ縦でページ全体がスクロールする
+    /// のと同じ)。グリッド表示ではコレクションの先頭に載せ替える
+    /// (共用の入れ物なので、両表示で同じ並びになる)。
     private let headContainerView = UIView()
-    /// 見出し行 (「録画番組一覧 ○件」と、右端のフィルタのボタン)。
+    /// 見出し行 (「録画番組一覧 ○件」だけ。ボタン類は下の行へ分けた)。
     private let listHeaderView = UIView()
+    /// ボタンの行 (見出し行の直下)。左にフィルタと選択、右端に
+    /// 一覧／グリッドの切り替えを置く。ゴミ箱の選択の行と同じ高さ。
+    private let buttonRowView = UIView()
     private let listTitleLabel = UILabel()
     private let countLabel = UILabel()
     /// 録画ホームから押し込まれたときだけ見出し行の左端に出す戻る印。
@@ -95,8 +100,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private let filterButton = RippleButton()
     /// フィルタボタン右上の、ON になっているフィルタの件数の印。
     private let filterBadgeLabel = UILabel()
-    /// フィルタのボタンの置き場所の制約 (見出し行の右端)。
-    private var filterInHeaderConstraints: [NSLayoutConstraint] = []
+    /// フィルタのボタンの置き場所の制約 (ボタンの行の左端)。
+    private var filterInButtonRowConstraints: [NSLayoutConstraint] = []
     /// フィルタの印の制約。ボタンと一緒に付けるため、組にして持つ。
     private var filterBadgeConstraints: [NSLayoutConstraint] = []
     /// 検索の入り口 (虫眼鏡のボタン)。Web 版のヘッダーと同じく、ロゴ帯の
@@ -122,7 +127,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 見出し行の高さ。Web 版の見出し (文字 22px、上の余白 8px・下の
     /// 余白 16px) の合計に合わせた値。
     private static let listHeaderHeight: CGFloat = 54
-    /// 複数選択の入り口のピル (見出し行の右側、フィルタの左隣。
+    /// ボタンの行の高さ。ボタンの高さ 28 に上下 5 ずつの空きを足した
+    /// 値で、ゴミ箱の選択の行 (38) とそろえてある。
+    private static let buttonRowHeight: CGFloat = 38
+    /// 複数選択の入り口のピル (ボタンの行で、フィルタの右隣。
     /// ゴミ箱の「選択する」のピルと同じ見た目)。
     private let selectButton = RippleButton()
     /// 「選択する」のピルを出すかどうか。複数選択で使える操作が
@@ -229,7 +237,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// グリッドの組み直しに使ったコレクションの幅。幅が変わったら
     /// (回転など) 列幅を決め直すために持つ。
     private var lastGridLayoutWidth: CGFloat = 0
-    /// 表示切り替えのボタン (見出し行の右側、選択のピルの左隣)。
+    /// 表示切り替えのボタン (ボタンの行の右端)。
     private let displayToggleButton = RippleButton()
     /// オフライン表示のときにグリッド表示の先頭へ出す知らせ
     /// (テーブルの区切り見出しと同じ文面)。グリッドでのみ使う。
@@ -392,22 +400,23 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         super.viewDidLoad()
         view.backgroundColor = AppPalette.background
 
-        // 先頭まわり (ロゴ帯・見出し行・上のページ送り) は、Web 版の
-        // スマホ縦と同じくページの先頭にあるだけで固定はされず、一覧と一緒に
-        // スクロールして流れていく。そのため一式をテーブルの先頭に付ける
-        // (下の installHeadContainer)。並びは
-        // ロゴ帯 → 見出し行 → ページ送り → 一覧。
+        // 先頭まわり (ロゴ帯・見出し行・ボタンの行・上のページ送り) は、
+        // Web 版のスマホ縦と同じくページの先頭にあるだけで固定はされず、
+        // 一覧と一緒にスクロールして流れていく。そのため一式をテーブルの
+        // 先頭に付ける (下の installHeadContainer)。並びは
+        // ロゴ帯 → 見出し行 → ボタンの行 → ページ送り → 一覧。
         // ロゴのタップでは Web 版のリンク先 (/tv/) に合わせて生放送タブへ移る。
         headerView.onLogoTap = { [weak self] in
             self?.mainTabBarController?.selectedIndex = 0
         }
 
-        // 見出し行。Web 版と同じく「録画番組一覧」の右に全件数を出し、
-        // 右端にはフィルタのボタンを置く。見出しの横に Web 版にある
-        // 戻る印 (＜) は、たつやさんの判断で付けない (録画ホームから
-        // 入ったときだけ出す戻る印は別にある)。
-        // 見出し行の右側に、選択のピルとフィルタのボタンを並べる。
+        // 見出し行は「録画番組一覧」と全件数だけにする。見出しの横に
+        // Web 版にある戻る印 (＜) は、たつやさんの判断で付けない
+        // (録画ホームから入ったときだけ出す戻る印は別にある)。
+        // ボタン類 (フィルタ・選択・表示切り替え) は、見出し行の直下に
+        // 専用の行を作ってそちらへ分ける。
         headContainerView.addSubview(listHeaderView)
+        headContainerView.addSubview(buttonRowView)
         listTitleLabel.text = "録画番組一覧"
         listTitleLabel.font = .scaledSystemFont(ofSize: 22, weight: .bold)
         listTitleLabel.textColor = AppPalette.text
@@ -438,7 +447,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         filterButton.layer.borderWidth = 1
         filterButton.showsMenuAsPrimaryAction = true
         filterButton.translatesAutoresizingMaskIntoConstraints = false
-        listHeaderView.addSubview(filterButton)
+        buttonRowView.addSubview(filterButton)
         // ON 件数の印はボタンの右上に重ねる小さな丸。0件のときは出さない。
         filterBadgeLabel.font = .scaledSystemFont(ofSize: 10, weight: .bold)
         filterBadgeLabel.textAlignment = .center
@@ -448,7 +457,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         filterBadgeLabel.clipsToBounds = true
         filterBadgeLabel.isHidden = true
         filterBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        listHeaderView.addSubview(filterBadgeLabel)
+        buttonRowView.addSubview(filterBadgeLabel)
         // 戻る印。録画ホームから押し込まれたときだけ、見出し行の左端に
         // 出す (視聴履歴・マイリストの見出し帯の戻るボタンと同じ印)。
         // 先頭画面として開かれたときは出さない。
@@ -463,7 +472,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         listBackButton.isHidden = !startsAtFirstPage
         listHeaderView.addSubview(listBackButton)
         // 複数選択の入り口。ゴミ箱の「選択する」のピルと同じ見た目で、
-        // 見出し行の右側 (フィルタの左隣) に置く (並びの制約は下の
+        // ボタンの行の左側 (フィルタの右隣) に置く (並びの制約は下の
         // NSLayoutConstraint.activate、出し分けは refreshHeadContainer)。
         selectButton.setTitle("選択する", for: .normal)
         selectButton.setTitleColor(AppPalette.text, for: .normal)
@@ -475,9 +484,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         selectButton.addTarget(self, action: #selector(toggleSelectionMode), for: .touchUpInside)
         selectButton.translatesAutoresizingMaskIntoConstraints = false
         selectButton.isHidden = true
-        listHeaderView.addSubview(selectButton)
+        buttonRowView.addSubview(selectButton)
         // 表示切り替えのボタン (一覧⇔グリッド)。フィルタと同じ
-        // 形のピルで、見出し行の右側 (選択のピルの左隣) に置く。
+        // 形のピルで、ボタンの行の右端に置く。
         // 絵はいまの表示の形を出す (updateDisplayToggleButton)。
         // 高さはフィルタ・選択と同じ 28 にそろえ、同じ行で
         // 上下の空きが違って見えないようにする。
@@ -490,7 +499,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // (絵だけのボタンは説明文での検索が不安定なため)。
         displayToggleButton.accessibilityIdentifier = "displayToggleButton"
         displayToggleButton.translatesAutoresizingMaskIntoConstraints = false
-        listHeaderView.addSubview(displayToggleButton)
+        buttonRowView.addSubview(displayToggleButton)
         // 前回保存した表示状態 (ページ・並び順・両フィルタ) を復元する。
         restoreViewState()
         if startsAtFirstPage {
@@ -607,11 +616,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // フィルタのボタンの置き場所の制約を用意する。有効化は
         // refreshHeadContainer で行う (installHeadContainer から呼ばれる
         // ため、呼ばれる前に用意しておく)。
-        filterInHeaderConstraints = [
-            filterButton.trailingAnchor.constraint(equalTo: listHeaderView.trailingAnchor, constant: -16),
-            filterButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
+        filterInButtonRowConstraints = [
+            filterButton.leadingAnchor.constraint(equalTo: buttonRowView.leadingAnchor, constant: 16),
+            filterButton.centerYAnchor.constraint(equalTo: buttonRowView.centerYAnchor),
             filterButton.heightAnchor.constraint(equalToConstant: 28),
-            filterButton.leadingAnchor.constraint(greaterThanOrEqualTo: countLabel.trailingAnchor, constant: 8),
         ]
         filterBadgeConstraints = [
             filterBadgeLabel.widthAnchor.constraint(equalToConstant: 16),
@@ -642,17 +650,19 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             listTitleLabel.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
             countLabel.leadingAnchor.constraint(equalTo: listTitleLabel.trailingAnchor, constant: 12),
             countLabel.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
-            selectButton.trailingAnchor.constraint(equalTo: displayToggleButton.leadingAnchor, constant: -8),
-            selectButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
+            selectButton.leadingAnchor.constraint(equalTo: filterButton.trailingAnchor, constant: 8),
+            selectButton.centerYAnchor.constraint(equalTo: buttonRowView.centerYAnchor),
             selectButton.heightAnchor.constraint(equalToConstant: 28),
-            selectButton.leadingAnchor.constraint(greaterThanOrEqualTo: countLabel.trailingAnchor, constant: 8),
-            displayToggleButton.trailingAnchor.constraint(equalTo: filterButton.leadingAnchor, constant: -8),
-            displayToggleButton.centerYAnchor.constraint(equalTo: listHeaderView.centerYAnchor),
+            displayToggleButton.trailingAnchor.constraint(equalTo: buttonRowView.trailingAnchor, constant: -16),
+            displayToggleButton.centerYAnchor.constraint(equalTo: buttonRowView.centerYAnchor),
             displayToggleButton.heightAnchor.constraint(equalToConstant: 28),
             // 幅は固定する。絵だけのボタンを中身の大きさ任せに
-            // すると、戻る印が出る押し込み表示では見出し行の
-            // 幅が足りず、ボタンが幅 0 に潰れて消えてしまう。
+            // すると、幅が足りないときにボタンが幅 0 に潰れて
+            // 消えてしまう (見出し行に置いていたときに実害があった)。
             displayToggleButton.widthAnchor.constraint(equalToConstant: 44),
+            // 左のボタン群と重ならないための下限。幅が足りないときは
+            // 文字のボタンの側が縮む。
+            displayToggleButton.leadingAnchor.constraint(greaterThanOrEqualTo: selectButton.trailingAnchor, constant: 8),
             tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -799,10 +809,12 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
 
     /// 先頭まわり一式の高さ。ロゴ帯の下に 8px の余白、その下に
-    /// 見出し行 (listHeaderHeight)、上のページ送りの順。
+    /// 見出し行 (listHeaderHeight)、ボタンの行 (buttonRowHeight)、
+    /// 上のページ送りの順。
     private var headContainerHeight: CGFloat {
         SPHeaderView.height + Self.headTopPadding
             + Self.listHeaderHeight
+            + Self.buttonRowHeight
             + PaginationView.preferredHeight
     }
 
@@ -873,8 +885,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
 
     /// 先頭まわり一式の並びと大きさを決め直して、表示中の一覧へ
-    /// 付け直す。並びは、ロゴ帯 → 8px の余白 → 見出し行 (右端に
-    /// 選択とフィルタ) → 上のページ送り。
+    /// 付け直す。並びは、ロゴ帯 → 8px の余白 → 見出し行 →
+    /// ボタンの行 → 上のページ送り。
     private func refreshHeadContainer() {
         layoutHeadContainer(width: max(tableView.bounds.width, collectionView.bounds.width))
         if isGridMode {
@@ -892,17 +904,20 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// refreshHeadContainer と、グリッド表示の見出しの入れ物が決める)。
     private func layoutHeadContainer(width: CGFloat) {
         headerView.frame = CGRect(x: 0, y: 0, width: width, height: SPHeaderView.height)
-        // フィルタのボタンは Web 版と同じく常に見出し行の右端。
-        // ON 件数の印も一緒に付ける。
+        // フィルタのボタンは常時ボタンの行の左端。ON 件数の印も
+        // 一緒に付ける。
         NSLayoutConstraint.deactivate(
-            filterInHeaderConstraints + filterBadgeConstraints)
+            filterInButtonRowConstraints + filterBadgeConstraints)
         NSLayoutConstraint.activate(filterBadgeConstraints)
-        NSLayoutConstraint.activate(filterInHeaderConstraints)
+        NSLayoutConstraint.activate(filterInButtonRowConstraints)
         let listHeaderY = SPHeaderView.height + Self.headTopPadding
         listHeaderView.frame = CGRect(x: 0, y: listHeaderY, width: width, height: Self.listHeaderHeight)
+        buttonRowView.frame = CGRect(
+            x: 0, y: listHeaderY + Self.listHeaderHeight,
+            width: width, height: Self.buttonRowHeight)
         selectButton.isHidden = !showsSelectButton
         topPaginationView.frame = CGRect(
-            x: 0, y: listHeaderY + Self.listHeaderHeight,
+            x: 0, y: listHeaderY + Self.listHeaderHeight + Self.buttonRowHeight,
             width: width, height: PaginationView.preferredHeight)
         // 検索の入り口はロゴ帯の右端 (Web 版のヘッダーと同じ位置)。
         // 縦位置はロゴの中央 (SPHeaderView.logoCenterY) に合わせる。

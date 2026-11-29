@@ -179,7 +179,8 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     private let headingBar = UIView()
     /// 並び替えのボタン (見出しの右。Web 版のプルダウンに相当)。
     private let sortButton = RippleButton()
-    /// 「選択する」のピルの行 (見出し帯の下、右寄せ)。
+    /// ボタンの行 (見出し帯の下)。左に「選択する」のピル、右端に
+    /// 一覧／グリッドの切り替えを置く (録画一覧のボタンの行と同じ並び)。
     private let selectRowView = UIView()
     private let selectButton = RippleButton()
     private var selectRowHeightConstraint: NSLayoutConstraint?
@@ -206,7 +207,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// グリッドの組み直しに使ったコレクションの幅。幅が変わったら
     /// (回転など) 列幅を決め直すために持つ。
     private var lastGridLayoutWidth: CGFloat = 0
-    /// 一覧／グリッドの切り替えボタン (選択の行の左端)。
+    /// 一覧／グリッドの切り替えボタン (ボタンの行の右端)。
     private let displayToggleButton = RippleButton()
     /// 説明文の入れ物の高さ (一覧の幅に合わせた値)。グリッドでは
     /// コレクションの先頭の高さとして使う。
@@ -548,7 +549,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     private func buildSelectRow() {
         selectRowView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(selectRowView)
-        // 一覧／グリッドの切り替えは行の左端に置く (録画一覧と同じ)。
+        // 一覧／グリッドの切り替えは行の右端に置く (録画一覧と同じ)。
         displayToggleButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
         displayToggleButton.layer.cornerRadius = 14
         displayToggleButton.layer.borderWidth = 1
@@ -577,12 +578,17 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             selectRowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             selectRowView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             selectRowHeightConstraint!,
-            displayToggleButton.leadingAnchor.constraint(equalTo: selectRowView.leadingAnchor, constant: 16),
-            displayToggleButton.centerYAnchor.constraint(equalTo: selectRowView.centerYAnchor),
-            displayToggleButton.heightAnchor.constraint(equalToConstant: 28),
-            selectButton.trailingAnchor.constraint(equalTo: selectRowView.trailingAnchor, constant: -16),
+            selectButton.leadingAnchor.constraint(equalTo: selectRowView.leadingAnchor, constant: 16),
             selectButton.centerYAnchor.constraint(equalTo: selectRowView.centerYAnchor),
             selectButton.heightAnchor.constraint(equalToConstant: 28),
+            displayToggleButton.trailingAnchor.constraint(equalTo: selectRowView.trailingAnchor, constant: -16),
+            displayToggleButton.centerYAnchor.constraint(equalTo: selectRowView.centerYAnchor),
+            displayToggleButton.heightAnchor.constraint(equalToConstant: 28),
+            // 幅は録画一覧と同じ 44 に固定する。絵だけのボタンを
+            // 中身の大きさ任せにすると、幅が足りないときに潰れる。
+            displayToggleButton.widthAnchor.constraint(equalToConstant: 44),
+            // 「選択する」と重ならないための下限。
+            displayToggleButton.leadingAnchor.constraint(greaterThanOrEqualTo: selectButton.trailingAnchor, constant: 8),
         ])
         selectRowView.isHidden = true
     }
