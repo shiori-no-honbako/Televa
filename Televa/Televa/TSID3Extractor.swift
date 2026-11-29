@@ -5,6 +5,12 @@ import Foundation
 ///
 /// 配信の区切りファイルには、映像・音声とは別の流れ (PID 0x103) で
 /// 字幕データが入っている (research-subtitle-feasibility.md で実証済み)。
+/// ただし、ダウンロード用の字幕の副ファイル (変換のときに作られる
+/// 小さな TS) では、作り直しのときに流れの番号が振り直され、字幕の
+/// 流れは 0x101 になる (2026-11-30 に実ファイルで確認)。そのため、
+/// 字幕の流れは固定の番号だけに頼らず、番組情報 (PMT) に載っている
+/// 「時刻つきデータの流れ (stream_type 0x15)」からも特定する。
+/// 固定の 0x103 は、PMT が読めない場合の受け皿として残す。
 /// その流れの PES の中身は ID3 形式で、PRIV フレームの中身が
 /// 「宛先名 aribb24.js + 区切りの 0 + 字幕の中身」という形。
 /// ここでは字幕の中身 (先頭が 0x80 = 字幕、0x81 = 文字スーパー) と、
@@ -25,7 +31,11 @@ final class TSID3Extractor {
     }
 
     /// 字幕の流れの PID (配信側で確認済みの固定値)。
+    /// PMT から特定できた場合はそちらを優先し、これは受け皿。
     private static let captionPID = 0x103
+    /// 字幕の流れの種類 (PMT の stream_type)。時刻つきデータ
+    /// (メタデータ) の流れで、字幕の ID3 はこの種類で載る。
+    private static let captionStreamType: UInt8 = 0x15
     /// 映像とみなす流れの種類 (PMT の stream_type)。
     /// H.265 (0x24) と H.264 (0x1B) を中心に、映像系の値を広めに取る。
     private static let videoStreamTypes: Set<UInt8> = [0x02, 0x10, 0x1B, 0x24, 0x42, 0xEA]
@@ -44,6 +54,9 @@ final class TSID3Extractor {
     private var pmtPID: Int?
     /// PMT から読んだ映像の PID。
     private var videoPID: Int?
+    /// PMT から読んだ字幕の流れの PID。副ファイルのように
+    /// 番号が振り直された TS では、固定値と違う番号になる。
+    private var learnedCaptionPID: Int?
     /// 節 (PAT / PMT) の読みかけの控え。PAT と PMT で別々に持つ
     /// (1つを共用すると、途中で割り込んだ節と混ざって読み違えるため)。
     private var sectionBuffers: [Int: Data] = [:]
@@ -139,7 +152,7 @@ final class TSID3Extractor {
             feedSection(pid: pid, pusi: pusi, payload: payload) { [weak self] section in
                 self?.parsePMT(section)
             }
-        } else if pid == Self.captionPID {
+        } else if pid == Self.captionPID || pid == learnedCaptionPID {
             if pusi {
                 flushCaptionPES()
                 captionPES = payload
@@ -207,11 +220,13 @@ final class TSID3Extractor {
             let programNumber = (Int(section[offset]) << 8) | Int(section[offset + 1])
             let pid = (Int(section[offset + 2] & 0x1F) << 8) | Int(section[offset + 3])
             if programNumber != 0 {
-                // 構成が変わったら、新しい PMT に合わせて映像の PID も
-                // 決め直す (一度決めたら更新しない、をやめる)。
+                // 構成が変わったら、新しい PMT に合わせて映像と
+                // 字幕の PID も決め直す (一度決めたら更新しない、
+                // をやめる)。
                 if pmtPID != pid {
                     pmtPID = pid
                     videoPID = nil
+                    learnedCaptionPID = nil
                 }
                 return
             }
@@ -225,16 +240,49 @@ final class TSID3Extractor {
         let entriesEnd = min(section.count, 3 + sectionLength - 4)
         let programInfoLength = (Int(section[10] & 0x0F) << 8) | Int(section[11])
         var offset = 12 + programInfoLength
+        // 流れは全部見る (映像より先に字幕の流れが載る場合もあるため、
+        // 映像が見つかった時点で打ち切らない)。
         while offset + 5 <= entriesEnd {
             let streamType = section[offset]
             let pid = (Int(section[offset + 1] & 0x1F) << 8) | Int(section[offset + 2])
             let esInfoLength = (Int(section[offset + 3] & 0x0F) << 8) | Int(section[offset + 4])
-            if Self.videoStreamTypes.contains(streamType) {
+            if videoPID == nil, Self.videoStreamTypes.contains(streamType) {
                 videoPID = pid
-                return
+            }
+            // 字幕の流れは、時刻つきデータの種類 (0x15) か、ES 情報に
+            // ID3 の登録記述子 (タグ 0x26、中身の先頭が "ID3") を
+            // 持つ流れとして特定する。
+            if learnedCaptionPID == nil {
+                if streamType == Self.captionStreamType {
+                    learnedCaptionPID = pid
+                } else if esInfoLength > 0,
+                          offset + 5 + esInfoLength <= section.count,
+                          Self.esInfoHasID3Descriptor(
+                              Data(section[(offset + 5)..<(offset + 5 + esInfoLength)])) {
+                    learnedCaptionPID = pid
+                }
             }
             offset += 5 + esInfoLength
         }
+    }
+
+    /// ES 情報の中に ID3 の登録記述子があるかどうか。
+    /// 記述子は「タグ (0x26)・長さ・"ID3 " で始まる中身」の並び。
+    private static func esInfoHasID3Descriptor(_ esInfo: Data) -> Bool {
+        var offset = 0
+        while offset + 2 <= esInfo.count {
+            let tag = esInfo[offset]
+            let length = Int(esInfo[offset + 1])
+            guard offset + 2 + length <= esInfo.count else { return false }
+            if tag == 0x26, length >= 3 {
+                let body = esInfo[(offset + 2)..<(offset + 2 + length)]
+                if body.starts(with: [0x49, 0x44, 0x33]) {  // "ID3"
+                    return true
+                }
+            }
+            offset += 2 + length
+        }
+        return false
     }
 
     // MARK: - PES と ID3 の読み解き
