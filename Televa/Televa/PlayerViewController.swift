@@ -990,6 +990,11 @@ final class PlayerViewController: UIViewController {
     private var chaseStallSince: TimeInterval = 0
     /// 先端への復帰が続けて起きすぎないための間引き用。
     private var chaseLastRecoveryAt: TimeInterval = 0
+    /// 通常再生で勝手に止まった検出用 (位置の控えと、位置が最後に
+    /// 進んだ時刻、最後に復帰を試した時刻)。
+    private var stallLastPosition: Double = -1
+    private var stallLastProgressAt: TimeInterval = 0
+    private var stallLastRecoveryAt: TimeInterval = 0
 
     init(program: RecordedProgram, startAtPosition: Double? = nil,
          offlineRecord: OfflineVideoRecord? = nil) {
@@ -4901,6 +4906,7 @@ final class PlayerViewController: UIViewController {
             applyDigestSkipIfNeeded(current: current)
             updateHighlightReel(current: current)
             updateChaseFollow(current: current)
+            updateStallRecovery(current: current)
             updateCommentListFollow(current: current)
             // 端末内モードでは、サーバーの視聴状態への報告はしない
             // (書き戻しは共通の視聴履歴への同期だけにする)。
@@ -6299,6 +6305,52 @@ final class PlayerViewController: UIViewController {
         let edge = seekableEndSeconds
         let target = (edge.isFinite && edge > 1.5) ? edge - 0.5 : currentPosition()
         startPlayback(at: target)
+    }
+
+    /// 通常再生で、利用者が止めていないのに再生が止まったままに
+    /// なる状態への見張り (定期観測から呼ぶ。AVPlayer／VLCKit の
+    /// 両経路に効く)。
+    /// 読み込みの枯渇 (バッファ不足) で再生部品が止まると、届いた
+    /// 分から再生を始める設定 (automaticallyWaitsToMinimizeStalling
+    /// を切っている) では、データが届いても自動では再開しない。
+    /// 再生の意図 (playbackIntentPlaying) が残っている間だけ、
+    /// 止まったままの状態が続いたら再生を試し直す。利用者が止めた
+    /// ときは意図が消えているため、ここでは何もしない (勝手に
+    /// 戻さない)。追いかけ再生の間は、先端追従側の復帰に任せる。
+    private func updateStallRecovery(current: Double) {
+        guard playbackIntentPlaying, playbackDidStart,
+              !isScrubbing, !didLeaveScreen,
+              !chaseFollowActive, autoplayNextProgram == nil
+        else {
+            stallLastPosition = -1
+            stallLastProgressAt = 0
+            return
+        }
+        let now = Date().timeIntervalSince1970
+        if abs(current - stallLastPosition) >= 0.1 {
+            // 位置が進んでいる。止まっていない (再生部品の速度の
+            // 値だけ残って位置が進まない状態も、こちらで止まった
+            // ものとして扱うため、判定は位置の進みだけで行う)。
+            stallLastPosition = current
+            stallLastProgressAt = now
+            return
+        }
+        // 止まったまま。終わり付近は本当に終わったものとして扱い、
+        // 戻さない (自動再生の数え下げ中も、上の条件で外している)。
+        let duration = effectiveDuration
+        if duration.isFinite, duration > 0, current >= duration - 5 {
+            return
+        }
+        if stallLastProgressAt == 0 {
+            stallLastProgressAt = now
+            return
+        }
+        // 2.5秒以上止まっていたら、再生を試し直す。試し直しは
+        // 5秒に1回までに間引く (追いかけ再生の復帰と同じ)。
+        guard now - stallLastProgressAt >= 2.5,
+              now - stallLastRecoveryAt >= 5 else { return }
+        stallLastRecoveryAt = now
+        playAtCurrentRate()
     }
 
     // MARK: - ロック画面の「再生中」表示
