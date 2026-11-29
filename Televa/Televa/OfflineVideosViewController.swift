@@ -15,6 +15,8 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
     private let statusLabel = UILabel()
     /// 削除したことを知らせる、下端の短い知らせ。
     private let noticeView = BottomNoticeView()
+    /// 横滑り削除の部品 (帯は行の高さいっぱいに広がる形)。
+    private let swipeDelete = SwipeDeleteController()
 
     /// ダウンロード済みの一覧 (ダウンロード日時の新しい順)。
     private var records: [OfflineVideoRecord] = []
@@ -78,6 +80,7 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
             self?.reload()
         }
         noticeView.install(in: view)
+        setupSwipeDelete()
         reload()
     }
 
@@ -236,26 +239,36 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
         openRecordedPlayer(player)
     }
 
-    /// ダウンロード済みの行の横滑りで削除を出す。
+    /// ダウンロード済みの行の横滑りで削除する。
     /// 左へ滑らせると右端から赤い削除の帯 (ゴミ箱の印) が出て、
     /// 最後まで滑らせるか、出た帯を押すと、その場で削除する
     /// (確認の窓は出さない。YouTube の再生リストと同じ形)。
     /// 削除したら、下端に短い知らせを出す。
-    func tableView(_ tableView: UITableView,
-                   trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
-        -> UISwipeActionsConfiguration? {
-        guard indexPath.section == 1, records.indices.contains(indexPath.row) else { return nil }
-        let record = records[indexPath.row]
-        let delete = UIContextualAction(style: .destructive, title: nil) { [weak self] _, _, completion in
-            OfflineVideoLibrary.shared.remove(videoID: record.videoID)
-            self?.reload()
-            self?.noticeView.show("削除しました")
-            completion(true)
+    /// 帯の形は共用部品 (SwipeDeleteController) で、行の高さいっぱいに
+    /// 広がる四角い形にそろえる。
+    private func setupSwipeDelete() {
+        swipeDelete.targetProvider = { [weak self] point in
+            guard let self,
+                  let indexPath = self.tableView.indexPathForRow(at: point),
+                  indexPath.section == 1,
+                  self.records.indices.contains(indexPath.row),
+                  let cell = self.tableView.cellForRow(at: indexPath) as? SwipeDeleteBandCell
+            else { return nil }
+            return (indexPath.row, cell)
         }
-        delete.image = UIImage(
-            systemName: "trash",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
-        return UISwipeActionsConfiguration(actions: [delete])
+        swipeDelete.onDelete = { [weak self] row in
+            guard let self, self.records.indices.contains(row) else { return }
+            let record = self.records[row]
+            OfflineVideoLibrary.shared.remove(videoID: record.videoID)
+            self.reload()
+            self.noticeView.show("削除しました")
+        }
+        swipeDelete.install(on: tableView)
+    }
+
+    /// スクロールが始まったら、開いたままの帯は閉じる。
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        swipeDelete.reset()
     }
 
     // MARK: - 削除

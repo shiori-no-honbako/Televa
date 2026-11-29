@@ -219,6 +219,12 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private var isDragSelecting: Bool { dragAnchorRow != nil }
     /// まとめて操作の実行中かどうか (二重実行の防止)。
     private var isBulkRunning = false
+    /// 横滑りでゴミ箱へ移すための部品 (一覧側とグリッド側)。
+    /// 選択モード中は isEnabled で止める (ドラッグ選択と取り合わない)。
+    private let tableSwipeDelete = SwipeDeleteController()
+    private let gridSwipeDelete = SwipeDeleteController()
+    /// 横滑りでゴミ箱へ移したあとの、下端の短い知らせ。
+    private let noticeView = BottomNoticeView()
     private let tableView = UITableView(frame: .zero, style: .plain)
     /// 末尾の読み足しの表示 (読み込み中の印)。一覧ではテーブルの
     /// 末尾に付け、グリッドでは最後の区切りの末尾の入れ物に載せる
@@ -615,6 +621,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.isHidden = true
         view.addSubview(collectionView)
+        setupSwipeDelete()
+        noticeView.install(in: view)
         // グリッド表示でも なぞって連続で選べるよう、グリッド側にも
         // なぞり選択の受け口を付ける (一覧側と同じ作り)。判定は
         // 一覧側と共用 (止まってから動かす形のため、2列をまたぐ
@@ -1885,6 +1893,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 末尾近くまで来たら、次の刻みの読み足しも判定する (保存の
     /// 間引きとは別に、毎回判定する)。
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // 横滑りで開いたままの帯は、スクロールが始まったら閉じる
+        // (横滑りの最中はスクロール自体が止まるため、ここに来るのは
+        // 帯を開いたあとのスクロールだけ)。
+        tableSwipeDelete.reset()
+        gridSwipeDelete.reset()
         if scrollView === activeScrollView {
             loadMoreIfNeeded()
         }
@@ -2796,6 +2809,51 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
 
     /// 録画をゴミ箱へ移動する。Web 版と同じく、実行前に確認を出す。
     /// ファイル自体は削除されず、保持期間内はゴミ箱から復元できる。
+    /// 横滑りでゴミ箱へ移す操作の用意 (カード・細い行はテーブル側、
+    /// グリッドはコレクション側。3形式すべてで効くように両方へ付ける)。
+    /// 出し分けは「⋮」メニューの「ゴミ箱に移動する」と同じ
+    /// (拡張オプションのゴミ箱が有効で管理者のときだけ。録画中と
+    /// 保護中は不可)。選択モード中は isEnabled で止め、ドラッグ選択
+    /// (選択モード中だけの操作) とは取り合わない。
+    private func setupSwipeDelete() {
+        for controller in [tableSwipeDelete, gridSwipeDelete] {
+            controller.isEnabled = { [weak self] in
+                guard let self else { return false }
+                return !self.isSelectionMode && !self.isBulkRunning
+            }
+            controller.canDelete = { [weak self] row in
+                guard let self, self.programs.indices.contains(row) else { return false }
+                let program = self.programs[row]
+                return AppEdition.trashEnabled && self.isAdminUser
+                    && !program.isRecording && !program.isProtected
+            }
+            controller.onDelete = { [weak self] row in
+                guard let self, self.programs.indices.contains(row) else { return }
+                self.performMoveToTrash(program: self.programs[row], fromSwipe: true)
+            }
+        }
+        tableSwipeDelete.targetProvider = { [weak self] point in
+            guard let self,
+                  let indexPath = self.tableView.indexPathForRow(at: point),
+                  indexPath.section == self.programsSection,
+                  self.programs.indices.contains(indexPath.row),
+                  let cell = self.tableView.cellForRow(at: indexPath) as? SwipeDeleteBandCell
+            else { return nil }
+            return (indexPath.row, cell)
+        }
+        tableSwipeDelete.install(on: tableView)
+        gridSwipeDelete.targetProvider = { [weak self] point in
+            guard let self,
+                  let indexPath = self.collectionView.indexPathForItem(at: point),
+                  indexPath.section == self.programsSection,
+                  self.programs.indices.contains(indexPath.item),
+                  let cell = self.collectionView.cellForItem(at: indexPath) as? SwipeDeleteBandCell
+            else { return nil }
+            return (indexPath.item, cell)
+        }
+        gridSwipeDelete.install(on: collectionView)
+    }
+
     private func moveToTrash(program: RecordedProgram) {
         let alert = UIAlertController(
             title: "ゴミ箱に移動しますか？",
@@ -2811,13 +2869,19 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         present(alert, animated: true)
     }
 
-    private func performMoveToTrash(program: RecordedProgram) {
+    /// ゴミ箱への移動の実行。中身は従来どおり (API を呼んで一覧を
+    /// 読み直す)。横滑りから呼ばれたとき (fromSwipe) は、確認の窓を
+    /// 経由していないため、代わりに下端へ知らせを出す。
+    private func performMoveToTrash(program: RecordedProgram, fromSwipe: Bool = false) {
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await APIClient.shared.moveToTrash(videoID: program.id)
                 // ゴミ箱へ移した録画は一覧から消えるため、読み直す。
                 self.reloadAfterOperation()
+                if fromSwipe {
+                    self.noticeView.show("ゴミ箱へ移しました")
+                }
             } catch let error as APIError {
                 self.showAlert(title: error.moveToTrashFailureMessage, message: nil)
             } catch {
@@ -3760,6 +3824,7 @@ final class VideoCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        cleanupSwipeDeleteBand()
         thumbnailProgramID = nil
         progressDuration = 0
         progressFallbackRatio = nil
@@ -4381,6 +4446,7 @@ final class VideoGridCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        cleanupSwipeDeleteBand()
         thumbnailProgramID = nil
         progressDuration = 0
         progressFallbackRatio = nil
@@ -5253,6 +5319,7 @@ final class CompactVideoCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        cleanupSwipeDeleteBand()
         thumbnailProgramID = nil
         thumbnailView.image = nil
         logoView.image = nil
@@ -5481,4 +5548,27 @@ final class CompactVideoCell: UITableViewCell {
     private static let mylistPlusImage = CompactVideoCell.mylistIcon(named: "ic_mylist_plus")
     private static let mylistCheckImage = CompactVideoCell.mylistIcon(named: "ic_mylist_check")
     private static let mylistTrashImage = CompactVideoCell.mylistIcon(named: "ic_mylist_trash")
+}
+
+// MARK: - 横滑り削除の帯の形 (SwipeDeleteBandCell)
+
+extension VideoCell: SwipeDeleteBandCell {
+    var swipeMovingView: UIView { cardView }
+    var swipeBandSuperview: UIView { contentView }
+    var swipeBandFrame: CGRect { cardView.frame }
+    var swipeBandCornerRadius: CGFloat { 12 }
+}
+
+extension VideoGridCell: SwipeDeleteBandCell {
+    var swipeMovingView: UIView { cardView }
+    var swipeBandSuperview: UIView { contentView }
+    var swipeBandFrame: CGRect { cardView.frame }
+    var swipeBandCornerRadius: CGFloat { 12 }
+}
+
+extension CompactVideoCell: SwipeDeleteBandCell {
+    var swipeMovingView: UIView { contentView }
+    var swipeBandSuperview: UIView { self }
+    var swipeBandFrame: CGRect { bounds }
+    var swipeBandCornerRadius: CGFloat { 0 }
 }

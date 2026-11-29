@@ -1,0 +1,301 @@
+import UIKit
+
+/// 横滑り削除の帯の形を決めるために、セルが知らせる情報。
+/// 標準の横滑り (UIContextualAction) は、背の高い行では帯が
+/// 行の真ん中に浮いた細いカプセル形になってしまう (iOS の描き方)。
+/// 手本 (YouTube) は帯が行の高さいっぱいに広がる四角い形のため、
+/// 横滑りはこの部品で自前に作り、帯はセルの見えている範囲
+/// (カードならカードの範囲) の高さいっぱいに広げる。
+protocol SwipeDeleteBandCell: UIView {
+    /// 左へずらす中身 (カード等の見えている本体)。
+    var swipeMovingView: UIView { get }
+    /// 帯を差し込む親 (中身の後ろに入れる)。
+    var swipeBandSuperview: UIView { get }
+    /// 帯の範囲 (親の座標系)。高さはこの範囲いっぱいに使う。
+    var swipeBandFrame: CGRect { get }
+    /// 帯の右側の角の丸み (カードに合わせる。行全体なら 0)。
+    var swipeBandCornerRadius: CGFloat { get }
+}
+
+extension SwipeDeleteBandCell {
+    /// セルの使い回し時に、残っている帯と中身のずれを片付ける。
+    /// 各セルの prepareForReuse から呼ぶ。
+    func cleanupSwipeDeleteBand() {
+        swipeMovingView.transform = .identity
+        swipeBandSuperview.subviews
+            .filter { $0.accessibilityIdentifier == "swipeDeleteBand" }
+            .forEach { $0.removeFromSuperview() }
+    }
+}
+
+/// 横滑り削除の共用部品。UITableView と UICollectionView の
+/// どちらにも付けられるよう、指の位置から対象を引く部分は
+/// 呼び出し側の受け口 (targetProvider) に任せる。
+///
+/// 動き (YouTube 式):
+/// - 行を左へ滑らせると、右端から赤い帯 (ゴミ箱の印) が指について広がる。
+/// - 行の幅の半分以上滑らせるか、開いた帯を押すと、その場で削除する
+///   (確認の窓は出さない)。
+/// - 少しだけ滑らせて離すと、帯は少し開いたまま残る。帯以外を
+///   押すと閉じる。
+/// - 縦スクロールとは、指の動きが横向きのときだけ横滑りが勝つ形で
+///   取り合う (一覧側のパンが、この部品のパンが失敗するまで待つ)。
+///   ドラッグ選択は選択モード中だけの操作で、選択モード中は
+///   呼び出し側が isEnabled で横滑り自体を止めるため、取り合わない。
+final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
+
+    /// 横滑りを有効にするかどうか (選択モード中などは false)。
+    var isEnabled: () -> Bool = { true }
+    /// 指の位置 (スクロールビュー座標) から対象を引く。
+    /// 対象が無い場所では nil を返す。
+    var targetProvider: (CGPoint) -> (index: Int, cell: SwipeDeleteBandCell)? = { _ in nil }
+    /// その行を削除できるかどうか (録画中・保護中などの出し分け)。
+    var canDelete: (Int) -> Bool = { _ in true }
+    /// 削除の実行 (呼び出し側が中身の削除と知らせを行う)。
+    var onDelete: (Int) -> Void = { _ in }
+
+    private weak var scrollView: UIScrollView?
+    private var panGesture: UIPanGestureRecognizer?
+    private var tapGesture: UITapGestureRecognizer?
+
+    /// いま掴んでいる／開いている対象。
+    private struct Active {
+        let index: Int
+        weak var cell: SwipeDeleteBandCell?
+        let band: UIView
+        let icon: UIImageView
+        var reveal: CGFloat
+        var baseReveal: CGFloat
+    }
+    private var active: Active?
+
+    /// 開いたままの帯の幅。
+    private let openReveal: CGFloat = 76
+
+    func install(on scrollView: UIScrollView) {
+        self.scrollView = scrollView
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.delegate = self
+        pan.cancelsTouchesInView = false
+        scrollView.addGestureRecognizer(pan)
+        // 縦スクロールは、このパンが「横向きでない」と失敗するまで待つ。
+        // 横向きと分かった時点でスクロールは始まらない。
+        scrollView.panGestureRecognizer.require(toFail: pan)
+        panGesture = pan
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.delegate = self
+        tap.cancelsTouchesInView = true
+        tap.isEnabled = false
+        scrollView.addGestureRecognizer(tap)
+        tapGesture = tap
+    }
+
+    /// 開いている帯を閉じて、セルの位置を戻す。一覧の読み直し前などに呼ぶ。
+    func reset(animated: Bool = false) {
+        guard let active else { return }
+        self.active = nil
+        tapGesture?.isEnabled = false
+        finishReset(active, animated: animated)
+    }
+
+    private func finishReset(_ active: Active, animated: Bool) {
+        guard let cell = active.cell else {
+            active.band.removeFromSuperview()
+            return
+        }
+        let moving = cell.swipeMovingView
+        let band = active.band
+        if animated {
+            UIView.animate(withDuration: 0.2, animations: {
+                moving.transform = .identity
+                band.frame = CGRect(
+                    x: cell.swipeBandFrame.maxX, y: cell.swipeBandFrame.minY,
+                    width: 0, height: cell.swipeBandFrame.height)
+                band.alpha = 0
+            }, completion: { _ in band.removeFromSuperview() })
+        } else {
+            moving.transform = .identity
+            band.removeFromSuperview()
+        }
+    }
+
+    // MARK: - 判定
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let scrollView else { return false }
+        if gestureRecognizer === tapGesture {
+            return active != nil
+        }
+        guard gestureRecognizer === panGesture,
+              let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+        guard isEnabled() else { return false }
+        let velocity = pan.velocity(in: scrollView)
+        // 横向き (左方向) の動きだけを横滑りとする。縦向きは即座に
+        // 失敗して、スクロールに譲る。
+        guard velocity.x < 0, abs(velocity.x) > abs(velocity.y) else { return false }
+        let location = pan.location(in: scrollView)
+        guard let target = targetProvider(location) else { return false }
+        if let active {
+            // 開いている行と別の行では、まず閉じるだけにして始めない。
+            if active.index != target.index || active.cell !== target.cell {
+                reset(animated: true)
+                return false
+            }
+            return true
+        }
+        return canDelete(target.index)
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool {
+        false
+    }
+
+    // MARK: - パンの処理
+
+    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+        guard let scrollView else { return }
+        switch pan.state {
+        case .began:
+            beginDrag(with: pan, in: scrollView)
+        case .changed:
+            guard let active else { return }
+            let translation = pan.translation(in: scrollView)
+            let reveal = min(
+                max(active.baseReveal - translation.x, 0),
+                active.cell?.swipeBandFrame.width ?? 0)
+            applyReveal(reveal, to: active)
+        case .ended:
+            guard let active else { return }
+            let translation = pan.translation(in: scrollView)
+            let velocity = pan.velocity(in: scrollView)
+            let reveal = active.baseReveal - translation.x
+            let bandWidth = active.cell?.swipeBandFrame.width ?? 0
+            scrollView.isScrollEnabled = true
+            if reveal >= bandWidth * 0.5 || (reveal >= openReveal && velocity.x < -500) {
+                commitDelete(active)
+            } else if reveal >= openReveal * 0.7 {
+                openBand(active)
+            } else {
+                reset(animated: true)
+            }
+        case .cancelled, .failed:
+            scrollView.isScrollEnabled = true
+            reset(animated: true)
+        default:
+            break
+        }
+    }
+
+    private func beginDrag(with pan: UIPanGestureRecognizer, in scrollView: UIScrollView) {
+        let location = pan.location(in: scrollView)
+        guard let target = targetProvider(location) else { return }
+        if let active, active.index == target.index, active.cell === target.cell {
+            // 開いている帯の続きを掴んだ形。今の開き具合を起点にする。
+            var updated = active
+            updated.baseReveal = active.reveal
+            self.active = updated
+            scrollView.isScrollEnabled = false
+            return
+        }
+        reset(animated: false)
+        guard canDelete(target.index) else { return }
+        let cell = target.cell
+        let bandFrame = cell.swipeBandFrame
+        let band = UIView()
+        band.backgroundColor = .systemRed
+        band.frame = CGRect(x: bandFrame.maxX, y: bandFrame.minY, width: 0, height: bandFrame.height)
+        band.clipsToBounds = true
+        let radius = cell.swipeBandCornerRadius
+        if radius > 0 {
+            band.layer.cornerRadius = radius
+            band.layer.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+        }
+        let icon = UIImageView(image: UIImage(
+            systemName: "trash",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .medium)))
+        icon.tintColor = .white
+        icon.contentMode = .center
+        band.accessibilityIdentifier = "swipeDeleteBand"
+        band.addSubview(icon)
+        cell.swipeBandSuperview.insertSubview(band, belowSubview: cell.swipeMovingView)
+        active = Active(index: target.index, cell: cell, band: band, icon: icon,
+                        reveal: 0, baseReveal: 0)
+        scrollView.isScrollEnabled = false
+        applyReveal(0, to: active!)
+    }
+
+    private func applyReveal(_ reveal: CGFloat, to active: Active) {
+        guard let cell = active.cell else { return }
+        var updated = active
+        updated.reveal = reveal
+        self.active = updated
+        let bandFrame = cell.swipeBandFrame
+        cell.swipeMovingView.transform = CGAffineTransform(translationX: -reveal, y: 0)
+        active.band.frame = CGRect(
+            x: bandFrame.maxX - reveal, y: bandFrame.minY,
+            width: reveal, height: bandFrame.height)
+        // 印は、帯が狭いうちは帯の真ん中、広がったら右端から
+        // 一定の位置に置く (手本の出方に合わせる)。
+        let iconCenterX = reveal >= openReveal
+            ? active.band.bounds.width - openReveal / 2
+            : active.band.bounds.width / 2
+        active.icon.bounds = CGRect(x: 0, y: 0, width: 44, height: 44)
+        active.icon.center = CGPoint(x: iconCenterX, y: active.band.bounds.height / 2)
+        active.icon.alpha = reveal > 20 ? 1 : reveal / 20
+    }
+
+    private func openBand(_ active: Active) {
+        UIView.animate(withDuration: 0.2) {
+            self.applyReveal(self.openReveal, to: active)
+        }
+        tapGesture?.isEnabled = true
+    }
+
+    private func commitDelete(_ active: Active) {
+        let index = active.index
+        guard let cell = active.cell else {
+            self.active = nil
+            tapGesture?.isEnabled = false
+            onDelete(index)
+            return
+        }
+        let bandFrame = cell.swipeBandFrame
+        self.active = nil
+        tapGesture?.isEnabled = false
+        // 最後まで滑らせた形に合わせて、中身を左へ抜いてから実行する。
+        // 実行側が一覧を読み直すため、帯と位置はその後始末で戻る。
+        UIView.animate(withDuration: 0.16, animations: {
+            cell.swipeMovingView.transform = CGAffineTransform(
+                translationX: -bandFrame.width, y: 0)
+            active.band.frame = CGRect(
+                x: bandFrame.minX, y: bandFrame.minY,
+                width: bandFrame.width, height: bandFrame.height)
+            active.icon.center = CGPoint(
+                x: active.band.bounds.width - self.openReveal / 2,
+                y: active.band.bounds.height / 2)
+            active.icon.alpha = 1
+        }, completion: { [weak self] _ in
+            active.band.removeFromSuperview()
+            cell.swipeMovingView.transform = .identity
+            self?.onDelete(index)
+        })
+    }
+
+    @objc private func handleTap(_ tap: UITapGestureRecognizer) {
+        guard let active, let scrollView, let cell = active.cell else { return }
+        let location = tap.location(in: scrollView)
+        let bandFrameInScroll = cell.convert(cell.swipeBandFrame, to: scrollView)
+        let openBandFrame = CGRect(
+            x: bandFrameInScroll.maxX - active.reveal, y: bandFrameInScroll.minY,
+            width: active.reveal, height: bandFrameInScroll.height)
+        if openBandFrame.contains(location) {
+            commitDelete(active)
+        } else {
+            reset(animated: true)
+        }
+    }
+}
