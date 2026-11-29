@@ -137,18 +137,23 @@ final class SmokeTests: XCTestCase {
     /// 操作帯のボタンを押す。隠れていて押せないときは、映像をタップ
     /// して操作帯を出してから押し直す。
     ///
-    /// 押すときは、要素の中心の座標をその場で押す。通常の tap() は
-    /// 要素の探し直しと「見える位置までスクロール」を挟むため、
-    /// 実行環境が遅いと、その間に操作帯が自動で隠れて (3.5秒) 要素が
-    /// 消え、押し直しも効かずに失敗することがある (run 46283931059 で
-    /// 「全画面を終了する」がこの形で失敗した)。座標で押せば、あること
-    /// を確かめた直後に押せるので、その隙がほぼ無くなる。
+    /// 押すときは、要素の取得 (snapshot) で枠を取り、その中心を
+    /// アプリ側の絶対座標で押す。要素そのものを押す形 (tap() や
+    /// 要素の coordinate) は、押す瞬間に要素を探し直すため、実行
+    /// 環境が遅いと、その間に操作帯が自動で隠れて (3.5秒) 要素が
+    /// 消え、探し直しの失敗がテストの失敗として記録されてしまう
+    /// (run 46283931059、46288392171 で「全画面を終了する」が
+    /// この形で失敗した)。取得に失敗したら、隠れたものとして
+    /// 次の周回で映像をタップして出し直す。
     private func tapControlsButton(_ element: XCUIElement, timeout: TimeInterval) {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if element.exists && element.isHittable {
-                element.coordinate(
-                    withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if element.exists && element.isHittable,
+               let snapshot = try? element.snapshot(), !snapshot.frame.isEmpty {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                    .withOffset(CGVector(
+                        dx: snapshot.frame.midX, dy: snapshot.frame.midY))
+                    .tap()
                 return
             }
             if !element.exists {
