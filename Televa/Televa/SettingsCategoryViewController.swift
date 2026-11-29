@@ -9,10 +9,11 @@ import UIKit
 /// 「このアプリの設定」。
 /// Web 版にある「キャプチャ」「Twitter / Bluesky 連携」「サーバー設定」
 /// は、アプリに土台が無い (サーバー設定は出さない決まり) ため置いていない。
-/// 見た目: 上部に見出し帯 (高さ 60px) を置くのは他の設定画面と
-/// 同じ。本文は iOS 標準のグループ化された一覧で、行は面の上に
-/// 区切り線で並ぶ (SettingsListRowView、高さ 48px、アイコンは
-/// 小さく左に、行き先のある行は右端に矢印)。
+/// 見た目: 上部に見出し (高さ 60px、地は敷かない) を置くのは
+/// 他の設定画面と同じ。本文は YouTube の設定のような平らな
+/// 行の並びで、行は面へ載せず画面の地へそのまま並ぶ
+/// (SettingsListRowView、高さ 48px、アイコンは小さく左に、
+/// 行き先のある行は右端に矢印)。
 /// 一番下には「アプリに関する情報」の節 (App version /
 /// Server version / ライセンス) を置く。以前はマイページに
 /// あった行で、YouTube の設定内の「アプリに関する情報」と
@@ -74,12 +75,9 @@ final class SettingsCategoryViewController: UIViewController {
         // 上部の見出し帯 (高さ 60px、地が background-lighten-1、
         // ページ名 22px。他の設定画面と同じ)。
         let headingBar = UIView()
-        headingBar.backgroundColor = AppPalette.panel
+        // 見出しは帯の地を敷かず、画面の地 (黒) へそのまま載せる。
+        headingBar.backgroundColor = .clear
         headingBar.translatesAutoresizingMaskIntoConstraints = false
-        headingBar.layer.shadowColor = UIColor.black.cgColor
-        headingBar.layer.shadowOpacity = 0.12
-        headingBar.layer.shadowOffset = CGSize(width: 0, height: 3)
-        headingBar.layer.shadowRadius = 7
         let headingLabel = UILabel()
         headingLabel.text = "設定"
         headingLabel.font = .scaledSystemFont(ofSize: 22, weight: .semibold)
@@ -102,9 +100,9 @@ final class SettingsCategoryViewController: UIViewController {
         // 入口の並びは Web 版の設定一覧と同じ順 (全般 → 画質 → 字幕 →
         // データ放送 → アカウント → ニコニコ実況)。アプリ専用の
         // 「このアプリの設定」は最後に置く。
-        // 形は iOS 標準のグループ化された一覧: 行は面の上に
-        // 区切り線で並び、アイコンは小さく左に、行き先のある行は
-        // 右端に矢印を出す。
+        // 形は YouTube の設定のような平らな行の並び: 行は面へ
+        // 載せず画面の地へそのまま並び、アイコンは小さく左に、
+        // 行き先のある行は右端に矢印を出す。
         let generalRow = makeListRow(
             iconName: "", fallbackSystemName: "slider.horizontal.3",
             title: "全般", showsChevron: true)
@@ -241,26 +239,17 @@ final class SettingsCategoryViewController: UIViewController {
         return SettingsListRowView(icon: image, title: title, showsChevron: showsChevron)
     }
 
-    /// 行の集まりを、角丸の地の面に載せる (グループ化された一覧の面)。
+    /// 行の集まりを、面 (カード) へは載せず、画面の地へそのまま
+    /// 並べる縦並びにする (YouTube の設定の形)。行どうしの
+    /// 区切り線は出さず、節の境目は外側の並びの空きで分ける。
     private func makeGroupSurface(rows: [SettingsListRowView]) -> UIView {
-        let surface = UIView()
-        surface.backgroundColor = AppPalette.panel
-        surface.layer.cornerRadius = 12
-        surface.clipsToBounds = true
         let stack = UIStackView(arrangedSubviews: rows)
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
-        surface.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: surface.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
-        ])
-        for (index, row) in rows.enumerated() {
-            row.setSeparatorHidden(index == rows.count - 1)
+        for row in rows {
+            row.setSeparatorHidden(true)
         }
-        return surface
+        return stack
     }
 
     // MARK: - 行き先

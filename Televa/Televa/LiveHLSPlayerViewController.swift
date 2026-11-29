@@ -3592,7 +3592,7 @@ final class LiveHLSPlayerViewController: UIViewController {
 
         // 幕: 従来の画面と同じく、押すとパネルを閉じる。
         let backdrop = UIView()
-        backdrop.backgroundColor = UIColor(red: 0x1E / 255, green: 0x13 / 255, blue: 0x10 / 255, alpha: 0.5)
+        backdrop.backgroundColor = AppPalette.background.withAlphaComponent(0.5)
         backdrop.isHidden = true
         backdrop.translatesAutoresizingMaskIntoConstraints = false
         backdrop.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(hideRemotePanel)))
@@ -3674,7 +3674,7 @@ final class LiveHLSPlayerViewController: UIViewController {
         }
         switch mode {
         case .belowVideo:
-            backdrop.backgroundColor = UIColor(red: 0x1E / 255, green: 0x13 / 255, blue: 0x10 / 255, alpha: 0.5)
+            backdrop.backgroundColor = AppPalette.background.withAlphaComponent(0.5)
             remotePlacementConstraints = [
                 backdrop.topAnchor.constraint(equalTo: videoArea.bottomAnchor),
                 backdrop.leadingAnchor.constraint(equalTo: host.leadingAnchor),

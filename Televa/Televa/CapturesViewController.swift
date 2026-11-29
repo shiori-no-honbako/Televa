@@ -18,10 +18,49 @@ final class CapturesViewController: UIViewController {
     private let emptyLabel = UILabel()
     private let thumbnailCache = NSCache<NSString, UIImage>()
 
+    /// 見出し (他の下位画面と同じ形: 帯の地は敷かず、画面の地へ
+    /// 戻る矢印と題名を左寄せで載せる)。この画面だけシステムの
+    /// バー (丸い戻るボタンと中央の題名) だったため、形をそろえた。
+    private let headingBar = UIView()
+    private let backButton = UIButton(type: .system)
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "キャプチャ"
         view.backgroundColor = AppPalette.background
+
+        headingBar.backgroundColor = .clear
+        headingBar.translatesAutoresizingMaskIntoConstraints = false
+        backButton.setImage(
+            UIImage(systemName: "chevron.left")?
+                .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal),
+            for: .normal)
+        backButton.addTarget(self, action: #selector(goBack), for: .touchUpInside)
+        backButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        backButton.translatesAutoresizingMaskIntoConstraints = false
+        let headingLabel = UILabel()
+        headingLabel.text = "キャプチャ"
+        headingLabel.font = .scaledSystemFont(ofSize: 22, weight: .semibold)
+        headingLabel.textColor = AppPalette.text
+        let headingStack = UIStackView(arrangedSubviews: [backButton, headingLabel])
+        headingStack.axis = .horizontal
+        headingStack.alignment = .center
+        headingStack.spacing = 4
+        headingStack.translatesAutoresizingMaskIntoConstraints = false
+        headingBar.addSubview(headingStack)
+        view.addSubview(headingBar)
+        NSLayoutConstraint.activate([
+            headingBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            headingBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headingBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headingBar.heightAnchor.constraint(equalToConstant: 60),
+            headingStack.leadingAnchor.constraint(equalTo: headingBar.leadingAnchor, constant: 8),
+            headingStack.centerYAnchor.constraint(equalTo: headingBar.centerYAnchor),
+            headingStack.trailingAnchor.constraint(
+                lessThanOrEqualTo: headingBar.trailingAnchor, constant: -16),
+        ])
+        // 画面の左端からの横スワイプでも前の画面へ戻れるようにする。
+        installEdgeSwipeBack(action: #selector(goBack))
 
         countLabel.font = .scaledSystemFont(ofSize: 15, weight: .semibold)
         countLabel.textColor = AppPalette.text
@@ -56,7 +95,7 @@ final class CapturesViewController: UIViewController {
 
         NSLayoutConstraint.activate([
             countLabel.topAnchor.constraint(
-                equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+                equalTo: headingBar.bottomAnchor, constant: 2),
             countLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             countLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             collectionView.topAnchor.constraint(equalTo: countLabel.bottomAnchor, constant: 8),
@@ -72,7 +111,20 @@ final class CapturesViewController: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        // 見出しを自前で出すため、ナビゲーションバーは隠す
+        // (他の下位画面と同じ扱い)。
+        navigationController?.setNavigationBarHidden(true, animated: animated)
+        navigationController?.interactivePopGestureRecognizer?.isEnabled = true
         reload()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: animated)
+    }
+
+    @objc private func goBack() {
+        navigationController?.popViewController(animated: true)
     }
 
     private func reload() {

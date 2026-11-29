@@ -265,12 +265,9 @@ final class PlaybackSettingsViewController: UIViewController {
         // ページ名 22px)。この画面は必ず押し込まれた先として開くので、
         // 戻るボタンは常に出す。
         let headingBar = UIView()
-        headingBar.backgroundColor = AppPalette.panel
+        // 見出しは帯の地を敷かず、画面の地 (黒) へそのまま載せる。
+        headingBar.backgroundColor = .clear
         headingBar.translatesAutoresizingMaskIntoConstraints = false
-        headingBar.layer.shadowColor = UIColor.black.cgColor
-        headingBar.layer.shadowOpacity = 0.12
-        headingBar.layer.shadowOffset = CGSize(width: 0, height: 3)
-        headingBar.layer.shadowRadius = 7
         let headingLabel = UILabel()
         headingLabel.text = "画質"
         headingLabel.font = .scaledSystemFont(ofSize: 22, weight: .semibold)

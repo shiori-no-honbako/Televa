@@ -382,12 +382,9 @@ final class SettingsViewController: UIViewController {
         // 押し込まれたときはそれに合わせて帯の左に戻るボタンを出す
         // (先頭画面として開かれたときは戻り先が無いため出さない)。
         let headingBar = UIView()
-        headingBar.backgroundColor = AppPalette.panel
+        // 見出しは帯の地を敷かず、画面の地 (黒) へそのまま載せる。
+        headingBar.backgroundColor = .clear
         headingBar.translatesAutoresizingMaskIntoConstraints = false
-        headingBar.layer.shadowColor = UIColor.black.cgColor
-        headingBar.layer.shadowOpacity = 0.12
-        headingBar.layer.shadowOffset = CGSize(width: 0, height: 3)
-        headingBar.layer.shadowRadius = 7
         let headingLabel = UILabel()
         // 初回の入力画面では「設定」、分類一覧から開いたときは分類名を出す。
         headingLabel.text = mode == .setup ? "設定" : "このアプリの設定"
@@ -731,7 +728,7 @@ final class SettingsViewController: UIViewController {
         stack.axis = .vertical
         stack.spacing = 24
         stack.translatesAutoresizingMaskIntoConstraints = false
-        // 項目の並びを、iOS 標準のグループ化された一覧の形へ
+        // 項目の並びを、平らな行の並びの形へ
         // 組み直す (他の設定画面と同じ扱い)。
         SettingsGroupedListForm.apply(to: stack)
 

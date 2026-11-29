@@ -364,12 +364,16 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
     /// 選ぶ画面が開くボタン、現在時刻は時計の絵のボタン、
     /// 表示設定は歯車の絵のボタン。
     private func setupControlsBar() {
-        controlsBar.backgroundColor = AppPalette.panel
+        // 帯の地は敷かず、画面の地へそのまま載せる (他の画面の
+        // 見出しと同じ扱い)。ボタンはそれぞれ地の色を持つため、
+        // 地を外しても読みにくくはならない。
+        controlsBar.backgroundColor = AppPalette.background
         controlsBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(controlsBar)
-        // 帯の下端の線 (Web 版の border-bottom: 1px, background-lighten-2)。
+        // 帯の下端の線。色と太さはアプリの区切り線の決まり
+        // (fieldBorder、0.5px) にそろえる。
         let bottomBorder = UIView()
-        bottomBorder.backgroundColor = AppPalette.pressed
+        bottomBorder.backgroundColor = AppPalette.fieldBorder
         bottomBorder.translatesAutoresizingMaskIntoConstraints = false
         controlsBar.addSubview(bottomBorder)
 
@@ -386,7 +390,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             bottomBorder.leadingAnchor.constraint(equalTo: controlsBar.leadingAnchor),
             bottomBorder.trailingAnchor.constraint(equalTo: controlsBar.trailingAnchor),
             bottomBorder.bottomAnchor.constraint(equalTo: controlsBar.bottomAnchor),
-            bottomBorder.heightAnchor.constraint(equalToConstant: 1),
+            bottomBorder.heightAnchor.constraint(equalToConstant: 0.5),
         ])
 
         // 種別と時刻は、題名と右端の ∨ を持つメニュー開きのボタン。
