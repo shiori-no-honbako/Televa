@@ -48,7 +48,8 @@ final class LivePlayerViewController: UIViewController {
     /// コメント・字幕の重ね物も、置き場所を変えない)。
     private var isFullscreen = false
     /// 全画面のスワイプ (通常表示で上へ引くと全画面、全画面で
-    /// 下へ引くと戻る)。判定の境目は引く距離の半分 (140pt)。
+    /// 下へ引くと戻る)。判定は、引く距離の境目 (48pt) か、速い
+    /// 弾き (550pt/秒以上) のどちらかで決まる。
     private let fullscreenSwipePan = UIPanGestureRecognizer()
     /// 入る側で、映像の高さを指に付いて動かしている間は true
     /// (高さの自動計算を止める)。
@@ -59,7 +60,18 @@ final class LivePlayerViewController: UIViewController {
     /// 引っ張り始めの映像の高さ (戻すときの基準)。
     private var fullscreenSwipeStartHeight: CGFloat = 0
     /// 切り替わりが決まる引く距離 (pt)。行きも戻りも同じ。
-    private let fullscreenSwipeThreshold: CGFloat = 140
+    /// YouTube は短い引きでも入るため小さく取る (以前は 140pt で、
+    /// 実機で「難しすぎる」と報告があった)。
+    private let fullscreenSwipeThreshold: CGFloat = 48
+    /// 速い弾きで切り替わりが決まる速さ (pt/秒)。引く距離が
+    /// 境目未満でも、この速さ以上で弾けば切り替える。
+    private let fullscreenSwipeFlickVelocity: CGFloat = 550
+    /// 弾きで切り替えるときに要る、その向きへの最小の引く距離
+    /// (pt)。ほんの少し触れただけでは切り替わらないための歯止め。
+    private let fullscreenSwipeFlickMinDistance: CGFloat = 12
+    /// 終える側で映像が縮む見た目の進み具合の基準 (pt)。判定の
+    /// 境目とは別で、以前の進み方 (280pt で半分まで縮む) を保つ。
+    private let fullscreenSwipeShrinkDistance: CGFloat = 280
     /// 通常表示で映像の領域を画面の上端 (安全領域) へ固定する決まり。
     /// 全画面へ移るときに外し、画面いっぱいの決まりへ切り替える。
     private var videoAreaTopConstraint: NSLayoutConstraint?
@@ -3789,8 +3801,11 @@ final class LivePlayerViewController: UIViewController {
     }
 
     /// 全画面のスワイプ。YouTube の実物に合わせ、指に付いて途中
-    /// まで動き、境目 (引く距離の半分) を越えた時点で切り替わり
-    /// が決まる形にする (指を離した瞬間に決まるのではない)。
+    /// まで動き、境目を越えた時点で切り替わりが決まる形にする。
+    /// 境目は2通りあり、引く距離 (48pt) を越えたときと、速い
+    /// 弾き (550pt/秒以上で 12pt 以上引いたとき) のどちらでも
+    /// 決まる (以前は距離 140pt だけで、実機で「難しすぎる」と
+    /// 報告があったため判定を緩めた)。
     /// - 入る側 (通常表示で上へ引く): 映像の高さが指に付いて
     ///   広がる。境目を越えたら、その場で enterFullscreen へ
     ///   切り替える。境目未満で離したら、高さを元の値へ戻す。
@@ -3802,6 +3817,7 @@ final class LivePlayerViewController: UIViewController {
     /// (その逆も) でずれない。
     @objc private func handleFullscreenSwipe(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: view)
+        let velocity = gesture.velocity(in: view)
         switch gesture.state {
         case .began:
             fullscreenSwipeCommitted = false
@@ -3814,7 +3830,8 @@ final class LivePlayerViewController: UIViewController {
             guard !fullscreenSwipeCommitted else { return }
             if isFullscreen {
                 let drag = max(translation.y, 0)
-                if drag >= fullscreenSwipeThreshold {
+                if fullscreenSwipeShouldCommit(
+                    translation: translation, velocity: velocity) {
                     fullscreenSwipeCommitted = true
                     UIView.animate(withDuration: 0.2) {
                         self.videoArea.transform = .identity
@@ -3822,7 +3839,7 @@ final class LivePlayerViewController: UIViewController {
                     exitFullscreen()
                 } else {
                     let scale = 1 - 0.5 * min(
-                        drag / (fullscreenSwipeThreshold * 2), 1)
+                        drag / fullscreenSwipeShrinkDistance, 1)
                     videoArea.transform = CGAffineTransform(
                         scaleX: scale, y: scale)
                 }
@@ -3832,7 +3849,8 @@ final class LivePlayerViewController: UIViewController {
                     - view.safeAreaInsets.top - view.safeAreaInsets.bottom
                 videoHeightConstraint?.constant = min(
                     fullscreenSwipeStartHeight + extra, maxHeight)
-                if extra >= fullscreenSwipeThreshold {
+                if fullscreenSwipeShouldCommit(
+                    translation: translation, velocity: velocity) {
                     fullscreenSwipeCommitted = true
                     fullscreenSwipeDriving = false
                     enterFullscreen()
@@ -3840,6 +3858,24 @@ final class LivePlayerViewController: UIViewController {
             }
         case .ended, .cancelled:
             guard !fullscreenSwipeCommitted else { return }
+            // 離した瞬間の速い弾きでも切り替える (ドラッグの途中で
+            // 境目に届かなかった弾きの受け口)。システムに取り消
+            // されたとき (.cancelled) は切り替えない。
+            if gesture.state == .ended,
+               fullscreenSwipeShouldCommit(
+                translation: translation, velocity: velocity) {
+                fullscreenSwipeCommitted = true
+                if isFullscreen {
+                    UIView.animate(withDuration: 0.2) {
+                        self.videoArea.transform = .identity
+                    }
+                    exitFullscreen()
+                } else {
+                    fullscreenSwipeDriving = false
+                    enterFullscreen()
+                }
+                return
+            }
             if isFullscreen {
                 UIView.animate(withDuration: 0.25) {
                     self.videoArea.transform = .identity
@@ -3856,6 +3892,23 @@ final class LivePlayerViewController: UIViewController {
         default:
             break
         }
+    }
+
+    /// 全画面のスワイプで切り替わりが決まったかどうか。引く距離
+    /// が境目を越えたときと、その向きへの速い弾き (距離は最小限
+    /// 以上、速さは十分、横の成分より縦がはっきり勝つ) の
+    /// どちらでも決まる。向きは全画面かどうかで決まる (入る側は
+    /// 上、終える側は下)。
+    private func fullscreenSwipeShouldCommit(
+        translation: CGPoint, velocity: CGPoint
+    ) -> Bool {
+        let drag = isFullscreen
+            ? max(translation.y, 0) : max(-translation.y, 0)
+        if drag >= fullscreenSwipeThreshold { return true }
+        let directionalVelocity = isFullscreen ? velocity.y : -velocity.y
+        return drag >= fullscreenSwipeFlickMinDistance
+            && directionalVelocity >= fullscreenSwipeFlickVelocity
+            && abs(velocity.y) > abs(velocity.x) * 1.5
     }
 
     /// 全画面へ移る。別の画面へは移らず、この画面のまま、映像の
@@ -4199,11 +4252,19 @@ extension LivePlayerViewController: UIGestureRecognizerDelegate {
            pan === fullscreenSwipePan {
             // 全画面のスワイプ: 向きがはっきり勝つときだけ受ける
             // (通常表示の下向きは、小さい窓への引き下げが使う)。
+            // 向きの判定は、速さが出ていれば速さ、無ければ移動量
+            // で行う。速さだけを見ると、ゆっくり動き出す指は
+            // 最初の一判定で落ちて、その触り全体が反応しなく
+            // なる (実機で何度も試すことになっていた一因)。
             let velocity = pan.velocity(in: view)
+            let translation = pan.translation(in: view)
+            let useVelocity = abs(velocity.x) > 1 || abs(velocity.y) > 1
+            let dx = useVelocity ? velocity.x : translation.x
+            let dy = useVelocity ? velocity.y : translation.y
             if isFullscreen {
-                return velocity.y > 40 && velocity.y > abs(velocity.x) * 1.1
+                return dy > 0 && dy > abs(dx) * 1.1
             }
-            return velocity.y < -40 && -velocity.y > abs(velocity.x) * 1.1
+            return dy < 0 && -dy > abs(dx) * 1.1
         }
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
               pan === channelGroupSwipePan else { return true }
