@@ -4527,10 +4527,21 @@ final class PlayerViewController: UIViewController {
         itemStatusObservation = nil
         timeControlObservation?.invalidate()
         timeControlObservation = nil
+        // 止める自体はその場で行う (音と映像はすぐ止まる)。
         player?.pause()
-        player = nil
         playerLayer?.removeFromSuperlayer()
         playerLayer = nil
+        // 再生部品の最後の手放しは裏へ渡す。再生部品と再生項目の
+        // 解放は、メイン側で同期して走ると画面の反応を止める
+        // ことがあるため (VLC の止める呼び出しを裏へ渡す扱いと
+        // 同じ考え方)。裏の塊が参照を持ち続けるので、こちらで
+        // 手放しても解放は裏で起きる。
+        if let player {
+            DispatchQueue.global(qos: .userInitiated).async {
+                _ = player
+            }
+        }
+        player = nil
         // 字幕データの受け取り口も外す (蓄えは次の再生の開始で空にする)。
         captionMetadataOutput = nil
     }
@@ -7596,6 +7607,16 @@ extension PlayerViewController: MiniPlayerPlayable {
     /// 画面側の真ん中のボタンと同じ処理に集約する。
     func miniPlayerTogglePlayPause() {
         togglePlayPause()
+    }
+
+    /// 小さい窓が閉じられるとき、入れ物側から先に呼ばれる。
+    /// 画面の取り外しは入れ物側が次の描画の合間へ回すため、
+    /// 再生を止める処理 (位置の報告を含む) はここで済ませる。
+    /// 取り外しのときに viewDidDisappear からも同じ処理が
+    /// 呼ばれるが、再生部品を手放したあとなら二度目は何も
+    /// しない (報告も、止まっている位置で一度だけ送られる)。
+    func miniPlayerStopForClose() {
+        stopPlayback()
     }
 
     /// 小さい窓へ移ったこと・広げた状態へ戻ったことを、入れ物側から
