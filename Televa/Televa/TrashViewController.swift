@@ -554,6 +554,8 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         displayToggleButton.layer.borderWidth = 1
         displayToggleButton.layer.borderColor = AppPalette.fieldBorder.cgColor
         displayToggleButton.addTarget(self, action: #selector(toggleDisplayMode), for: .touchUpInside)
+        // 録画一覧と同じく、自動テスト用の固定の識別子を付ける。
+        displayToggleButton.accessibilityIdentifier = "displayToggleButton"
         displayToggleButton.translatesAutoresizingMaskIntoConstraints = false
         selectRowView.addSubview(displayToggleButton)
         selectButton.setTitle("選択する", for: .normal)

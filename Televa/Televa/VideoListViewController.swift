@@ -481,6 +481,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         displayToggleButton.layer.borderWidth = 1
         displayToggleButton.layer.borderColor = AppPalette.fieldBorder.cgColor
         displayToggleButton.addTarget(self, action: #selector(toggleDisplayMode), for: .touchUpInside)
+        // 自動テストから確実に探せるよう、固定の識別子を付ける
+        // (絵だけのボタンは説明文での検索が不安定なため)。
+        displayToggleButton.accessibilityIdentifier = "displayToggleButton"
         displayToggleButton.translatesAutoresizingMaskIntoConstraints = false
         listHeaderView.addSubview(displayToggleButton)
         // 前回保存した表示状態 (ページ・並び順・両フィルタ) を復元する。

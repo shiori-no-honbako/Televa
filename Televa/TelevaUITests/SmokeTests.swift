@@ -334,15 +334,26 @@ final class DragSelectionTests: XCTestCase {
             title2.waitForExistence(timeout: 10),
             "録画一覧に2件目が表示されませんでした")
 
-        // グリッド表示へ切り替える (既にグリッドのときは切り替え
-        // ボタンの文が逆になるため、そのときは押さない)。
-        let toGridButton = app.buttons["グリッド表示に切り替える"]
-        if toGridButton.waitForExistence(timeout: 5) {
-            toGridButton.tap()
+        // グリッド表示へ切り替える。切り替えボタンは絵だけの
+        // ボタンで、説明文での検索が不安定だったため、固定の
+        // 識別子で探し、説明文の値でいまの表示を判定する
+        // (既にグリッドのときは押さない)。
+        let toggle = app.buttons["displayToggleButton"]
+        if !toggle.waitForExistence(timeout: 10) {
+            // 探せなかったときは、画面の階層を記録に残す
+            // (次の切り分けの材料にする)。
+            print(app.debugDescription)
         }
-        XCTAssertTrue(
-            app.buttons["一覧表示に切り替える"].waitForExistence(timeout: 10),
-            "グリッド表示へ切り替わりませんでした")
+        XCTAssertTrue(toggle.exists, "表示の切り替えボタンが見つかりませんでした")
+        if toggle.label == "グリッド表示に切り替える" {
+            toggle.tap()
+            let flipped = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", "一覧表示に切り替える"),
+                object: toggle)
+            XCTAssertEqual(
+                XCTWaiter.wait(for: [flipped], timeout: 10), .completed,
+                "グリッド表示へ切り替わりませんでした")
+        }
         XCTAssertTrue(
             title2.waitForExistence(timeout: 10),
             "グリッド表示に2件目が表示されませんでした")
@@ -373,7 +384,9 @@ final class DragSelectionTests: XCTestCase {
 
         // 選択を終えて、一覧表示へ戻す。
         app.buttons["選択を終える"].tap()
-        app.buttons["一覧表示に切り替える"].tap()
+        if toggle.label == "一覧表示に切り替える" {
+            toggle.tap()
+        }
     }
 
     /// 失敗したときの切り分け用に、節目で画面写真を残す。
