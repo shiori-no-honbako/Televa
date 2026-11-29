@@ -129,7 +129,8 @@ final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
 ///
 /// 本家 Web 版のゴミ箱 (views/Videos/Trash.vue) と同じ作り:
 /// - 中身は GET /recorder/trash で取る。並びは見出し右のボタンで
-///   切り替えられ (録画が新しい順・古い順・削除が近い順・遠い順)、
+///   切り替えられ (録画が新しい順・古い順・削除が近い順・遠い順・
+///   容量が大きい順・小さい順)、
 ///   既定は録画が新しい順。並び替えは表示の写しにだけ効かせ、
 ///   取得した元の並びは変えない。並び順は開くたびに既定に戻る。
 /// - 管理者は「選択する」から複数選択に入れ、選んだ分をまとめて
@@ -155,14 +156,17 @@ final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
 /// background-lighten-1、左端は矢印だけの戻るボタン、ページ名 22px。
 /// 端からの横スワイプでも戻れる。
 final class TrashViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate {
-    /// 並び順 (Web 版のゴミ箱の並び替えと同じ4通り)。
+    /// 並び順 (Web 版のゴミ箱の並び替え4通りに、容量の2通りを
+    /// 足した6通り)。
     /// 既定は「録画が新しい順」で、画面を開くたびに既定に戻る
-    /// (端末への保存はしない。Web 版と同じ)。
+    /// (端末への保存はしない。容量の2通りも同じ扱い)。
     private enum SortKind: CaseIterable {
         case newest
         case oldest
         case purgeNear
         case purgeFar
+        case sizeDescending
+        case sizeAscending
 
         var title: String {
             switch self {
@@ -170,6 +174,8 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             case .oldest: return "録画が古い順"
             case .purgeNear: return "削除が近い順"
             case .purgeFar: return "削除が遠い順"
+            case .sizeDescending: return "容量が大きい順"
+            case .sizeAscending: return "容量が小さい順"
             }
         }
     }
@@ -821,6 +827,10 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             return items.sorted { ($0.purgeDate ?? .distantFuture) < ($1.purgeDate ?? .distantFuture) }
         case .purgeFar:
             return items.sorted { ($0.purgeDate ?? .distantPast) > ($1.purgeDate ?? .distantPast) }
+        case .sizeDescending:
+            return items.sorted { ($0.program.recorded_video.file_size ?? 0) > ($1.program.recorded_video.file_size ?? 0) }
+        case .sizeAscending:
+            return items.sorted { ($0.program.recorded_video.file_size ?? 0) < ($1.program.recorded_video.file_size ?? 0) }
         }
     }
 
@@ -1363,7 +1373,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         var message = item.program.title
         if preview.enabled, let plan = preview.plan {
             message += "\n\n管理元: EPGStation / 録画ID: \(plan.epgstation_id)\n"
-                + "録画本体はEPGStationで削除し、KonomiTVとJellyfinの一覧も更新します。"
+                + "録画本体はEPGStationで削除し、KonomiTVの一覧も更新します。"
         }
         message += "\n\nゴミ箱からも消え、元に戻すことはできません。"
         let alert = UIAlertController(
@@ -1393,9 +1403,9 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
                     self.items.removeAll { $0.program.id == item.program.id }
                     self.applyItems()
                     if jellyfinPending {
-                        self.showAlert(
-                            title: "完全に削除しました",
-                            message: "Jellyfinの一覧更新はバックグラウンドで再試行しています。")
+                        // 完了の窓は題名だけ (一覧更新の後回しの
+                        // 文言は出さない。2026-11-29 の決定)。
+                        self.showAlert(title: "完全に削除しました", message: nil)
                     }
                 }
             } catch let error as APIError {
@@ -1569,26 +1579,56 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         guard !isBulkRunning else { return }
         isBulkRunning = true
         updateBulkBar()
-        let progress = UIAlertController(title: "削除しています…", message: nil, preferredStyle: .alert)
-        present(progress, animated: true)
+        let total = targets.count
+        // 2件以上のときだけ、進み具合 (バーと件数) を窓に足す。
+        // 1件のときは今までどおり (バーも件数も出さない)。
+        let showsProgress = total >= 2
+        let progress = UIAlertController(
+            title: "削除しています…",
+            message: showsProgress ? "0 / \(total) 件\n " : nil,
+            preferredStyle: .alert)
+        let progressView = UIProgressView(progressViewStyle: .default)
+        progressView.progressTintColor = AppPalette.accent
+        progressView.trackTintColor = AppPalette.pressed
+        present(progress, animated: true) {
+            guard showsProgress else { return }
+            // バーは窓の下部に置く (文の空行が、その場所になる)。
+            progressView.translatesAutoresizingMaskIntoConstraints = false
+            progress.view.addSubview(progressView)
+            NSLayoutConstraint.activate([
+                progressView.leadingAnchor.constraint(
+                    equalTo: progress.view.leadingAnchor, constant: 24),
+                progressView.trailingAnchor.constraint(
+                    equalTo: progress.view.trailingAnchor, constant: -24),
+                progressView.bottomAnchor.constraint(
+                    equalTo: progress.view.bottomAnchor, constant: -12),
+            ])
+        }
         Task { [weak self] in
             guard let self else { return }
             var failed: [TrashItem] = []
             var jellyfinPending = false
+            var done = 0
             for item in targets {
-                guard let preview = try? await APIClient.shared.fetchDeletePreview(
-                    videoID: item.program.id) else {
+                if let preview = try? await APIClient.shared.fetchDeletePreview(
+                    videoID: item.program.id) {
+                    do {
+                        let pending = try await APIClient.shared.deleteVideo(
+                            videoID: item.program.id, confirmationToken: preview.confirmation_token)
+                        jellyfinPending = jellyfinPending || pending
+                        self.items.removeAll { $0.program.id == item.program.id }
+                        self.selectedIDs.remove(item.program.id)
+                    } catch {
+                        failed.append(item)
+                    }
+                } else {
                     failed.append(item)
-                    continue
                 }
-                do {
-                    let pending = try await APIClient.shared.deleteVideo(
-                        videoID: item.program.id, confirmationToken: preview.confirmation_token)
-                    jellyfinPending = jellyfinPending || pending
-                    self.items.removeAll { $0.program.id == item.program.id }
-                    self.selectedIDs.remove(item.program.id)
-                } catch {
-                    failed.append(item)
+                done += 1
+                if showsProgress {
+                    progress.message = "\(done) / \(total) 件\n "
+                    progressView.setProgress(
+                        Float(done) / Float(total), animated: true)
                 }
             }
             self.isBulkRunning = false
@@ -1598,9 +1638,9 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
                 if failed.isEmpty {
                     self.exitSelectionMode()
                     if jellyfinPending {
-                        self.showAlert(
-                            title: "完全に削除しました",
-                            message: "Jellyfinの一覧更新はバックグラウンドで再試行しています。")
+                        // 完了の窓は題名だけ (一覧更新の後回しの
+                        // 文言は出さない。2026-11-29 の決定)。
+                        self.showAlert(title: "完全に削除しました", message: nil)
                     }
                 } else {
                     self.showAlert(
