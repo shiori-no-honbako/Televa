@@ -8,6 +8,8 @@ import UIKit
 final class ReservationListViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
 
     private let tableView = UITableView(frame: .zero, style: .plain)
+    /// 削除したことを知らせる、下端の短い知らせ。
+    private let noticeView = BottomNoticeView()
     private let headerView = SPHeaderView()
     private let listHeaderView = UIView()
     private let countLabel = UILabel()
@@ -189,6 +191,7 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         refreshControl.addTarget(self, action: #selector(refreshPulled), for: .valueChanged)
         refreshControl.tintColor = AppPalette.metaText
         tableView.refreshControl = refreshControl
+        noticeView.install(in: view)
 
         // 中央の状態表示 (読み込み中・案内・空・失敗)。
         statusLabel.font = .scaledSystemFont(ofSize: 14)
@@ -507,6 +510,51 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         reservations.count
+    }
+
+    /// 行の横滑りで、予約を削除する。
+    /// 左へ滑らせると右端から赤い削除の帯 (ゴミ箱の印) が出て、
+    /// 最後まで滑らせるか、出た帯を押すと、その場で削除する
+    /// (確認の窓は出さない。YouTube の再生リストと同じ形)。
+    /// 削除できたら行を取り除いて、下端に短い知らせを出す。
+    /// 削除の口は詳細画面と同じ deleteReservation を使う。
+    /// 詳細画面の削除 (確認の窓つき) はそのまま残してある。
+    func tableView(_ tableView: UITableView,
+                   trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath)
+        -> UISwipeActionsConfiguration? {
+        guard reservations.indices.contains(indexPath.row) else { return nil }
+        let reservation = reservations[indexPath.row]
+        let delete = UIContextualAction(style: .destructive, title: nil) { [weak self] _, _, completion in
+            completion(true)
+            guard let self else { return }
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await APIClient.shared.deleteReservation(id: reservation.id)
+                    if let row = self.reservations.firstIndex(where: { $0.id == reservation.id }) {
+                        self.reservations.remove(at: row)
+                        self.tableView.deleteRows(
+                            at: [IndexPath(row: row, section: 0)], with: .automatic)
+                        self.countLabel.text = "\(self.reservations.count)件"
+                        if self.reservations.isEmpty {
+                            self.showStatus("まだ録画予約がありません。\n番組表から録画予約を追加できます。")
+                        }
+                    }
+                    self.noticeView.show("予約を削除しました")
+                } catch {
+                    let alert = UIAlertController(
+                        title: "削除できませんでした",
+                        message: "通信に失敗しました。もう一度お試しください。",
+                        preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "OK", style: .default))
+                    self.present(alert, animated: true)
+                }
+            }
+        }
+        delete.image = UIImage(
+            systemName: "trash",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
+        return UISwipeActionsConfiguration(actions: [delete])
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
