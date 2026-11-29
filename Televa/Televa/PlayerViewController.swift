@@ -876,6 +876,8 @@ final class PlayerViewController: UIViewController {
     private var offlineCaptionVideoFirstPTS: Int64?
     private var offlineCaptionCues: [(time: Double, payload: Data)] = []
     private var offlineCaptionsLoaded = false
+    /// 字幕の副ファイルの取り直しを試したかどうか (1回だけ試す)。
+    private var offlineCaptionBackfillTried = false
     /// 端末内モードで、最後に再生位置を端末内へ書いた時刻 (間引き用)。
     private var lastOfflinePositionSavedAt: TimeInterval = 0
     /// ダウンロードの進み具合でダウンロードボタンを出し直すための観測。
@@ -4179,7 +4181,19 @@ final class PlayerViewController: UIViewController {
         guard let record = offlineRecord else { return }
         if !offlineCaptionsLoaded {
             offlineCaptionsLoaded = true
-            if let url = OfflineVideoLibrary.shared.captionsURL(for: record),
+            // 控えはダウンロード時点の写しのため、字幕の副ファイルの
+            // 有無は置き場の最新の控えで見直す (取り直しで後から
+            // 足された場合に追いつくため)。
+            let latestRecord = OfflineVideoLibrary.shared.record(videoID: record.videoID) ?? record
+            // 副ファイルが無い場合は、サーバーから1回だけ取り直す
+            // (ダウンロードのときに取り損ねていた場合の受け皿。
+            // 通信できない環境では取れないまま字幕なしで続ける)。
+            if OfflineVideoLibrary.shared.captionsURL(for: latestRecord) == nil,
+               !offlineCaptionBackfillTried {
+                offlineCaptionBackfillTried = true
+                backfillOfflineCaptions(videoID: record.videoID)
+            }
+            if let url = OfflineVideoLibrary.shared.captionsURL(for: latestRecord),
                let data = try? Data(contentsOf: url) {
                 let extractor = TSID3Extractor()
                 extractor.feed(data)
@@ -4204,6 +4218,31 @@ final class PlayerViewController: UIViewController {
             }
         }
         refreshCaptions()
+    }
+
+    /// 字幕の副ファイルを取り直して置き場へ足す。取れたら控えにも
+    /// ファイル名を足し、いまの再生へ字幕を読み直す。
+    private func backfillOfflineCaptions(videoID: Int) {
+        Task { [weak self] in
+            guard let data = await APIClient.shared.fetchConvertedCaptions(videoID: videoID),
+                  !data.isEmpty else { return }
+            let library = OfflineVideoLibrary.shared
+            let fileName = "video-\(videoID).captions.ts"
+            guard let url = library.fileURL(fileName: fileName),
+                  (try? data.write(to: url, options: .atomic)) != nil else { return }
+            if let current = library.record(videoID: videoID),
+               current.captionsFileName == nil {
+                var updated = current
+                updated.captionsFileName = fileName
+                updated.hasCaptions = true
+                library.upsert(updated)
+            }
+            // 取り直している間に画面が替わっていたら、読み直しはしない。
+            guard let self, self.isOfflineMode,
+                  self.offlineRecord?.videoID == videoID else { return }
+            self.offlineCaptionsLoaded = false
+            self.loadOfflineCaptions()
+        }
     }
 
     /// 視聴履歴への登録用タイマー。Web 版と同じく、視聴画面を開いて
