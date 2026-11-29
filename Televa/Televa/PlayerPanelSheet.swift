@@ -478,13 +478,22 @@ extension PlayerPanelContainerView: UIGestureRecognizerDelegate {
 /// 切替 (PlayerPanelContainerView) と同じになるよう、ホストが
 /// 並びを決めて渡す。
 ///
-/// 滑らせ方 (2026-11-29 の作り直し): カードの枠の中でページを
-/// 横並びにし、指に付いて滑らせ、枠の内側で切り取って1ページ
-/// ずつ止める。ページ同士は重ならないため、切り替えの途中で
-/// 題名や文章が二重に見えることはない。位置を示す点はカードの
-/// 右上に固定し、ページ送りの対象には含めない (切り替えで変わる
-/// のは、どの位置が選ばれているかの表示だけ)。初版は中身だけを
-/// 滑らせる形で、点も一緒に動いてしまっていた。
+/// 滑らせ方 (2026-11-29 の作り直し2回目): YouTube の実物に
+/// 合わせ、題名と位置の印はカードに固定し、滑るのは下の
+/// 補助文の行だけにする。題名と印は、滑りの途中で境目
+/// (ページ幅の半分) を越えた瞬間に次のページのものへ
+/// 切り替わり、境目を越える前に指を離して戻れば、元の
+/// ページのものへ戻る (止まった後に切り替わるのではない)。
+/// ページ (補助文の行) はカードの枠の中で横並びにし、指に
+/// 付いて滑らせ、枠の内側で切り取って1ページずつ止める。
+/// 各ページの幅は、スクロールの見える幅と同じになるよう
+/// 決まり (制約) で結ぶ。ページ同士の間隔はちょうど見える
+/// 幅ぶんになるため、止まる位置は必ずページの境目になる。
+/// 以前はページの置き場所をレイアウトのたびに手で計算して
+/// おり、計算に使った幅と実際の幅がずれた状態で止まると、
+/// ページが境目からずれたまま止まることがあった (実機の
+/// 録画で確認)。念のため、指を離した先の位置と、滑り
+/// 終わった位置でも、境目へそろえる確認を入れている。
 final class PanelCardCarouselView: UIView {
     /// カード1枚分の中身。key はホスト側のパネルの識別子で、
     /// 中身を差し替えても同じパネルのカードを出し続けるために使う。
@@ -508,6 +517,10 @@ final class PanelCardCarouselView: UIView {
     /// 右上に固定する位置の印 (ページ送りの対象外)。
     private let dotsStack = UIStackView()
     private var dotViews: [UIView] = []
+    /// 左上に固定する題名 (滑らせない。今のページのものを出す)。
+    private let titleLabel = UILabel()
+    /// 題名の横の控え (コメントの件数など)。
+    private let accessoryLabel = UILabel()
 
     private var items: [Item] = []
     private var currentIndex = 0
@@ -528,13 +541,57 @@ final class PanelCardCarouselView: UIView {
         scrollView.clipsToBounds = true
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.delegate = self
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
 
         dotsStack.axis = .horizontal
         dotsStack.spacing = 4
         dotsStack.alignment = .center
         dotsStack.isUserInteractionEnabled = false
         addSubview(dotsStack)
+
+        // 題名と控えはスクロールの上に重ねて固定する (触る判定は
+        // 下のスクロールとカード全体のタップに任せる)。
+        titleLabel.font = titleFont
+        titleLabel.textColor = AppPalette.text
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(titleLabel)
+        accessoryLabel.font = .scaledSystemFont(ofSize: 15)
+        accessoryLabel.textColor = AppPalette.metaText
+        accessoryLabel.numberOfLines = 1
+        // 幅が足りないときは、題名より先に控えの方が縮む。
+        accessoryLabel.setContentCompressionResistancePriority(
+            .defaultLow, for: .horizontal)
+        accessoryLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(accessoryLabel)
+        dotsStack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(
+                equalTo: leadingAnchor, constant: 12),
+            titleLabel.topAnchor.constraint(
+                equalTo: topAnchor, constant: 12),
+            // 題名は右上の印の下には入り込まない。
+            titleLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: dotsStack.leadingAnchor, constant: -6),
+            accessoryLabel.leadingAnchor.constraint(
+                equalTo: titleLabel.trailingAnchor, constant: 6),
+            accessoryLabel.centerYAnchor.constraint(
+                equalTo: titleLabel.centerYAnchor),
+            accessoryLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: dotsStack.leadingAnchor, constant: -6),
+            dotsStack.trailingAnchor.constraint(
+                equalTo: trailingAnchor, constant: -12),
+            dotsStack.centerYAnchor.constraint(
+                equalTo: titleLabel.centerYAnchor),
+        ])
 
         let tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         addGestureRecognizer(tapGesture)
@@ -575,11 +632,28 @@ final class PanelCardCarouselView: UIView {
             currentIndex = 0
         }
         rebuildPages()
+        updateHeader()
         updateAccessibility()
         // 幅がまだ決まっていないときは、layoutSubviews が位置を合わせる。
         if bounds.width > 0 {
             scrollView.contentOffset.x = bounds.width * CGFloat(currentIndex)
         }
+    }
+
+    /// 固定の題名と控えを、いまのページのものに合わせる。滑りの
+    /// 途中で境目を越えたときにもここが呼ばれ、その場で次の
+    /// ページの題名に切り替わる。
+    private func updateHeader() {
+        guard items.indices.contains(currentIndex) else {
+            titleLabel.text = nil
+            accessoryLabel.text = nil
+            accessoryLabel.isHidden = true
+            return
+        }
+        let item = items[currentIndex]
+        titleLabel.text = item.title
+        accessoryLabel.text = item.accessory
+        accessoryLabel.isHidden = item.accessory == nil
     }
 
     private func updateAccessibility() {
@@ -594,10 +668,37 @@ final class PanelCardCarouselView: UIView {
             page.removeFromSuperview()
         }
         pageViews = []
+        // ページは決まり (制約) で横に数珠つなぎにする。1ページの
+        // 幅はスクロールの見える幅とまったく同じに結ぶため、
+        // ページ同士の間隔は常に「カードの内側の幅」ちょうどに
+        // なり、中身の量 (スクロールできる範囲) もページ数×
+        // カード幅に自動でそろう。
+        let contentGuide = scrollView.contentLayoutGuide
+        let frameGuide = scrollView.frameLayoutGuide
+        var previous: UIView?
         for item in items {
             let page = makePageView(item)
+            page.translatesAutoresizingMaskIntoConstraints = false
             pageViews.append(page)
             scrollView.addSubview(page)
+            NSLayoutConstraint.activate([
+                page.topAnchor.constraint(equalTo: contentGuide.topAnchor),
+                page.heightAnchor.constraint(
+                    equalTo: frameGuide.heightAnchor),
+                page.widthAnchor.constraint(
+                    equalTo: frameGuide.widthAnchor),
+                previous.map {
+                    page.leadingAnchor.constraint(equalTo: $0.trailingAnchor)
+                } ?? page.leadingAnchor.constraint(
+                    equalTo: contentGuide.leadingAnchor),
+            ])
+            previous = page
+        }
+        if let last = previous {
+            NSLayoutConstraint.activate([
+                last.trailingAnchor.constraint(
+                    equalTo: contentGuide.trailingAnchor),
+            ])
         }
         scrollView.isScrollEnabled = items.count >= 2
         rebuildDots()
@@ -605,58 +706,33 @@ final class PanelCardCarouselView: UIView {
         setNeedsLayout()
     }
 
-    /// ページ1枚分 (題名の行と補助文の行)。右上は、固定の位置の
-    /// 印と重ならないよう、その分だけ空けておく。
+    /// ページ1枚分 (滑るのは補助文の行だけ)。題名の行は固定の
+    /// 側が持つため、ここでは補助文を、固定の題名の下の行の
+    /// 位置に置く。補助文の無いページは空のまま滑る。
     private func makePageView(_ item: Item) -> UIView {
-        let titleLabel = UILabel()
-        titleLabel.font = titleFont
-        titleLabel.textColor = AppPalette.text
-        titleLabel.numberOfLines = 1
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.text = item.title
-        let accessoryLabel = UILabel()
-        accessoryLabel.font = .scaledSystemFont(ofSize: 15)
-        accessoryLabel.textColor = AppPalette.metaText
-        accessoryLabel.numberOfLines = 1
-        accessoryLabel.text = item.accessory
-        accessoryLabel.isHidden = item.accessory == nil
-        let header = UIStackView(arrangedSubviews: [
-            titleLabel, accessoryLabel, UIView(),
-        ])
-        header.axis = .horizontal
-        header.spacing = 6
-        header.alignment = .center
+        let page = UIView()
+        guard let preview = item.preview else { return page }
         let previewLabel = UILabel()
         previewLabel.font = previewFont
         previewLabel.textColor = AppPalette.metaText
         previewLabel.numberOfLines = 1
         previewLabel.lineBreakMode = .byTruncatingTail
-        previewLabel.text = item.preview
-        previewLabel.isHidden = item.preview == nil
-        let stack = UIStackView(arrangedSubviews: [header, previewLabel])
-        stack.axis = .vertical
-        stack.spacing = 6
-        stack.isLayoutMarginsRelativeArrangement = true
-        let rightMargin: CGFloat = items.count >= 2
-            ? 12 + Self.dotsWidth(count: items.count) + 6 : 12
-        stack.layoutMargins = UIEdgeInsets(
-            top: 12, left: 12, bottom: 12, right: rightMargin)
-        stack.isUserInteractionEnabled = false
-        let page = UIView()
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        page.addSubview(stack)
+        previewLabel.text = preview
+        previewLabel.isUserInteractionEnabled = false
+        previewLabel.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(previewLabel)
+        // 補助文の行の縦位置は、固定の題名の行 (上 12 + 題名の
+        // 高さ) の 6 下。横は題名と同じ左 12 から。
+        let previewTop = 12 + ceil(titleFont.lineHeight) + 6
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: page.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: page.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            previewLabel.topAnchor.constraint(
+                equalTo: page.topAnchor, constant: previewTop),
+            previewLabel.leadingAnchor.constraint(
+                equalTo: page.leadingAnchor, constant: 12),
+            previewLabel.trailingAnchor.constraint(
+                equalTo: page.trailingAnchor, constant: -12),
         ])
         return page
-    }
-
-    /// 位置の印の並び全体の幅 (選ばれている点が横長 18、それ以外は
-    /// 6、間隔は 4)。どの位置が選ばれても全体の幅は変わらない。
-    private static func dotsWidth(count: Int) -> CGFloat {
-        18 + CGFloat(max(0, count - 1)) * (6 + 4)
     }
 
     /// 位置を示す点を並べ直す。パネルが2つ以上のときだけ出す。
@@ -688,48 +764,31 @@ final class PanelCardCarouselView: UIView {
             dotsStack.addArrangedSubview(dot)
             dotViews.append(dot)
         }
-        setNeedsLayout()
     }
 
     // MARK: - 配置
 
+    /// 直近に配置したときのカード幅。幅が変わったら (回転など)、
+    /// 止まっているページの位置を新しい幅で合わせ直すために使う。
+    private var lastLaidOutWidth: CGFloat = 0
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        scrollView.frame = bounds
+        // ページの置き場所と中身の量は、ページ側の決まり (制約) が
+        // 面倒を見る。ここでは、幅が変わったときに止まっている
+        // ページの位置を合わせ直すだけにする。指で滑らせている
+        // 最中は触らない。
         let pageWidth = bounds.width
-        scrollView.contentSize = CGSize(
-            width: pageWidth * CGFloat(pageViews.count), height: bounds.height)
-        for (index, page) in pageViews.enumerated() {
-            page.frame = CGRect(
-                x: pageWidth * CGFloat(index), y: 0,
-                width: pageWidth, height: bounds.height)
-        }
-        // 指で滑らせている最中でなければ、いまのページの位置に合わせる
-        // (幅が変わったときの追随)。
-        if !scrollView.isDragging && !scrollView.isDecelerating {
-            let targetX = pageWidth * CGFloat(currentIndex)
-            if scrollView.contentOffset.x != targetX {
-                scrollView.contentOffset.x = targetX
+        if pageWidth > 0, pageWidth != lastLaidOutWidth {
+            lastLaidOutWidth = pageWidth
+            if !scrollView.isDragging && !scrollView.isDecelerating
+                && !scrollView.isTracking {
+                let targetX = pageWidth * CGFloat(currentIndex)
+                if scrollView.contentOffset.x != targetX {
+                    scrollView.contentOffset.x = targetX
+                }
             }
         }
-        layoutDots()
-    }
-
-    /// 位置の印をカードの右上に置く。縦は、ページの頭の行の
-    /// 中央 (上 12 + 題名の行の高さの半分) に合わせる。
-    private func layoutDots() {
-        guard items.count >= 2 else {
-            dotsStack.isHidden = true
-            return
-        }
-        dotsStack.isHidden = false
-        let size = dotsStack.systemLayoutSizeFitting(
-            UIView.layoutFittingCompressedSize)
-        let centerY = 12 + ceil(titleFont.lineHeight) / 2
-        dotsStack.frame = CGRect(
-            x: bounds.width - 12 - size.width,
-            y: centerY - size.height / 2,
-            width: size.width, height: size.height)
     }
 
     @objc private func handleTap() {
@@ -741,8 +800,10 @@ final class PanelCardCarouselView: UIView {
 // MARK: - ページ送りの追随
 
 extension PanelCardCarouselView: UIScrollViewDelegate {
-    /// 滑っている間、半分を過ぎたページを「いまの位置」として、
-    /// 固定の印の表示と読み上げを合わせる。
+    /// 滑っている間、半分を過ぎたページを「いまの位置」とする。
+    /// 境目を越えた瞬間に、固定の題名と位置の印が次のページの
+    /// ものへ切り替わる (YouTube の実物と同じ)。境目を越える
+    /// 前に戻れば、題名と印も元のページのものへ戻る。
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let pageWidth = bounds.width
         guard pageWidth > 0, !items.isEmpty else { return }
@@ -751,8 +812,44 @@ extension PanelCardCarouselView: UIScrollViewDelegate {
             items.count - 1)
         if index != currentIndex {
             currentIndex = index
+            updateHeader()
             rebuildDots()
             updateAccessibility()
+        }
+    }
+
+    /// 指を離した先の位置は、必ずページの境目にする (ページ送り
+    /// の標準動作への念押し。中身の量と見える幅の関係で標準動作
+    /// の狙いが境目からずれた場合でも、ここで境目へ寄せる)。
+    func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+        targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        let pageWidth = bounds.width
+        guard pageWidth > 0, !items.isEmpty else { return }
+        let page = (targetContentOffset.pointee.x / pageWidth).rounded()
+        let clamped = min(max(page, 0), CGFloat(items.count - 1))
+        targetContentOffset.pointee.x = clamped * pageWidth
+    }
+
+    /// 滑り終わった時点で境目からずれていたら、そろえ直す
+    /// (実機で、止まったページの題名の左位置がページごとに
+    /// 違って見えたことへの対策。ずれが残る経路があっても、
+    /// 止まった状態では必ず境目にいることを保証する)。
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        alignOffsetToCurrentPage()
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        alignOffsetToCurrentPage()
+    }
+
+    private func alignOffsetToCurrentPage() {
+        let pageWidth = bounds.width
+        guard pageWidth > 0, !items.isEmpty else { return }
+        let targetX = pageWidth * CGFloat(currentIndex)
+        if abs(scrollView.contentOffset.x - targetX) > 0.5 {
+            scrollView.contentOffset.x = targetX
         }
     }
 }
