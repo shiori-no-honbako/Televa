@@ -53,8 +53,8 @@ enum AppPalette {
     }
 }
 
-/// 録画番組の一覧。Web 版と同じく30件ごとのページ分けで、番号付きの
-/// ページ送りを一覧の上と下の両方に置く。
+/// 録画番組の一覧。サーバーからは30件ずつの刻みで取り、末尾近くまで
+/// スクロールしたら次の刻みを自動で読み足す (番号のページ送りは無い)。
 /// 並びは Web 版と同じく、1枚の面の中に平らな行が並び、
 /// 行と行の間は内側の下線で区切る形。
 /// フィルタと並び替えは Web 版のスマホ縦の形に合わせ、「フィルタ」
@@ -64,14 +64,14 @@ enum AppPalette {
 /// 検索は Web 版のヘッダーと同じく、ロゴ帯の右端の虫眼鏡から開く欄で
 /// 題名とシリーズ名をその場で絞り込む (絞り込みの扱いはフィルタと同じ)。
 final class VideoListViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate {
-    /// 1ページの件数。サーバー側の固定値 (PAGE_SIZE = 30) に合わせる。
+    /// 1回の取得の刻み。サーバー側の固定値 (PAGE_SIZE = 30) に合わせる。
     private static let pageSize = 30
-    /// 表示状態 (ページ・並び順・両フィルタ) の保存先のキー。
+    /// 表示状態 (並び順・両フィルタ・スクロール位置) の保存先のキー。
     /// Web 版の端末ローカル保存と同じキー名にしてある。
     private static let viewStateKey = "KonomiTV-RecordedProgramsViewState"
 
     private let headerView = SPHeaderView()
-    /// 先頭まわり一式 (ロゴ帯・見出し行・ボタンの行・上のページ送り) を
+    /// 先頭まわり一式 (ロゴ帯・見出し行・ボタンの行) を
     /// まとめる枠。テーブルの先頭に付けて、一覧と一緒にスクロールして
     /// 流れる形にする (Web 版のスマホ縦でページ全体がスクロールする
     /// のと同じ)。グリッド表示ではコレクションの先頭に載せ替える
@@ -90,7 +90,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 見出しの左端の制約。戻る印を出すときは、その分だけ右へずらす。
     private var listTitleLeadingConstraint: NSLayoutConstraint?
     /// 録画ホームから入った画面かどうか。ホームから入ったときは、
-    /// 保存しておいたページとスクロール位置を持ち込まず1ページ目
+    /// 保存しておいたスクロール位置を持ち込まず先頭
     /// から始め、見出し行に戻る印を出す。タブの先頭画面として
     /// 開かれたとき (従来の入口) は、表示状態の復元は従来どおり。
     private let startsAtFirstPage: Bool
@@ -144,10 +144,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
     /// ロゴ帯の下の余白 (Web 版の入れ物の padding-top、スマホ縦は 8px)。
     private static let headTopPadding: CGFloat = 8
-    /// 下のページ送りの土台の上の余白。カード同士の間 (セルの
-    /// 上の間隔 12pt) と同じにして、最後のカードとページ送りの
-    /// 間を、上のページ送りと最初のカードの間とそろえる。
-    private static let paginationFooterTopMargin: CGFloat = 12
+    /// 末尾の読み足し表示の高さ。読み足している間だけ出し、
+    /// それ以外は高さ 0 で場所を取らない。
+    private static let loadMoreFooterHeight: CGFloat = 44
     /// 選択中の下部に固定で出す操作帯とその中身 (ゴミ箱と同じ作り)。
     private let bulkBar = UIView()
     private let bulkCountLabel = UILabel()
@@ -159,14 +158,15 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 操作帯の高さ (2段組み。ゴミ箱と同じ)。
     private static let bulkBarHeight: CGFloat = 104
     /// 複数選択の状態 (この画面の中だけに持ち、保存はしない)。
-    /// ページをまたいで選べるよう、選んだ録画そのものを ID で
+    /// 読み足した分をまたいで選べるよう、選んだ録画そのものを ID で
     /// 引ける形で持つ。
     private var isSelectionMode = false
     private var selectedProgramsByID: [Int: RecordedProgram] = [:]
     /// なぞって選択の途中経過。選択中にカードへ触れたまま指を動かした
     /// とき、触れた行を起点に範囲で選択を付け外しするための控え。
-    /// なぞれるのは表示中のページの中だけ (ページまたぎの選択は
-    /// 今までどおりタップと「すべて選択」で行う)。
+    /// なぞれるのは読み込み済みの範囲の中だけ (なぞっている最中は
+    /// 読み足さないため、まだ読み込んでいない分はなぞれない。
+    /// その分はタップと「すべて選択」で行う)。
     private var dragAnchorRow: Int?
     /// なぞり始めた行が未選択なら選択に、選択済みなら解除にそろえる。
     private var dragSelecting = true
@@ -219,18 +219,19 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private var isDragSelecting: Bool { dragAnchorRow != nil }
     /// まとめて操作の実行中かどうか (二重実行の防止)。
     private var isBulkRunning = false
-    /// 一覧の上に置くページ送り (見出し行の下に固定表示)。
-    private let topPaginationView = PaginationView()
     private let tableView = UITableView(frame: .zero, style: .plain)
-    /// 一覧の下に置くページ送り (テーブルの末尾に付ける)。
-    private let bottomPaginationView = PaginationView()
-    private var bottomPaginationFooter: UIView?
-    /// グリッド表示 (2列) の一覧。テーブルとデータ・選択・ページ
-    /// 送りを共用し、表示の切り替えで出し替える。
+    /// 末尾の読み足しの表示 (読み込み中の印)。一覧ではテーブルの
+    /// 末尾に付け、グリッドでは最後の区切りの末尾の入れ物に載せる
+    /// (共用の部品1つを使い回す。先頭まわりと同じ扱い)。
+    /// 読み足していないときは高さ 0 で、場所は取らない。
+    private let loadMoreFooterView = UIView()
+    private let loadMoreIndicator = UIActivityIndicatorView(style: .medium)
+    /// グリッド表示 (2列) の一覧。テーブルとデータ・選択を
+    /// 共用し、表示の切り替えで出し替える。
     private let gridLayout = UICollectionViewFlowLayout()
     private lazy var collectionView = UICollectionView(
         frame: .zero, collectionViewLayout: gridLayout)
-    /// いまグリッド表示かどうか。表示状態 (ページ・並び順・
+    /// いまグリッド表示かどうか。表示状態 (並び順・
     /// フィルタ) と一緒に端末へ保存する (saveViewState)。
     private var isGridMode = false
     /// グリッドの組み直しに使ったコレクションの幅。幅が変わったら
@@ -272,12 +273,23 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private let gridRefreshControl = UIRefreshControl()
     private let statusLabel = UILabel()
 
-    /// いま表示しているページの番組 (最大で pageSize 件)。
+    /// 読み込み済みの番組 (先頭から、読み足した分まで)。
     private var programs: [RecordedProgram] = []
     /// 表示上の全件数 (フィルタ中は絞り込み後の件数。Web 版と同じ)。
     private var total = 0
-    private var currentPage = 1
+    /// サーバーから取り済みの刻みの数 (サーバー側の刻みで読む
+    /// 経路だけが使う)。
+    private var loadedChunkCount = 0
     private var isLoading = false
+    /// 末尾への読み足しが進んでいるか。
+    private var isLoadingMore = false
+    /// 読み足しの世代。読み直し (条件の変更など) のたびに進め、
+    /// 古い読み足しの結果を捨てるために使う。
+    private var loadMoreSequence = 0
+    /// いまの表示が、端末側で絞り込んだ結果 (filteredPrograms) を
+    /// 刻んで出し分ける形かどうか。そうでないときは、サーバー側の
+    /// 刻みで取る。
+    private var usesFilteredReveal = false
     private var loadedBaseURLString: String?
     /// オフライン表示 (一覧の取得に失敗し、端末内のダウンロード
     /// 済みだけで組み立てた一覧) になっているか。
@@ -291,32 +303,21 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private var protectedOnly = false
     /// 並び順。サーバー側の指定で、"desc" が新しい順、"asc" が古い順 (既定は新しい順)。
     private var sortOrder = "desc"
-    /// 起動直後の最初の読み込みで復元するページ。復元が済んだら nil にする。
-    private var pendingRestorePage: Int?
 
     // MARK: スクロール位置の保存と復元
 
     /// スクロール位置の目印: 画面の上端付近に見えている録画の ID と、
     /// その録画の上端から画面の上端までの距離 (Web 版と同じ持ち方)。
-    /// 目印がどのページのものかも一緒に持つ。
     private var scrollMarkerProgramID: Int?
     private var scrollMarkerOffset: CGFloat = 0
-    private var scrollMarkerPage: Int?
     /// 目印が使えないときのための、ピクセルの控え。
     private var scrollFallbackTop: CGFloat = 0
     /// 起動時に読み戻した復元待ちのスクロール位置と、その保存時点の
-    /// 表示条件 (ページ・並び順・両フィルタ)。最初の読み込みの後に
+    /// 表示条件 (並び順・両フィルタ)。最初の読み込みの後に
     /// 条件が一致するときだけ戻す。
     private var pendingScrollRestore: (programID: Int, offset: CGFloat, fallbackTop: CGFloat,
-                                       page: Int, order: String,
+                                       order: String,
                                        unwatchedOnly: Bool, protectedOnly: Bool)?
-    /// 明示的なページ送りの前に取り込んだ、操作したページ送りの
-    /// 画面内位置の控え。「ページ切り替え時に先頭へ移動」がオフの
-    /// ときだけ取り込み、切り替えの反映 (applyLoadedPage) で
-    /// 一度だけ使って捨てる。読み込みに失敗したときと、ページ送り
-    /// 以外の読み直しが始まるときにも捨てる (古い控えが別の
-    /// 読み込みで使われないため)。
-    private var pagerPositionAnchor: PagerPositionAnchor?
     /// スクロール位置の保存が有効か。最初の読み込みと復元が終わるまで
     /// 無効にしておき、読み込み中の先頭への移動で保存済みの位置を
     /// 潰さないようにする。
@@ -331,9 +332,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private var isFilterActive: Bool { unwatchedOnly || protectedOnly || !searchText.isEmpty }
     /// 端末側の絞り込み (未視聴のみ・保護中のみ) が有効か。有効な
     /// ときは全件取得して端末側で絞り込む。検索の言葉だけのときは、
-    /// サーバー側の検索でページごとに取るため、こちらには入らない。
+    /// サーバー側の検索で刻みごとに取るため、こちらには入らない。
     private var hasLocalFilters: Bool { unwatchedOnly || protectedOnly }
-    /// フィルタ中に全件取得して絞り込んだ結果。ページ表示はここから切り出す。
+    /// フィルタ中に全件取得して絞り込んだ結果。表示はここから刻んで切り出す。
     private var filteredPrograms: [RecordedProgram] = []
     /// 検索の言葉 (前後の空白を除いたもの)。空なら検索していない。
     /// 画面の中だけに持ち、保存はしない (Web 版の一覧の検索欄と同じ)。
@@ -385,7 +386,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 取りに行かないための重ね防ぎ (サムネイルと同じ)。
     private var logoLoadingIDs: Set<String> = []
 
-    /// startsAtFirstPage は録画ホームから入った画面の指定 (1ページ目
+    /// startsAtFirstPage は録画ホームから入った画面の指定 (先頭
     /// から始め、戻る印を出す)。opensSearch は、開いた直後に検索欄を
     /// 開いた状態にする指定 (録画ホームの検索の入り口から使う)。
     /// タブの先頭画面として開くときは、どちらも指定しない。
@@ -405,11 +406,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         super.viewDidLoad()
         view.backgroundColor = AppPalette.background
 
-        // 先頭まわり (ロゴ帯・見出し行・ボタンの行・上のページ送り) は、
+        // 先頭まわり (ロゴ帯・見出し行・ボタンの行) は、
         // Web 版のスマホ縦と同じくページの先頭にあるだけで固定はされず、
         // 一覧と一緒にスクロールして流れていく。そのため一式をテーブルの
         // 先頭に付ける (下の installHeadContainer)。並びは
-        // ロゴ帯 → 見出し行 → ボタンの行 → ページ送り → 一覧。
+        // ロゴ帯 → 見出し行 → ボタンの行 → 一覧。
         // ロゴのタップでは Web 版のリンク先 (/tv/) に合わせて生放送タブへ移る。
         headerView.onLogoTap = { [weak self] in
             self?.mainTabBarController?.selectedIndex = 0
@@ -509,42 +510,29 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         displayToggleButton.accessibilityIdentifier = "displayToggleButton"
         displayToggleButton.translatesAutoresizingMaskIntoConstraints = false
         buttonRowView.addSubview(displayToggleButton)
-        // 前回保存した表示状態 (ページ・並び順・両フィルタ) を復元する。
+        // 前回保存した表示状態 (並び順・両フィルタ) を復元する。
         restoreViewState()
         if startsAtFirstPage {
-            // 録画ホームから入ったときは、保存しておいたページと
-            // スクロール位置は持ち込まず、1ページ目から始める
+            // 録画ホームから入ったときは、保存しておいたスクロール
+            // 位置は持ち込まず、先頭から始める
             // (並び順とフィルタは従来どおり復元する)。
-            pendingRestorePage = nil
             pendingScrollRestore = nil
         }
         updateFilterButtonAppearance()
 
-        // 上のページ送りは見出し行の下に置き、先頭まわり一式と一緒にスクロールさせる。
-        topPaginationView.onPageSelected = { [weak self] pagination, page in
-            self?.goToPage(page, from: pagination)
-        }
-        headContainerView.addSubview(topPaginationView)
-        // 下のページ送りはテーブルの末尾に付ける。幅はレイアウト時に合わせ直す。
-        bottomPaginationView.onPageSelected = { [weak self] pagination, page in
-            self?.goToPage(page, from: pagination)
-        }
-        let footer = UIView()
-        footer.addSubview(bottomPaginationView)
-        bottomPaginationView.translatesAutoresizingMaskIntoConstraints = false
-        // 最後のカードと下のページ送りの間も、カード同士の間
-        // (12pt) と同じだけ空ける (上のページ送りと最初の
-        // カードの間とそろえる)。ページ送り自体は土台の下端に
-        // 寄せ、空きは土台の上の余白で作る。
+        // 末尾の読み足しの表示。読み込み中だけ印を回し、それ以外は
+        // 高さ 0 で場所を取らない。一覧ではテーブルの末尾に付け、
+        // グリッドでは末尾の入れ物に載せ替える (applyDisplayMode と
+        // グリッドの末尾の入れ物の側で扱う)。
+        loadMoreIndicator.color = AppPalette.metaText
+        loadMoreIndicator.hidesWhenStopped = true
+        loadMoreIndicator.translatesAutoresizingMaskIntoConstraints = false
+        loadMoreFooterView.addSubview(loadMoreIndicator)
         NSLayoutConstraint.activate([
-            bottomPaginationView.topAnchor.constraint(
-                equalTo: footer.topAnchor, constant: Self.paginationFooterTopMargin),
-            bottomPaginationView.bottomAnchor.constraint(equalTo: footer.bottomAnchor),
-            bottomPaginationView.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
-            bottomPaginationView.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            loadMoreIndicator.centerXAnchor.constraint(equalTo: loadMoreFooterView.centerXAnchor),
+            loadMoreIndicator.centerYAnchor.constraint(equalTo: loadMoreFooterView.centerYAnchor),
         ])
-        bottomPaginationFooter = footer
-        tableView.tableFooterView = footer
+        tableView.tableFooterView = loadMoreFooterView
 
         tableView.dataSource = self
         tableView.delegate = self
@@ -559,7 +547,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         tableView.separatorStyle = .none
         // セクション見出しの上の余白 (iOS 15 以降の既定は 22pt) は
         // 使わない。見出しの高さが 0 のときでもこの余白だけは効く
-        // ため、上のページ送りと最初のカードの間が、カード同士の
+        // ため、先頭まわりと最初のカードの間が、カード同士の
         // 間 (12pt) より 22pt 広く空いて見えていた (実機で確認)。
         tableView.sectionHeaderTopPadding = 0
         // 一覧の下端にもカード間隔と同じ余白を置く。
@@ -583,7 +571,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         view.addSubview(tableView)
         // グリッド表示 (2列) の一覧。テーブルと同じ場所に重ね、
         // 表示の切り替えで出し替える (applyDisplayMode)。
-        // 先頭まわりと下のページ送りは、区切りの見出し・末尾の
+        // 先頭まわりと末尾の読み足し表示は、区切りの見出し・末尾の
         // 入れ物 (CollectionHostView) に載せてテーブルと共用する。
         gridLayout.minimumInteritemSpacing = 12
         gridLayout.minimumLineSpacing = 12
@@ -698,7 +686,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
         ])
         applyDisplayMode()
-        updatePagination()
         startOfflineObservers()
     }
 
@@ -830,13 +817,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
 
     /// 先頭まわり一式の高さ。ロゴ帯の下に 8px の余白、その下に
-    /// 見出し行 (listHeaderHeight)、ボタンの行 (buttonRowHeight)、
-    /// 上のページ送りの順。
+    /// 見出し行 (listHeaderHeight)、ボタンの行 (buttonRowHeight) の順。
     private var headContainerHeight: CGFloat {
         SPHeaderView.height + Self.headTopPadding
             + Self.listHeaderHeight
             + Self.buttonRowHeight
-            + PaginationView.preferredHeight
     }
 
     // MARK: - 表示の切り替え (一覧⇔グリッド)
@@ -866,7 +851,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// いまの表示 (一覧かグリッドか) を画面へ反映する。
     /// 表示中の一覧だけを出し、引っ張って更新と検索を閉じる
     /// 端からのなぞりは表示中の一覧へ付け替える。先頭まわりと
-    /// 下のページ送りは、表示中の一覧の側へ載せ替える。
+    /// 末尾の読み足し表示は、表示中の一覧の側へ載せ替える。
     /// 切り替えた先では、先頭から見せる。
     private func applyDisplayMode() {
         tableView.isHidden = isGridMode
@@ -878,7 +863,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         } else {
             collectionView.removeGestureRecognizer(searchEdgePanGesture)
             tableView.addGestureRecognizer(searchEdgePanGesture)
-            tableView.tableFooterView = bottomPaginationFooter
+            tableView.tableFooterView = loadMoreFooterView
         }
         updateDisplayToggleButton()
         refreshHeadContainer()
@@ -903,7 +888,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
 
     /// 先頭まわり一式の並びと大きさを決め直して、表示中の一覧へ
     /// 付け直す。並びは、ロゴ帯 → 8px の余白 → 見出し行 →
-    /// ボタンの行 → 上のページ送り。
+    /// ボタンの行。
     private func refreshHeadContainer() {
         layoutHeadContainer(width: max(tableView.bounds.width, collectionView.bounds.width))
         if isGridMode {
@@ -932,9 +917,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             x: 0, y: listHeaderY + Self.listHeaderHeight,
             width: width, height: Self.buttonRowHeight)
         selectButton.isHidden = !showsSelectButton
-        topPaginationView.frame = CGRect(
-            x: 0, y: listHeaderY + Self.listHeaderHeight + Self.buttonRowHeight,
-            width: width, height: PaginationView.preferredHeight)
         // 検索の入り口はロゴ帯の右端 (Web 版のヘッダーと同じ位置)。
         // 縦位置はロゴの中央 (SPHeaderView.logoCenterY) に合わせる。
         let logoCenterY = SPHeaderView.logoCenterY
@@ -1008,7 +990,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// オフライン表示へ切り替える。一覧の取得に失敗したときに、
     /// 端末内にダウンロード済みがあれば、その情報だけで一覧を
     /// 組み立てる。切り替えられたら true。
-    /// 既に通常の一覧が出ている途中 (ページ送りの失敗など) では
+    /// 既に通常の一覧が出ている途中 (読み足しの失敗など) では
     /// 切り替えない。
     @discardableResult
     private func enterOfflineFallbackIfAvailable() -> Bool {
@@ -1025,11 +1007,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         }
         programs = sorted.map { $0.makeProgram() }
         total = programs.count
-        currentPage = 1
+        usesFilteredReveal = false
+        loadedChunkCount = 0
         statusLabel.text = ""
         refreshHeadContainer()
         reloadContent()
-        updatePagination()
         return true
     }
 
@@ -1048,18 +1030,12 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         if headContainerView.frame.size != headSize {
             refreshHeadContainer()
         }
-        // グリッド表示では、下のページ送りの大きさはコレクションの
+        // グリッド表示では、末尾の読み足し表示の大きさはコレクションの
         // 末尾の入れ物が決めるため、ここでは触らない。
-        guard !isGridMode, let footer = bottomPaginationFooter else { return }
-        // テーブルの末尾に付けたページ送りは、幅と高さをテーブル幅に合わせ直す
-        // (tableFooterView は枠の大きさで高さが決まるため)。
-        let size = CGSize(
-            width: tableView.bounds.width,
-            height: PaginationView.preferredHeight + Self.paginationFooterTopMargin)
-        if footer.frame.size != size {
-            footer.frame = CGRect(origin: .zero, size: size)
-            tableView.tableFooterView = footer
-        }
+        guard !isGridMode else { return }
+        // テーブルの末尾に付けた読み足し表示は、幅と高さをテーブル幅に
+        // 合わせ直す (tableFooterView は枠の大きさで高さが決まるため)。
+        layoutLoadMoreFooter()
     }
 
     override func viewWillLayoutSubviews() {
@@ -1159,9 +1135,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             endRefreshingAll()
             return
         }
-        // ページ送り以外の読み直しでは、ページ送りの位置の控えは
-        // 使わない (残っていたら捨てる)。
-        pagerPositionAnchor = nil
         // 読み直しでは選択中を終える (選んでいた録画が残っているとは
         // 限らないため)。
         if isSelectionMode { exitSelectionMode() }
@@ -1173,38 +1146,19 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         failedLogoIDs.removeAll()
         // 進捗バーの元になる視聴履歴の控えも取り直す。
         WatchedHistoryProgressStore.shared.refreshIfNeeded()
-        // 最初の読み込みだけは、保存しておいたページを復元する。
-        // それ以外 (引っ張って更新など) は、フィルタと並び順の状態を保ったまま
-        // 1ページ目に戻る (Web 版と同じ)。
-        let page = pendingRestorePage ?? 1
-        pendingRestorePage = nil
-        loadPage(page)
+        // 最初の読み込みだけは、保存しておいたスクロール位置を
+        // 復元する (復元先の録画まで先に読み込む。loadInitial を参照)。
+        // それ以外 (引っ張って更新など) は、フィルタと並び順の状態を
+        // 保ったまま先頭から読み直す。
+        loadInitial()
     }
 
-    /// ページ送りから指定されたページへ移る。操作したページ送りも
-    /// 受け取り、「先頭へ移動」がオフのときの位置合わせに使う。
-    private func goToPage(_ page: Int, from paginationView: PaginationView) {
-        guard page != currentPage, !isLoading else { return }
-        // 「ページ切り替え時に先頭へ移動」がオフのときだけ、操作した
-        // ページ送りの画面内位置を控える (オンのときは、反映側で
-        // 従来どおり一覧の先頭へ移動する)。
-        pagerPositionAnchor = SettingsStore.shared.scrollToTopOnPageChange
-            ? nil
-            : PagerPositionAnchor.capture(from: paginationView)
-        if hasLocalFilters {
-            // 端末側の絞り込み中は、取得済みの結果から切り出すだけなので通信はしない。
-            currentPage = page
-            showFilteredPage()
-            saveViewState()
-        } else {
-            loadPage(page)
-        }
-    }
-
-    /// 指定ページを読み込む (端末側の絞り込み中は全件取得して
-    /// 絞り込んでから切り出す。それ以外は、検索の言葉があれば
-    /// サーバー側の検索で、無ければ通常の一覧で、ページごとに取る)。
-    private func loadPage(_ page: Int) {
+    /// 先頭から読み直す (端末側の絞り込み中は全件取得して絞り込んで
+    /// から先頭の刻みを出す。それ以外は、検索の言葉があれば
+    /// サーバー側の検索で、無ければ通常の一覧で、先頭の刻みを取る)。
+    /// スクロール位置の復元待ちがあるときは、目印の録画が見つかる
+    /// まで必要な刻みを先に読み込んでから反映する。
+    private func loadInitial() {
         guard !isLoading else { return }
         guard SettingsStore.shared.isConfigured else {
             statusLabel.text = "設定タブで接続先 URL を設定してください。"
@@ -1213,43 +1167,40 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             endRefreshingAll()
             return
         }
+        // 読み直しが始まったら、進んでいた読み足しは無効にする
+        // (古い結果が新しい一覧へ混ざらないため)。
+        loadMoreSequence += 1
+        setLoadingMore(false)
         isLoading = true
-        updatePagination()
         // 読み込みを始めた時点の接続先を控える。終わった時点の接続先で
         // 記録すると、読み込み中に接続先が変わった場合に、前の接続先の
         // 一覧が新しい接続先のものとして扱われてしまうため。
         let baseURLAtStart = SettingsStore.shared.baseURL?.absoluteString
         if hasLocalFilters {
-            loadAllForFilter(targetPage: page, baseURLAtStart: baseURLAtStart)
+            loadAllForFilter(baseURLAtStart: baseURLAtStart)
         } else {
             Task { [weak self] in
                 guard let self else { return }
                 do {
-                    var response = try await APIClient.shared.fetchVideos(page: page, order: self.sortOrder, searchQuery: self.searchText)
-                    // 復元したページが総ページ数を超えていたら、最後のページを取り直す
-                    // (録画が減ってページが無くなっている場合)。
-                    let lastPage = max(1, Int(ceil(Double(response.total) / Double(Self.pageSize))))
-                    if page > lastPage {
-                        response = try await APIClient.shared.fetchVideos(page: lastPage, order: self.sortOrder, searchQuery: self.searchText)
-                        self.currentPage = lastPage
-                    } else {
-                        self.currentPage = page
-                    }
+                    let response = try await APIClient.shared.fetchVideos(page: 1, order: self.sortOrder, searchQuery: self.searchText)
                     self.loadedBaseURLString = baseURLAtStart
                     self.total = response.total
                     self.programs = response.recorded_programs
+                    self.loadedChunkCount = 1
                     self.isOfflineFallback = false
-                    // サーバー側のページ分けで読んだので、全件の控えは使えない。
+                    self.usesFilteredReveal = false
+                    // サーバー側の刻みで読んだので、全件の控えは使えない。
                     self.hasCollectedAllPrograms = false
                     self.allCollectedPrograms = []
                     self.collectedSearchQuery = nil
-                    self.applyLoadedPage()
+                    // スクロール位置の復元先がまだ読み込めていない
+                    // ときは、見つかるまで刻みを先に読み込む。
+                    await self.preloadChunksForScrollRestore()
+                    self.applyLoadedContent()
                     self.saveViewState()
                     self.restoreScrollPositionIfNeeded()
                     self.probeOfflineAPI()
                 } catch {
-                    // 反映まで届かなかった控えは、ここで捨てる。
-                    self.pagerPositionAnchor = nil
                     // 一覧が取れなければ、端末内のダウンロード済みだけで
                     // 組み立てた一覧へ切り替える (切り替えられたときは
                     // 失敗の文は出さない)。
@@ -1259,7 +1210,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                 }
                 self.isLoading = false
                 self.endRefreshingAll()
-                self.updatePagination()
                 self.applyPendingSearchReloadIfNeeded()
                 self.applyPendingOperationReloadIfNeeded()
                 // 読み込み中に接続先が変わっていたら、今の一覧は前の
@@ -1267,16 +1217,182 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                 if SettingsStore.shared.baseURL?.absoluteString != baseURLAtStart {
                     self.refresh()
                 }
+                // 画面を埋め切れていないときは、続きを読み足す。
+                DispatchQueue.main.async { [weak self] in
+                    self?.loadMoreIfNeeded()
+                }
             }
         }
     }
 
-    /// フィルタ用に全ページ (Web 版と同じ最大50ページ) を、サーバーの並び順の
-    /// まま取得して絞り込み、指定ページを表示する。
+    /// スクロール位置の復元先の録画が見つかるまで、サーバー側の
+    /// 刻みを先に読み込む。復元待ちが無いとき・条件が保存時点と
+    /// 違うとき・見つかったとき・全部読み終わったときは何もしない。
+    /// 途中の刻みが取れなかったときも、取れた分までで止める
+    /// (復元はピクセルの控えで代替する)。
+    private func preloadChunksForScrollRestore() async {
+        guard let pending = pendingScrollRestore,
+              pending.order == sortOrder,
+              pending.unwatchedOnly == unwatchedOnly,
+              pending.protectedOnly == protectedOnly else { return }
+        while !programs.contains(where: { $0.id == pending.programID }),
+              programs.count < total, loadedChunkCount < 50 {
+            let nextPage = loadedChunkCount + 1
+            guard let response = try? await APIClient.shared.fetchVideos(
+                page: nextPage, order: sortOrder, searchQuery: searchText)
+            else { break }
+            total = response.total
+            loadedChunkCount = nextPage
+            if response.recorded_programs.isEmpty { break }
+            let existing = Set(programs.map { $0.id })
+            programs += response.recorded_programs.filter { !existing.contains($0.id) }
+        }
+    }
+
+    /// 続きがあるかどうか。端末側の絞り込みの経路では手元の結果の
+    /// 残り、サーバー側の経路では全件数との差で決める。
+    private var hasMoreToLoad: Bool {
+        if isOfflineFallback { return false }
+        if usesFilteredReveal { return programs.count < filteredPrograms.count }
+        return programs.count < total
+    }
+
+    /// 末尾近くまでスクロールしていたら、次の刻みを読み足す。
+    /// 画面を埋め切れていない (スクロールできない) ときにも続きを
+    /// 読み足して埋めるため、読み込みの完了側からも呼ばれる。
+    private func loadMoreIfNeeded() {
+        guard hasMoreToLoad, !isLoading, !isLoadingMore,
+              !isDragSelecting, !isScrollRestoring else { return }
+        let scrollView = activeScrollView
+        let distanceToBottom = scrollView.contentSize.height
+            - scrollView.bounds.height - scrollView.contentOffset.y
+        guard distanceToBottom < max(scrollView.bounds.height, 480) else { return }
+        loadMore()
+    }
+
+    /// 次の刻みを読み足す。サーバー側の刻みで読む経路は通信し、
+    /// その間だけ末尾に読み込み中の印を出す。端末側の絞り込みの
+    /// 経路は、手元の結果から出すだけなので通信も印も無い。
+    private func loadMore() {
+        if usesFilteredReveal {
+            let start = programs.count
+            let end = min(start + Self.pageSize, filteredPrograms.count)
+            guard start < end else { return }
+            programs += filteredPrograms[start ..< end]
+            appendContent(from: start)
+            // まだ画面を埋めていないときは、続けて出す。
+            DispatchQueue.main.async { [weak self] in
+                self?.loadMoreIfNeeded()
+            }
+            return
+        }
+        loadMoreSequence += 1
+        let sequence = loadMoreSequence
+        let nextPage = loadedChunkCount + 1
+        let baseURLAtStart = loadedBaseURLString
+        setLoadingMore(true)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let response = try await APIClient.shared.fetchVideos(
+                    page: nextPage, order: self.sortOrder, searchQuery: self.searchText)
+                // 読み足しの間に読み直しが始まっていたら、この結果は
+                // 捨てる (読み直し側が末尾の表示も戻している)。
+                guard sequence == self.loadMoreSequence else { return }
+                // 接続先が変わっていたら捨てる (読み直し側が新しい
+                // 接続先で取り直す)。
+                guard SettingsStore.shared.baseURL?.absoluteString == baseURLAtStart else {
+                    self.setLoadingMore(false)
+                    return
+                }
+                self.loadedChunkCount = nextPage
+                self.total = response.total
+                // 読み足しの間に先頭へ新しい録画が増えていると、刻みの
+                // 境目がずれて同じ録画が重なることがあるため、ID で重なりを除く。
+                let existing = Set(self.programs.map { $0.id })
+                let fresh = response.recorded_programs.filter { !existing.contains($0.id) }
+                let start = self.programs.count
+                self.programs += fresh
+                self.countLabel.text = self.total > 0 ? "\(self.total)件" : nil
+                self.setLoadingMore(false)
+                if !fresh.isEmpty {
+                    self.appendContent(from: start)
+                }
+                // まだ画面を埋めていないときは、続けて読み足す。
+                DispatchQueue.main.async { [weak self] in
+                    self?.loadMoreIfNeeded()
+                }
+            } catch {
+                // 読み足しの失敗は静かに諦める。次に末尾へ来たときに
+                // また試す (一覧そのものの失敗の表示は、先頭の
+                // 読み込みが担う)。
+                guard sequence == self.loadMoreSequence else { return }
+                self.setLoadingMore(false)
+            }
+        }
+    }
+
+    /// 読み足した分だけ、行と項目を差し込む (先頭からの読み直しでは
+    /// 使わない)。直前まで末尾だった行は、まとまりの位置 (角丸の
+    /// 付き方) が変わるため、合わせて出し直す。
+    private func appendContent(from start: Int) {
+        let end = programs.count
+        guard start < end else { return }
+        let section = programsSection
+        tableView.performBatchUpdates {
+            tableView.insertRows(
+                at: (start ..< end).map { IndexPath(row: $0, section: section) },
+                with: .none)
+            if start > 0 {
+                tableView.reloadRows(
+                    at: [IndexPath(row: start - 1, section: section)], with: .none)
+            }
+        }
+        collectionView.performBatchUpdates {
+            collectionView.insertItems(
+                at: (start ..< end).map { IndexPath(item: $0, section: section) })
+            if start > 0 {
+                collectionView.reloadItems(
+                    at: [IndexPath(item: start - 1, section: section)])
+            }
+        }
+    }
+
+    /// 読み足しの状態を、末尾の表示へ反映する。グリッドでは末尾の
+    /// 入れ物の大きさが変わるため、組み直しを促す。
+    private func setLoadingMore(_ loading: Bool) {
+        guard isLoadingMore != loading else { return }
+        isLoadingMore = loading
+        if loading {
+            loadMoreIndicator.startAnimating()
+        } else {
+            loadMoreIndicator.stopAnimating()
+        }
+        if isGridMode {
+            gridLayout.invalidateLayout()
+        } else {
+            layoutLoadMoreFooter()
+        }
+    }
+
+    /// 一覧表示のときの、末尾の読み足し表示の大きさを合わせる
+    /// (テーブルの末尾は枠の大きさで高さが決まるため)。
+    private func layoutLoadMoreFooter() {
+        let size = CGSize(
+            width: tableView.bounds.width,
+            height: isLoadingMore ? Self.loadMoreFooterHeight : 0)
+        if loadMoreFooterView.frame.size != size {
+            loadMoreFooterView.frame = CGRect(origin: .zero, size: size)
+            tableView.tableFooterView = loadMoreFooterView
+        }
+    }
+
+    /// フィルタ用に全刻み (Web 版と同じ最大50刻み) を、サーバーの並び順の
+    /// まま取得して絞り込み、先頭の刻みを表示する。
     /// 絞り込みは端末側で、並びはサーバーの並びをそのまま保つ (Web 版と同じ)。
     /// 検索の言葉があるときは、集める元をサーバー側の検索結果にし、
     /// 端末側では絞り込みの判定だけを重ねる。
-    private func loadAllForFilter(targetPage: Int, baseURLAtStart: String?) {
+    private func loadAllForFilter(baseURLAtStart: String?) {
         // 集める元は、開始時点の検索の言葉で決める。途中で言葉が
         // 変わっていたら、完了後に控えの仕組みで読み直される。
         let query = searchText
@@ -1309,23 +1425,35 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                 }
                 // Web 版と同じく、件数表示は絞り込み後の件数にする。
                 self.total = self.filteredPrograms.count
-                // 復元したページが絞り込み後のページ数を超えていたら、最後のページにする。
-                self.currentPage = min(max(targetPage, 1), self.totalPages)
                 self.isOfflineFallback = false
-                self.showFilteredPage()
+                self.usesFilteredReveal = true
+                self.loadedChunkCount = 0
+                // 先頭の刻みだけをまず出す。続きは末尾近くで読み足す。
+                self.programs = Array(self.filteredPrograms.prefix(Self.pageSize))
+                // スクロール位置の復元先が先頭の刻みに無ければ、
+                // 見つかるまで手元の結果から出し広げる。
+                if let pending = self.pendingScrollRestore,
+                   pending.order == self.sortOrder,
+                   pending.unwatchedOnly == self.unwatchedOnly,
+                   pending.protectedOnly == self.protectedOnly,
+                   !self.programs.contains(where: { $0.id == pending.programID }),
+                   let index = self.filteredPrograms.firstIndex(where: { $0.id == pending.programID }) {
+                    let end = min(
+                        (index / Self.pageSize + 1) * Self.pageSize,
+                        self.filteredPrograms.count)
+                    self.programs = Array(self.filteredPrograms.prefix(end))
+                }
+                self.applyLoadedContent()
                 self.saveViewState()
                 self.restoreScrollPositionIfNeeded()
                 self.probeOfflineAPI()
             } catch {
-                // 反映まで届かなかった控えは、ここで捨てる。
-                self.pagerPositionAnchor = nil
                 if !self.enterOfflineFallbackIfAvailable(), self.programs.isEmpty {
                     self.statusLabel.text = "読み込めませんでした。\n接続先とネットワークを確認してください。\n(\(error.localizedDescription))"
                 }
             }
             self.isLoading = false
             self.endRefreshingAll()
-            self.updatePagination()
             self.applyPendingSearchReloadIfNeeded()
             self.applyPendingOperationReloadIfNeeded()
             // 読み込み中に接続先が変わっていたら、今の一覧は前の
@@ -1333,22 +1461,15 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             if SettingsStore.shared.baseURL?.absoluteString != baseURLAtStart {
                 self.refresh()
             }
+            // 画面を埋め切れていないときは、続きを読み足す。
+            DispatchQueue.main.async { [weak self] in
+                self?.loadMoreIfNeeded()
+            }
         }
-    }
-
-    /// 絞り込み済みの結果から、いまのページの分を切り出して表示する。
-    private func showFilteredPage() {
-        let start = (currentPage - 1) * Self.pageSize
-        if start < filteredPrograms.count {
-            programs = Array(filteredPrograms[start ..< min(start + Self.pageSize, filteredPrograms.count)])
-        } else {
-            programs = []
-        }
-        applyLoadedPage()
     }
 
     /// 読み込み後の共通の反映。一覧を先頭に戻し、件数表示を更新する。
-    private func applyLoadedPage() {
+    private func applyLoadedContent() {
         if programs.isEmpty {
             // 検索中で1件も無いときは、Web 版の検索結果と同じ文面にする。
             statusLabel.text = searchText.isEmpty
@@ -1362,31 +1483,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // 先頭まわりを組み直す。
         refreshHeadContainer()
         reloadContent()
-        if let anchor = pagerPositionAnchor {
-            // 明示的なページ送りで「先頭へ移動」がオフのときは、
-            // 先頭へは戻らず、操作したページ送りが画面内の同じ
-            // 位置に残るようスクロール位置を合わせる。
-            pagerPositionAnchor = nil
-            anchor.restore(in: activeScrollView)
-        } else {
-            // ページの切り替えでは一覧の先頭に戻る。
-            activeScrollView.setContentOffset(.zero, animated: false)
-        }
-        updatePagination()
-    }
-
-    /// 総ページ数 (最低1)。
-    private var totalPages: Int {
-        max(1, Int(ceil(Double(total) / Double(Self.pageSize))))
-    }
-
-    /// 上下両方のページ送りに、いまのページ状態を反映する。
-    private func updatePagination() {
-        for pagination in [topPaginationView, bottomPaginationView] {
-            pagination.update(currentPage: currentPage, totalPages: totalPages, isEnabled: !isLoading)
-            // Web 版と同じく、番組が1件も無いときはページ送りを出さない。
-            pagination.isHidden = total == 0
-        }
+        // 先頭からの読み直しでは一覧の先頭に戻る。
+        activeScrollView.setContentOffset(.zero, animated: false)
     }
 
     // MARK: - フィルタと並び替え
@@ -1458,21 +1556,21 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         present(highlights, animated: true)
     }
 
-    /// 「未視聴のみ」フィルタの切り替え。変えたら1ページ目に戻る。
+    /// 「未視聴のみ」フィルタの切り替え。変えたら先頭から読み直す。
     private func toggleUnwatchedOnly() {
         guard !isLoading else { return }
         unwatchedOnly.toggle()
         reloadFromFirstPage()
     }
 
-    /// 「保護中のみ」フィルタの切り替え。変えたら1ページ目に戻る。
+    /// 「保護中のみ」フィルタの切り替え。変えたら先頭から読み直す。
     private func toggleProtectedOnly() {
         guard !isLoading else { return }
         protectedOnly.toggle()
         reloadFromFirstPage()
     }
 
-    /// 並び替えの切り替え。変えたら1ページ目に戻る (Web 版と同じ)。
+    /// 並び替えの切り替え。変えたら先頭から読み直す (Web 版と同じ)。
     private func changeSortOrder(_ order: String) {
         guard !isLoading, order != sortOrder else { return }
         sortOrder = order
@@ -1480,10 +1578,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
 
     /// フィルタや並び順を変えたあとの共通の手続き。
-    /// ボタンの見た目とメニューを作り直し、状態を保存して、1ページ目から読み直す。
+    /// ボタンの見た目とメニューを作り直し、状態を保存して、先頭から読み直す。
     private func reloadFromFirstPage() {
-        // ページ送り以外の読み直しでは、ページ送りの位置の控えは使わない。
-        pagerPositionAnchor = nil
         if isSelectionMode { exitSelectionMode() }
         updateFilterButtonAppearance()
         filteredPrograms = []
@@ -1492,9 +1588,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         hasCollectedAllPrograms = false
         collectedSearchQuery = nil
         total = 0
-        pendingRestorePage = nil
-        saveViewState(page: 1)
-        loadPage(1)
+        saveViewState()
+        loadInitial()
     }
 
     /// フィルタボタンの見た目とメニューを、いまの状態に合わせる。
@@ -1572,10 +1667,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 検索の言葉が変わったあとの共通の手続き。読み直しやフィルタの
     /// 変更と同じく、選択中なら終える。全件の控え (通常の一覧の
     /// 全件) が使えるときは通信せず手元で絞り直し、無いときは
-    /// 1ページ目から読み直す。
+    /// 先頭から読み直す。
     private func applySearchChange() {
-        // ページ送り以外の読み直しでは、ページ送りの位置の控えは使わない。
-        pagerPositionAnchor = nil
         // 間引きの予約が残っていたら取り消す (閉じる操作などから
         // 直接呼ばれたときに、あとから二重に反映しないため)。
         searchDebounceWorkItem?.cancel()
@@ -1583,7 +1676,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // シリーズの検索は、録画の検索と並行して行う。
         updateSearchSeries()
         if isSelectionMode { exitSelectionMode() }
-        pendingRestorePage = nil
         guard !isLoading else {
             pendingSearchReload = true
             return
@@ -1593,14 +1685,15 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                 matchesFilters($0) && matchesSearch($0)
             }
             total = filteredPrograms.count
-            currentPage = 1
-            showFilteredPage()
-            updatePagination()
+            usesFilteredReveal = true
+            // 先頭の刻みだけをまず出す。続きは末尾近くで読み足す。
+            programs = Array(filteredPrograms.prefix(Self.pageSize))
+            applyLoadedContent()
         } else {
             hasCollectedAllPrograms = false
             allCollectedPrograms = []
             collectedSearchQuery = nil
-            loadPage(1)
+            loadInitial()
         }
     }
 
@@ -1672,23 +1765,18 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
 
     // MARK: - 表示状態の保存と復元
 
-    /// 表示状態 (ページ・並び順・両フィルタ) を端末ローカルに保存する。
+    /// 表示状態 (並び順・両フィルタ・表示の切り替え) とスクロール
+    /// 位置を端末ローカルに保存する。
     /// Web 版も端末ローカル保存で、開くたびに復元する。
     private func saveViewState() {
-        saveViewState(page: currentPage)
-    }
-
-    private func saveViewState(page: Int) {
         var state: [String: Any] = [
-            "page": page,
             "order": sortOrder,
             "unwatched_only": unwatchedOnly,
             "protected_only": protectedOnly,
             "display_grid": isGridMode,
         ]
-        // スクロール位置は、そのページで取れた目印があるときだけ
-        // 一緒に保存する (別のページの目印を持ち越さないため)。
-        if let markerID = scrollMarkerProgramID, scrollMarkerPage == page {
+        // スクロール位置は、目印が取れているときだけ一緒に保存する。
+        if let markerID = scrollMarkerProgramID {
             state["scroll_program_id"] = markerID
             state["scroll_offset"] = Double(scrollMarkerOffset)
             state["scroll_top"] = Double(scrollFallbackTop)
@@ -1696,7 +1784,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         UserDefaults.standard.set(state, forKey: Self.viewStateKey)
     }
 
-    /// 保存しておいた表示状態を読み戻す。最初の読み込みは、保存ページから始める。
+    /// 保存しておいた表示状態を読み戻す。
     /// スクロール位置 (目印の録画とずれ、ピクセルの控え) も読み戻し、
     /// 最初の読み込みの後に条件が一致すれば戻す (Web 版と同じ)。
     /// アプリは再生画面から戻っても一覧を作り直さないため、戻す場面は
@@ -1710,15 +1798,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         // 録画の保護がオフでは、保護中のみフィルタは無いものとして扱う。
         protectedOnly = AppEdition.protectionEnabled && (state["protected_only"] as? Bool ?? false)
         isGridMode = state["display_grid"] as? Bool ?? false
-        if let page = state["page"] as? Int, page > 1 {
-            pendingRestorePage = page
-        }
         if let markerID = state["scroll_program_id"] as? Int {
             pendingScrollRestore = (
                 programID: markerID,
                 offset: CGFloat((state["scroll_offset"] as? NSNumber)?.doubleValue ?? 0),
                 fallbackTop: CGFloat((state["scroll_top"] as? NSNumber)?.doubleValue ?? 0),
-                page: state["page"] as? Int ?? 1,
                 order: sortOrder,
                 unwatchedOnly: unwatchedOnly,
                 protectedOnly: protectedOnly)
@@ -1739,7 +1823,6 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                 ?? collectionView.contentOffset.y
             scrollMarkerProgramID = programs[first.item].id
             scrollMarkerOffset = collectionView.contentOffset.y - rowTop
-            scrollMarkerPage = currentPage
             scrollFallbackTop = collectionView.contentOffset.y
             return
         }
@@ -1749,13 +1832,17 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         let rowTop = tableView.rectForRow(at: first).origin.y
         scrollMarkerProgramID = programs[first.row].id
         scrollMarkerOffset = tableView.contentOffset.y - rowTop
-        scrollMarkerPage = currentPage
         scrollFallbackTop = tableView.contentOffset.y
     }
 
     /// スクロールに合わせて目印を取り直して保存する (間引きつき)。
     /// 読み込み中と復元の合わせ直し中は保存しない。
+    /// 末尾近くまで来たら、次の刻みの読み足しも判定する (保存の
+    /// 間引きとは別に、毎回判定する)。
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView === activeScrollView {
+            loadMoreIfNeeded()
+        }
         guard scrollView === tableView || scrollView === collectionView,
               scrollSaveEnabled, !isScrollRestoring else { return }
         let now = Date().timeIntervalSince1970
@@ -1775,7 +1862,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
 
     /// 最初の読み込みの後、保存しておいたスクロール位置へ戻す。
-    /// ページ・並び順・絞り込みが保存時点と一致するときだけ戻し、
+    /// 並び順・絞り込みが保存時点と一致するときだけ戻し、
     /// サムネイルの高さが落ち着くまで約1.5秒の間、少しずつ
     /// 合わせ直す (Web 版と同じ)。目印の録画が見つからなければ
     /// ピクセルの控えで戻す。
@@ -1783,7 +1870,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         scrollSaveEnabled = true
         guard let pending = pendingScrollRestore else { return }
         pendingScrollRestore = nil
-        guard pending.page == currentPage, pending.order == sortOrder,
+        guard pending.order == sortOrder,
               pending.unwatchedOnly == unwatchedOnly,
               pending.protectedOnly == protectedOnly else { return }
         isScrollRestoring = true
@@ -1809,7 +1896,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 無ければピクセルの控え。どちらも収まる範囲に丸める)。
     private func applyScrollRestore(
         _ pending: (programID: Int, offset: CGFloat, fallbackTop: CGFloat,
-                    page: Int, order: String, unwatchedOnly: Bool, protectedOnly: Bool)
+                    order: String, unwatchedOnly: Bool, protectedOnly: Bool)
     ) {
         var target: CGFloat?
         if let row = programs.firstIndex(where: { $0.id == pending.programID }) {
@@ -2126,7 +2213,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// (なぞって選択。ゴミ箱と同じ作り)。指の下にある行と、
     /// なぞり始めの行の間の範囲をまとめて選択／解除する。逆向きに
     /// 戻れば、範囲から外れた分はなぞる前の状態へ戻る。
-    /// 範囲は表示中のページの中だけ。
+    /// 範囲は読み込み済みの分の中だけ。
     ///
     /// なぞっている間、一覧自体のスクロール (指に付いて動く動き) は
     /// 止める。以前は一覧のスクロールに相乗りしていたため、指を動かすと
@@ -2713,7 +2800,8 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         bulkClearButton.alpha = bulkClearButton.isEnabled ? 1 : 0.5
     }
 
-    /// 表示中のページの録画をすべて選択に加える。
+    /// 読み込み済みの録画をすべて選択に加える (まだ読み込んでいない
+    /// 分は対象にならない)。
     @objc private func selectAllItems() {
         guard !isBulkRunning else { return }
         for program in programs {
@@ -4733,12 +4821,12 @@ extension VideoListViewController: UICollectionViewDataSource, UICollectionViewD
         let wrapper = collectionView.dequeueReusableSupplementaryView(
             ofKind: kind, withReuseIdentifier: CollectionHostView.reuseID,
             for: indexPath) as! CollectionHostView
-        // 先頭まわり一式と下のページ送りは、テーブルと共用の部品が
+        // 先頭まわり一式と末尾の読み足し表示は、テーブルと共用の部品が
         // 1つずつしかない。こちらへ載せるのは、グリッドが表示中の
         // ときだけにする。一覧表示中 (コレクションは隠れている) に
         // 載せ替えると、隠れている側の組み直しのたびに部品が
         // テーブル側から奪われてしまい、一覧の先頭が中身のない
-        // 空きになり、下のページ送りも消える。表示中でないときは
+        // 空きになる。表示中でないときは
         // 空の入れ物のままにして、部品には触らない。
         if kind == UICollectionView.elementKindSectionHeader {
             guard isGridMode else {
@@ -4754,11 +4842,16 @@ extension VideoListViewController: UICollectionViewDataSource, UICollectionViewD
                 parts.append((offlineNoticeView, 34))
             }
             wrapper.host(parts, width: collectionView.bounds.width)
-        } else if isGridMode, let footer = bottomPaginationFooter {
-            // 下のページ送り (テーブルと共用の部品) を載せる。
-            wrapper.host(
-                [(footer, PaginationView.preferredHeight + Self.paginationFooterTopMargin)],
-                width: collectionView.bounds.width)
+        } else if isGridMode {
+            // 末尾の読み足し表示 (テーブルと共用の部品) を載せる。
+            // 読み足していないときは高さが無いため、部品は載せない。
+            if isLoadingMore {
+                wrapper.host(
+                    [(loadMoreFooterView, Self.loadMoreFooterHeight)],
+                    width: collectionView.bounds.width)
+            } else {
+                wrapper.host([], width: collectionView.bounds.width)
+            }
         } else {
             wrapper.host([], width: collectionView.bounds.width)
         }
@@ -4818,12 +4911,13 @@ extension VideoListViewController: UICollectionViewDataSource, UICollectionViewD
         layout collectionViewLayout: UICollectionViewLayout,
         referenceSizeForFooterInSection section: Int
     ) -> CGSize {
-        // 下のページ送りは最後の区切りの末尾にだけ付ける。
+        // 末尾の読み足し表示は最後の区切りの末尾にだけ付け、
+        // 読み足しているときだけ高さを持つ。
         let lastSection = (showsSearchSeriesSection ? 2 : 1) - 1
         guard section == lastSection else { return .zero }
         return CGSize(
             width: 0,
-            height: PaginationView.preferredHeight + Self.paginationFooterTopMargin)
+            height: isLoadingMore ? Self.loadMoreFooterHeight : 0)
     }
 }
 
