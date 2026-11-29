@@ -112,9 +112,11 @@ final class DragSelectionPanGestureRecognizer: UIPanGestureRecognizer {
 ///   ドラッグが なぞり選択優先になり、眺めるためのスクロールは
 ///   行でない場所からのドラッグで行う。
 /// - 一覧の先頭に保持期間の説明を出し (一覧と一緒にスクロール
-///   する)、各カードには録画一覧と同じカード部品 (VideoCell) に
+///   する)、各行はマイリスト等と同じ細い行 (CompactVideoCell) で、
 ///   「あと○日で完全に削除されます」の行と、「復元する」
-///   「完全に削除」のボタンの行を足して出す。
+///   「完全に削除」のボタンの行を足して出す。表示はこの細い行
+///   だけにそろえてあり、一覧／グリッドの切り替えは無い
+///   (2026-11-30 のユーザーの決定)。
 /// - 操作ボタンは Web 版と同じく管理者だけに出す (一覧自体は
 ///   ログインしていれば見られる)。
 /// - 完全削除は取り返しがつかないため、Web 版と同じ手順で
@@ -156,8 +158,8 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     private let headingBar = UIView()
     /// 並び替えのボタン (見出しの右。Web 版のプルダウンに相当)。
     private let sortButton = RippleButton()
-    /// ボタンの行 (見出し帯の下)。左に「選択する」のピル、右端に
-    /// 一覧／グリッドの切り替えを置く (録画一覧のボタンの行と同じ並び)。
+    /// ボタンの行 (見出し帯の下)。左に「選択する」のピルを置く。
+    /// 表示は細い行だけにそろえたため、切り替えは置かない。
     private let selectRowView = UIView()
     private let selectButton = RippleButton()
     private var selectRowHeightConstraint: NSLayoutConstraint?
@@ -172,22 +174,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 幅が変わったら合わせ直すために持つ。
     private var noteHeaderWidth: CGFloat = 0
     private let tableView = UITableView(frame: .zero, style: .plain)
-    /// グリッド表示 (2列) のコレクション。一覧と中身・並び・選択を
-    /// 共用し、表示だけを切り替える。
-    private let gridLayout = UICollectionViewFlowLayout()
-    private lazy var collectionView = UICollectionView(
-        frame: .zero, collectionViewLayout: gridLayout)
-    /// グリッド表示かどうか。画面ごとに端末へ覚える
-    /// (録画一覧のフィルタと同じ流儀)。
-    private var isGridMode = UserDefaults.standard.bool(
-        forKey: "Televa.Trash.DisplayGrid")
-    /// グリッドの組み直しに使ったコレクションの幅。幅が変わったら
-    /// (回転など) 列幅を決め直すために持つ。
-    private var lastGridLayoutWidth: CGFloat = 0
-    /// 一覧／グリッドの切り替えボタン (ボタンの行の右端)。
-    private let displayToggleButton = RippleButton()
-    /// 説明文の入れ物の高さ (一覧の幅に合わせた値)。グリッドでは
-    /// コレクションの先頭の高さとして使う。
+    /// 説明文の入れ物の高さ (一覧の幅に合わせた値)。
     private var noteHeaderHeight: CGFloat = 0
     private let refreshControl = UIRefreshControl()
     private let statusLabel = UILabel()
@@ -233,12 +220,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 一覧の位置が跳ぶこともない。行でない場所からのタッチは
     /// 受け口に渡さない (shouldReceive)。
     private let dragSelectionGesture = DragSelectionPanGestureRecognizer()
-    /// グリッド表示側のなぞり選択の受け口。判定は一覧側と共用
-    /// (止まってから動かす形のため、列をまたぐ横のなぞりも
-    /// 同じに始まる)。受け口以外は一覧側と共用し、処理は
-    /// handleDragSelection で出し分ける。
-    private let gridDragSelectionGesture = DragSelectionPanGestureRecognizer()
-    /// いま なぞり選択を受けている受け口 (一覧側かグリッド側か)。
+    /// いま なぞり選択を受けている受け口。
     /// 端での自動スクロールが、指の位置を取り直すときに使う。
     private weak var dragGestureInProgress: DragSelectionPanGestureRecognizer?
     /// この指の動きをなぞり選択として取り込んだかどうか。
@@ -316,7 +298,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
 
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.register(VideoCell.self, forCellReuseIdentifier: VideoCell.reuseID)
+        tableView.register(CompactVideoCell.self, forCellReuseIdentifier: CompactVideoCell.reuseID)
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 125
         tableView.backgroundColor = AppPalette.background
@@ -340,40 +322,6 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         tableView.panGestureRecognizer.require(toFail: dragSelectionGesture)
         view.addSubview(tableView)
 
-        // グリッド表示 (2列)。録画一覧と同じ組み方で、セルは
-        // 録画一覧と共用のグリッド用セルを使う。なぞり選択は
-        // グリッドでも使える (下の受け口の配線を参照)。
-        gridLayout.minimumInteritemSpacing = 12
-        gridLayout.minimumLineSpacing = 12
-        // 左右の余白 (8) と行の間隔 (12) は、一覧表示のカードと
-        // そろえる (録画一覧と同じ)。
-        gridLayout.sectionInset = UIEdgeInsets(top: 12, left: 8, bottom: 12, right: 8)
-        collectionView.dataSource = self
-        collectionView.delegate = self
-        collectionView.register(
-            VideoGridCell.self, forCellWithReuseIdentifier: VideoGridCell.reuseID)
-        collectionView.register(
-            CollectionHostView.self,
-            forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
-            withReuseIdentifier: CollectionHostView.reuseID)
-        collectionView.backgroundColor = AppPalette.background
-        collectionView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 10, right: 0)
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-        collectionView.isHidden = true
-        view.addSubview(collectionView)
-        // グリッド表示でも なぞって連続で選べるよう、グリッド側にも
-        // なぞり選択の受け口を付ける (録画一覧と同じ作り)。判定は
-        // 一覧側と共用。選択中だけ有効にし、それ以外
-        // ではグリッドのスクロールに触れない。グリッドの
-        // スクロールは、受け口が失敗するまで始めない (一覧側と同じ)。
-        gridDragSelectionGesture.addTarget(
-            self, action: #selector(handleDragSelection(_:)))
-        gridDragSelectionGesture.delegate = self
-        gridDragSelectionGesture.isEnabled = false
-        collectionView.addGestureRecognizer(gridDragSelectionGesture)
-        collectionView.panGestureRecognizer.require(
-            toFail: gridDragSelectionGesture)
-
         statusLabel.textAlignment = .center
         statusLabel.textColor = AppPalette.secondaryText
         statusLabel.numberOfLines = 0
@@ -385,27 +333,15 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            collectionView.topAnchor.constraint(equalTo: selectRowView.bottomAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             statusLabel.centerXAnchor.constraint(equalTo: tableView.centerXAnchor),
             statusLabel.centerYAnchor.constraint(equalTo: tableView.centerYAnchor),
             statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
             statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
         ])
-        // 端末に覚えてある表示 (一覧／グリッド) を反映する。
-        applyDisplayMode()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // グリッドの列幅はコレクションの幅から決まるため、幅が
-        // 変わったら (回転など) 組み直す。
-        if collectionView.bounds.width != lastGridLayoutWidth {
-            lastGridLayoutWidth = collectionView.bounds.width
-            gridLayout.invalidateLayout()
-        }
         // 一覧の幅が変わったら、説明文の入れ物の高さを合わせ直す。
         if tableView.bounds.width != noteHeaderWidth {
             layoutNoteHeader()
@@ -415,13 +351,10 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 説明文を一覧の先頭 (一緒にスクロールする側) へ載せる。
     /// 文が変わったときと、一覧の幅が変わったときに呼ぶ。
     /// 文が無いときは高さを 0 にして、先頭を詰める。
-    /// グリッド表示のときは、コレクションの先頭に載せるため、
-    /// テーブル側からは外し、高さだけを覚えておく。
     private func layoutNoteHeader() {
         let width = tableView.bounds.width
         guard width > 0 else { return }
         noteHeaderWidth = width
-        let oldHeight = noteHeaderHeight
         if (noteLabel.text ?? "").isEmpty {
             noteContainerView.frame = CGRect(x: 0, y: 0, width: width, height: 0)
             noteHeaderHeight = 0
@@ -435,10 +368,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
                 x: 0, y: 0, width: width, height: size.height)
             noteHeaderHeight = size.height
         }
-        tableView.tableHeaderView = isGridMode ? nil : noteContainerView
-        if isGridMode, oldHeight != noteHeaderHeight {
-            gridLayout.invalidateLayout()
-        }
+        tableView.tableHeaderView = noteContainerView
     }
 
     /// 見出し帯 (設定まわりの画面・視聴履歴と同じ形)。
@@ -514,23 +444,13 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         })
     }
 
-    /// 「選択する」のピルと、一覧／グリッドの切り替えの行を作る。
+    /// 「選択する」のピルの行を作る。
     /// 行自体はゴミ箱が空でないときだけ出し、「選択する」のピルは
     /// その中でも管理者のときだけ出す (出し分けは
     /// updateControlsVisibility)。
     private func buildSelectRow() {
         selectRowView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(selectRowView)
-        // 一覧／グリッドの切り替えは行の右端に置く (録画一覧と同じ)。
-        displayToggleButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
-        displayToggleButton.layer.cornerRadius = 14
-        displayToggleButton.layer.borderWidth = 1
-        displayToggleButton.layer.borderColor = AppPalette.fieldBorder.cgColor
-        displayToggleButton.addTarget(self, action: #selector(toggleDisplayMode), for: .touchUpInside)
-        // 録画一覧と同じく、自動テスト用の固定の識別子を付ける。
-        displayToggleButton.accessibilityIdentifier = "displayToggleButton"
-        displayToggleButton.translatesAutoresizingMaskIntoConstraints = false
-        selectRowView.addSubview(displayToggleButton)
         selectButton.setTitle("選択する", for: .normal)
         selectButton.setTitleColor(AppPalette.text, for: .normal)
         selectButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
@@ -542,9 +462,6 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         selectButton.translatesAutoresizingMaskIntoConstraints = false
         selectRowView.addSubview(selectButton)
         selectRowHeightConstraint = selectRowView.heightAnchor.constraint(equalToConstant: 0)
-        // 左右のボタンは高さ (28) と角の丸み (14) をそろえる。
-        // 中身 (絵と文字) の大きさで高さが決まると、同じ行でも
-        // 上下の空きが左右で違って見えるため。
         NSLayoutConstraint.activate([
             selectRowView.topAnchor.constraint(equalTo: headingBar.bottomAnchor),
             selectRowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -553,14 +470,6 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             selectButton.leadingAnchor.constraint(equalTo: selectRowView.leadingAnchor, constant: 16),
             selectButton.centerYAnchor.constraint(equalTo: selectRowView.centerYAnchor),
             selectButton.heightAnchor.constraint(equalToConstant: 28),
-            displayToggleButton.trailingAnchor.constraint(equalTo: selectRowView.trailingAnchor, constant: -16),
-            displayToggleButton.centerYAnchor.constraint(equalTo: selectRowView.centerYAnchor),
-            displayToggleButton.heightAnchor.constraint(equalToConstant: 28),
-            // 幅は録画一覧と同じ 44 に固定する。絵だけのボタンを
-            // 中身の大きさ任せにすると、幅が足りないときに潰れる。
-            displayToggleButton.widthAnchor.constraint(equalToConstant: 44),
-            // 「選択する」と重ならないための下限。
-            displayToggleButton.leadingAnchor.constraint(greaterThanOrEqualTo: selectButton.trailingAnchor, constant: 8),
         ])
         selectRowView.isHidden = true
     }
@@ -816,7 +725,6 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         }
         // 選択中は、操作帯の分だけ一覧の下に余白を空ける (Web 版と同じ)。
         tableView.contentInset.bottom = isSelectionMode ? Self.bulkBarHeight + 10 : 10
-        collectionView.contentInset.bottom = isSelectionMode ? Self.bulkBarHeight + 10 : 10
         updateBulkBar()
     }
 
@@ -841,15 +749,12 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: VideoCell.reuseID, for: indexPath) as! VideoCell
+        let cell = tableView.dequeueReusableCell(withIdentifier: CompactVideoCell.reuseID, for: indexPath) as! CompactVideoCell
         let item = displayItems[indexPath.row]
         cell.configure(with: item.program)
-        // 一覧全体で1枚の面にする (Web 版の組み方)。
-        cell.configureGroupPosition(
-            VideoCell.groupPosition(row: indexPath.row, count: displayItems.count))
         cell.configureTrash(
             notice: "あと \(item.remainingDays) 日で完全に削除されます",
-            // 選択中はカードごとのボタンを隠す (Web 版と同じ)。
+            // 選択中は行ごとのボタンを隠す (Web 版と同じ)。
             showsActions: isAdminUser && !isSelectionMode,
             onRestore: { [weak self] in self?.restore(item: item) },
             onDelete: { [weak self] in self?.confirmDelete(item: item) }
@@ -877,8 +782,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         toggleSelection(atRow: indexPath.row)
     }
 
-    /// 選択中に項目を選んだときの付け外し (一覧・グリッド共用)。
-    /// 表示中の両方のセルの印を合わせる。
+    /// 選択中に項目を選んだときの付け外し。
     private func toggleSelection(atRow row: Int) {
         guard isSelectionMode, displayItems.indices.contains(row) else { return }
         let id = displayItems[row].program.id
@@ -889,11 +793,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         }
         let selected = selectedIDs.contains(id)
         if let cell = tableView.cellForRow(
-            at: IndexPath(row: row, section: 0)) as? VideoCell {
-            cell.configureSelection(active: true, selected: selected)
-        }
-        if let cell = collectionView.cellForItem(
-            at: IndexPath(item: row, section: 0)) as? VideoGridCell {
+            at: IndexPath(row: row, section: 0)) as? CompactVideoCell {
             cell.configureSelection(active: true, selected: selected)
         }
         updateBulkBar()
@@ -919,7 +819,6 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 選択中に眺めるためのスクロールは、行でない場所からの
     /// ドラッグと、この端での自動スクロールで行う。
     @objc private func handleDragSelection(_ gesture: DragSelectionPanGestureRecognizer) {
-        // 受け口が付いている側 (一覧かグリッドか) で処理を出し分ける。
         guard let scrollView = gesture.view as? UIScrollView else { return }
         switch gesture.state {
         case .began:
@@ -962,7 +861,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         }
     }
 
-    /// なぞり選択を終える。一覧とグリッドのスクロールと、引っ張って
+    /// なぞり選択を終える。一覧のスクロールと、引っ張って
     /// 更新を元に戻し、途中の控えを片付ける。
     private func finishDragSelection() {
         dragScrollLink?.invalidate()
@@ -975,7 +874,6 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         dragFingerPoint = nil
         dragAutoScrollDirection = 0
         tableView.isScrollEnabled = true
-        collectionView.isScrollEnabled = true
         refreshControl.isEnabled = true
         bulkBar.isUserInteractionEnabled = true
     }
@@ -991,7 +889,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         false
     }
 
-    /// なぞり選択の受け口に渡すのは、項目の行 (グリッドではカード)
+    /// なぞり選択の受け口に渡すのは、項目の行
     /// の上から始めたタッチだけにする。見出しなど項目でない場所
     /// から始めたタッチは受け口に渡さないので、選択中でもそちらは
     /// そのままスクロールになる。
@@ -1002,10 +900,6 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         if gestureRecognizer === dragSelectionGesture {
             return tableView.indexPathForRow(
                 at: touch.location(in: tableView)) != nil
-        }
-        if gestureRecognizer === gridDragSelectionGesture {
-            return collectionView.indexPathForItem(
-                at: touch.location(in: collectionView)) != nil
         }
         return true
     }
@@ -1045,7 +939,6 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 420pt、指が端の外側まで出ればその1.5倍まで速くなる。
     @objc private func stepDragAutoScroll(_ link: CADisplayLink) {
         guard dragAnchorRow != nil else { return }
-        // 流す先は、なぞっている側 (一覧かグリッドか)。
         guard let gesture = dragGestureInProgress,
               let scrollView = gesture.view as? UIScrollView else { return }
         // 指の位置は、刻みのたびに受け口から取り直す。指の動きの
@@ -1115,44 +1008,10 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         return point.y < firstRect.minY ? 0 : displayItems.count - 1
     }
 
-    /// 指の位置にある項目の番号 (表示の並び順)。受け口が付いている
-    /// 側に合わせて、一覧は dragRow、グリッドは dragGridItem で出す。
-    /// 座標は、それぞれのスクロール側の座標で渡す。
+    /// 指の位置にある項目の番号 (表示の並び順)。
+    /// 座標はスクロール側の座標で渡す。
     private func dragIndex(at point: CGPoint, in scrollView: UIScrollView) -> Int? {
-        if scrollView === collectionView {
-            return dragGridItem(at: point)
-        }
         return dragRow(at: point)
-    }
-
-    /// グリッド表示で、指の位置にある項目の番号。カードの上に
-    /// あればそのカード、列の間や行の間の隙間・上下の端の外側に
-    /// あるときは一番近いカードに寄せる (端までなぞったときに
-    /// 範囲が端まで届くように)。
-    private func dragGridItem(at point: CGPoint) -> Int? {
-        guard !displayItems.isEmpty else { return nil }
-        if let indexPath = collectionView.indexPathForItem(at: point) {
-            return indexPath.item
-        }
-        // 隙間の上では、一番近いカードに寄せる。距離はカードの
-        // 枠から外れた分だけで測る (枠の中は 0)。
-        var bestItem: Int?
-        var bestDistance = CGFloat.greatestFiniteMagnitude
-        for item in displayItems.indices {
-            guard let attributes = collectionView.layoutAttributesForItem(
-                at: IndexPath(item: item, section: 0)) else { continue }
-            let frame = attributes.frame
-            let dx = point.x < frame.minX ? frame.minX - point.x
-                : (point.x > frame.maxX ? point.x - frame.maxX : 0)
-            let dy = point.y < frame.minY ? frame.minY - point.y
-                : (point.y > frame.maxY ? point.y - frame.maxY : 0)
-            let distance = dx * dx + dy * dy
-            if distance < bestDistance {
-                bestDistance = distance
-                bestItem = item
-            }
-        }
-        return bestItem
     }
 
     /// なぞった範囲へ選択の状態を反映する。範囲に入った項目はなぞり
@@ -1179,11 +1038,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             }
             if let index = displayItems.firstIndex(where: { $0.program.id == id }) {
                 if let cell = tableView.cellForRow(
-                    at: IndexPath(row: index, section: 0)) as? VideoCell {
-                    cell.configureSelection(active: true, selected: target)
-                }
-                if let cell = collectionView.cellForItem(
-                    at: IndexPath(item: index, section: 0)) as? VideoGridCell {
+                    at: IndexPath(row: index, section: 0)) as? CompactVideoCell {
                     cell.configureSelection(active: true, selected: target)
                 }
             }
@@ -1207,7 +1062,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
                 return
             }
             self.logoCache.setObject(image, forKey: channelID as NSString)
-            if let cell = self.tableView.cellForRow(at: indexPath) as? VideoCell,
+            if let cell = self.tableView.cellForRow(at: indexPath) as? CompactVideoCell,
                self.displayItems.indices.contains(indexPath.row),
                self.displayItems[indexPath.row].program.channel?.id == channelID {
                 cell.setLogo(image)
@@ -1219,17 +1074,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 即座に出す。選択モードに入るなどでセルが作り直されても、控えの
     /// ある番組は仮の絵のままにならない。控えが無いときだけサーバーへ
     /// 取りに行く。
-    private func loadThumbnail(for program: RecordedProgram, into cell: VideoCell) {
-        if let cached = thumbnailCache.object(forKey: NSNumber(value: program.id)) {
-            cell.setThumbnail(cached)
-            return
-        }
-        fetchThumbnail(videoID: program.id, isRetry: false)
-    }
-
-    /// グリッドのセルへサムネイルを出す (一覧のセルと同じ手順。
-    /// 番組 ID の照合はセルの configure で済んでいる)。
-    private func loadThumbnail(for program: RecordedProgram, intoGridCell cell: VideoGridCell) {
+    private func loadThumbnail(for program: RecordedProgram, into cell: CompactVideoCell) {
         if let cached = thumbnailCache.object(forKey: NSNumber(value: program.id)) {
             cell.setThumbnail(cached)
             return
@@ -1279,17 +1124,10 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
 
     /// 取れたサムネイルを、いまその番組を表示しているセルへ出す。
     /// セルが使い回されて別の番組に変わっていたら出さない。
-    /// 一覧とグリッドの両方のセルへ出す (隠れている側はセルが
-    /// 無いので何も起きない)。
     private func applyThumbnail(_ image: UIImage, videoID: Int) {
         guard let row = thumbnailRow(videoID: videoID) else { return }
         if let cell = tableView.cellForRow(
-            at: IndexPath(row: row, section: 0)) as? VideoCell,
-           cell.thumbnailProgramID == videoID {
-            cell.setThumbnail(image)
-        }
-        if let cell = collectionView.cellForItem(
-            at: IndexPath(item: row, section: 0)) as? VideoGridCell,
+            at: IndexPath(row: row, section: 0)) as? CompactVideoCell,
            cell.thumbnailProgramID == videoID {
             cell.setThumbnail(image)
         }
@@ -1386,54 +1224,9 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         }
     }
 
-    // MARK: - 表示の切り替え (一覧／グリッド)
-
-    /// 切り替えボタンの見た目を、いまの表示に合わせる。
-    /// 絵はいまの表示の形にする (グリッド表示中はグリッドの絵、
-    /// 一覧表示中は一覧の絵)。切り替え先の絵を出すと、画面に
-    /// 出ている表示と逆に見えてしまうため (録画一覧と同じ)。
-    /// 説明文は操作の案内として、切り替え先を指す文のままにする。
-    private func updateDisplayToggleButton() {
-        let name = isGridMode ? "square.grid.2x2" : "list.bullet"
-        displayToggleButton.setImage(
-            UIImage(systemName: name,
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))?
-                .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal),
-            for: .normal)
-        displayToggleButton.accessibilityLabel = isGridMode
-            ? "一覧表示に切り替える" : "グリッド表示に切り替える"
-    }
-
-    @objc private func toggleDisplayMode() {
-        isGridMode.toggle()
-        UserDefaults.standard.set(isGridMode, forKey: "Televa.Trash.DisplayGrid")
-        applyDisplayMode()
-    }
-
-    /// 表示の切り替えを画面へ反映する。引っ張って更新は
-    /// いま見えている側へ付け替え、切り替えた先は先頭から出す。
-    private func applyDisplayMode() {
-        tableView.isHidden = isGridMode
-        collectionView.isHidden = !isGridMode
-        if isGridMode {
-            tableView.refreshControl = nil
-            collectionView.refreshControl = refreshControl
-        } else {
-            collectionView.refreshControl = nil
-            tableView.refreshControl = refreshControl
-        }
-        updateDisplayToggleButton()
-        layoutNoteHeader()
-        reloadContent()
-        let activeScrollView: UIScrollView = isGridMode ? collectionView : tableView
-        activeScrollView.setContentOffset(.zero, animated: false)
-    }
-
-    /// 一覧とグリッドの両方を読み直す (隠れている側も合わせておき、
-    /// 切り替えたときに古い表示が残らないようにする)。
+    /// 一覧を読み直す。
     private func reloadContent() {
         tableView.reloadData()
-        collectionView.reloadData()
     }
 
     // MARK: - 複数選択とまとめて操作
@@ -1446,11 +1239,8 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             exitSelectionMode()
         } else {
             isSelectionMode = true
-            // なぞり選択の受け口は、選択中だけ有効にする
-            // (一覧側とグリッド側の両方。隠れている側はタッチが
-            // 来ないため、両方有効でも競合しない)。
+            // なぞり選択の受け口は、選択中だけ有効にする。
             dragSelectionGesture.isEnabled = true
-            gridDragSelectionGesture.isEnabled = true
             selectButton.setTitle("選択を終える", for: .normal)
             updateControlsVisibility()
             reloadContent()
@@ -1461,7 +1251,6 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     private func exitSelectionMode() {
         isSelectionMode = false
         dragSelectionGesture.isEnabled = false
-        gridDragSelectionGesture.isEnabled = false
         finishDragSelection()
         selectedIDs = []
         selectButton.setTitle("選択する", for: .normal)
@@ -1621,91 +1410,5 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)
-    }
-}
-
-// MARK: - グリッド表示 (コレクション)
-
-extension TrashViewController: UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        displayItems.count
-    }
-
-    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(
-            withReuseIdentifier: VideoGridCell.reuseID, for: indexPath) as! VideoGridCell
-        let item = displayItems[indexPath.item]
-        cell.configure(with: item.program)
-        cell.configureTrash(
-            notice: "あと \(item.remainingDays) 日で完全に削除されます",
-            // 選択中はカードごとのボタンを隠す (一覧と同じ)。
-            showsActions: isAdminUser && !isSelectionMode,
-            onRestore: { [weak self] in self?.restore(item: item) },
-            onDelete: { [weak self] in self?.confirmDelete(item: item) }
-        )
-        cell.configureSelection(
-            active: isSelectionMode,
-            selected: selectedIDs.contains(item.program.id))
-        loadThumbnail(for: item.program, intoGridCell: cell)
-        return cell
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        viewForSupplementaryElementOfKind kind: String,
-        at indexPath: IndexPath
-    ) -> UICollectionReusableView {
-        let wrapper = collectionView.dequeueReusableSupplementaryView(
-            ofKind: kind, withReuseIdentifier: CollectionHostView.reuseID,
-            for: indexPath) as! CollectionHostView
-        // 先頭には説明文 (一覧と共用の入れ物) を載せる。共用の
-        // 入れ物は1つしかないため、こちらへ載せるのはグリッドが
-        // 表示中のときだけにする。一覧表示中 (コレクションは
-        // 隠れている) に載せ替えると、隠れている側の組み直しの
-        // たびに入れ物がテーブルの先頭から奪われてしまい、
-        // 一覧で説明文が消える。表示中でないときは空の入れ物の
-        // ままにして、入れ物には触らない。
-        guard kind == UICollectionView.elementKindSectionHeader, isGridMode else {
-            wrapper.host([], width: collectionView.bounds.width)
-            return wrapper
-        }
-        wrapper.host(
-            [(noteContainerView, noteHeaderHeight)],
-            width: collectionView.bounds.width)
-        return wrapper
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        // 一覧と同じく、選択中の付け外しだけ (再生画面へは移らない)。
-        toggleSelection(atRow: indexPath.item)
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        layout collectionViewLayout: UICollectionViewLayout,
-        sizeForItemAt indexPath: IndexPath
-    ) -> CGSize {
-        // 幅は、コレクションの実際の幅から、レイアウトの左右の
-        // 余白と列の間隔を引いて決める。余白と間隔はレイアウト
-        // 側の値をそのまま使う (録画一覧と同じ決め方)。
-        let contentWidth = max(
-            0,
-            collectionView.bounds.width
-                - gridLayout.sectionInset.left - gridLayout.sectionInset.right)
-        let itemWidth = max(
-            0, floor((contentWidth - gridLayout.minimumInteritemSpacing) / 2))
-        return CGSize(
-            width: itemWidth,
-            height: VideoGridCell.height(
-                forWidth: itemWidth, showsNotice: true,
-                showsActions: isAdminUser && !isSelectionMode))
-    }
-
-    func collectionView(
-        _ collectionView: UICollectionView,
-        layout collectionViewLayout: UICollectionViewLayout,
-        referenceSizeForHeaderInSection section: Int
-    ) -> CGSize {
-        CGSize(width: 0, height: noteHeaderHeight)
     }
 }
