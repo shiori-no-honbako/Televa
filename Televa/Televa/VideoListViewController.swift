@@ -4970,6 +4970,10 @@ final class CompactVideoCell: UITableViewCell {
     private var durationBadgeTrailingConstraint: NSLayoutConstraint?
     private var cardMenuProvider: (() -> UIMenu?)?
     private var onMylistButtonTap: (() -> Void)?
+    /// 右端のボタンが「削除の絵 (ゴミ箱の印)」で出ているかどうか。
+    /// 横滑りの帯が開くときに、帯の印と2つ並ばないよう消す対象を
+    /// 決めるために覚える (プラスの絵などのときは消さない)。
+    private var mylistButtonShowsDeleteIcon = false
     private var progressDuration: Double = 0
     private var progressFallbackRatio: Double?
     // ゴミ箱用の要素 (ゴミ箱の画面だけが出す。他の画面では
@@ -5336,6 +5340,9 @@ final class CompactVideoCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         cleanupSwipeDeleteBand()
+        // 印の種類の控えは、片付け (透明度の復帰) が前の設定で
+        // 決まるよう、cleanupSwipeDeleteBand の後に戻す。
+        mylistButtonShowsDeleteIcon = false
         thumbnailProgramID = nil
         thumbnailView.image = nil
         logoView.image = nil
@@ -5514,18 +5521,21 @@ final class CompactVideoCell: UITableViewCell {
     ) {
         onMylistButtonTap = onTap
         guard let style else {
+            mylistButtonShowsDeleteIcon = false
             mylistButton.isHidden = true
             return
         }
         mylistButton.isHidden = false
         switch style {
         case .toggle:
+            mylistButtonShowsDeleteIcon = false
             mylistButton.setImage(
                 inMylist ? Self.mylistCheckImage : Self.mylistPlusImage, for: .normal)
             mylistButton.tintColor = inMylist ? AppPalette.accent : AppPalette.metaText
             mylistButton.accessibilityLabel = inMylist
                 ? "マイリストから削除する" : "マイリストに追加する"
         case .remove(let label):
+            mylistButtonShowsDeleteIcon = true
             mylistButton.setImage(Self.mylistTrashImage, for: .normal)
             mylistButton.tintColor = AppPalette.metaText
             mylistButton.accessibilityLabel = label
@@ -5589,4 +5599,11 @@ extension CompactVideoCell: SwipeDeleteBandCell {
     var swipeBandSuperview: UIView { contentView }
     var swipeBandFrame: CGRect { contentView.bounds }
     var swipeBandCornerRadius: CGFloat { 0 }
+    // 右端のボタンが削除の絵 (ゴミ箱の印) のときだけ、帯が開く
+    // につれて消す (帯の印と2つ並ばないように)。ボタンの無い
+    // 画面 (オフライン動画・録画一覧の細い行) と、プラスの絵
+    // などのときは対象にしない。
+    var swipeBandFadeOutViews: [UIView] {
+        mylistButtonShowsDeleteIcon ? [mylistButton] : []
+    }
 }
