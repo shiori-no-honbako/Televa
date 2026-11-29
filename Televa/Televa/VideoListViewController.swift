@@ -4580,7 +4580,18 @@ extension VideoListViewController: UICollectionViewDataSource, UICollectionViewD
         let wrapper = collectionView.dequeueReusableSupplementaryView(
             ofKind: kind, withReuseIdentifier: CollectionHostView.reuseID,
             for: indexPath) as! CollectionHostView
+        // 先頭まわり一式と下のページ送りは、テーブルと共用の部品が
+        // 1つずつしかない。こちらへ載せるのは、グリッドが表示中の
+        // ときだけにする。一覧表示中 (コレクションは隠れている) に
+        // 載せ替えると、隠れている側の組み直しのたびに部品が
+        // テーブル側から奪われてしまい、一覧の先頭が中身のない
+        // 空きになり、下のページ送りも消える。表示中でないときは
+        // 空の入れ物のままにして、部品には触らない。
         if kind == UICollectionView.elementKindSectionHeader {
+            guard isGridMode else {
+                wrapper.host([], width: collectionView.bounds.width)
+                return wrapper
+            }
             // 先頭まわり一式を載せる。幅はコレクションの幅で並び直す。
             layoutHeadContainer(width: collectionView.bounds.width)
             var parts: [(view: UIView, height: CGFloat)] = [
@@ -4590,11 +4601,13 @@ extension VideoListViewController: UICollectionViewDataSource, UICollectionViewD
                 parts.append((offlineNoticeView, 34))
             }
             wrapper.host(parts, width: collectionView.bounds.width)
-        } else if let footer = bottomPaginationFooter {
+        } else if isGridMode, let footer = bottomPaginationFooter {
             // 下のページ送り (テーブルと共用の部品) を載せる。
             wrapper.host(
                 [(footer, PaginationView.preferredHeight + Self.paginationFooterTopMargin)],
                 width: collectionView.bounds.width)
+        } else {
+            wrapper.host([], width: collectionView.bounds.width)
         }
         return wrapper
     }

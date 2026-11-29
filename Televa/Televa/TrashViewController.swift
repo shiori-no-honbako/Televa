@@ -1500,7 +1500,17 @@ extension TrashViewController: UICollectionViewDataSource, UICollectionViewDeleg
         let wrapper = collectionView.dequeueReusableSupplementaryView(
             ofKind: kind, withReuseIdentifier: CollectionHostView.reuseID,
             for: indexPath) as! CollectionHostView
-        // 先頭には説明文 (一覧と共用の入れ物) を載せる。
+        // 先頭には説明文 (一覧と共用の入れ物) を載せる。共用の
+        // 入れ物は1つしかないため、こちらへ載せるのはグリッドが
+        // 表示中のときだけにする。一覧表示中 (コレクションは
+        // 隠れている) に載せ替えると、隠れている側の組み直しの
+        // たびに入れ物がテーブルの先頭から奪われてしまい、
+        // 一覧で説明文が消える。表示中でないときは空の入れ物の
+        // ままにして、入れ物には触らない。
+        guard kind == UICollectionView.elementKindSectionHeader, isGridMode else {
+            wrapper.host([], width: collectionView.bounds.width)
+            return wrapper
+        }
         wrapper.host(
             [(noteContainerView, noteHeaderHeight)],
             width: collectionView.bounds.width)
