@@ -265,6 +265,12 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         isGridMode ? collectionView : tableView
     }
     private let refreshControl = UIRefreshControl()
+    /// グリッド表示用の引っ張って更新の部品。1つの部品を一覧と
+    /// グリッドの間で付け替えると、グリッド側では引っ張っても
+    /// 更新が始まらなくなることを、自動テストでの切り分けで
+    /// 確認した。そのため表示ごとに専用の部品を付けっぱなしに
+    /// する (1つの一覧に付けっぱなしの録画予約一覧は正常)。
+    private let gridRefreshControl = UIRefreshControl()
     private let statusLabel = UILabel()
 
     /// いま表示しているページの番組 (最大で pageSize 件)。
@@ -596,6 +602,12 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             withReuseIdentifier: CollectionHostView.reuseID)
         collectionView.backgroundColor = AppPalette.background
         collectionView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 10, right: 0)
+        // 引っ張って更新の部品は、グリッド専用のものを最初から
+        // 付けっぱなしにする (付け替えると更新が始まらなくなる
+        // ため。宣言側の注記を参照)。
+        gridRefreshControl.tintColor = AppPalette.accent
+        gridRefreshControl.addTarget(self, action: #selector(refresh), for: .valueChanged)
+        collectionView.refreshControl = gridRefreshControl
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.isHidden = true
         view.addSubview(collectionView)
@@ -851,14 +863,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         tableView.isHidden = isGridMode
         collectionView.isHidden = !isGridMode
         if isGridMode {
-            tableView.refreshControl = nil
-            collectionView.refreshControl = refreshControl
             tableView.removeGestureRecognizer(searchEdgePanGesture)
             collectionView.addGestureRecognizer(searchEdgePanGesture)
             tableView.tableFooterView = nil
         } else {
-            collectionView.refreshControl = nil
-            tableView.refreshControl = refreshControl
             collectionView.removeGestureRecognizer(searchEdgePanGesture)
             tableView.addGestureRecognizer(searchEdgePanGesture)
             tableView.tableFooterView = bottomPaginationFooter
@@ -1117,22 +1125,30 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         }
     }
 
+    /// 引っ張って更新の表示を止める。部品は一覧とグリッドで別々に
+    /// 持っているため、両方とも止める (どちらで引っ張られたかは
+    /// 問わない)。
+    private func endRefreshingAll() {
+        refreshControl.endRefreshing()
+        gridRefreshControl.endRefreshing()
+    }
+
     @objc private func refresh() {
         // なぞり選択の最中は読み直さない (並びが入れ替わると
         // 選択の範囲が崩れるため)。更新の表示だけ止めて戻る。
         guard !isDragSelecting else {
-            refreshControl.endRefreshing()
+            endRefreshingAll()
             return
         }
         // まとめて操作の実行中も読み直さない (実行中の処理が使って
         // いる一覧の中身が入れ替わり、表示や件数が食い違うため)。
         guard !isBulkRunning else {
-            refreshControl.endRefreshing()
+            endRefreshingAll()
             return
         }
         // 読み込み中なら二重に始めない (更新中の表示だけ止めて戻る)。
         guard !isLoading else {
-            refreshControl.endRefreshing()
+            endRefreshingAll()
             return
         }
         // ページ送り以外の読み直しでは、ページ送りの位置の控えは
@@ -1186,7 +1202,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             statusLabel.text = "設定タブで接続先 URL を設定してください。"
             // 引っ張って更新から来た場合に、更新中の表示が止まらなく
             // ならないよう、この経路でも止める。
-            refreshControl.endRefreshing()
+            endRefreshingAll()
             return
         }
         isLoading = true
@@ -1234,7 +1250,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                     }
                 }
                 self.isLoading = false
-                self.refreshControl.endRefreshing()
+                self.endRefreshingAll()
                 self.updatePagination()
                 self.applyPendingSearchReloadIfNeeded()
                 self.applyPendingOperationReloadIfNeeded()
@@ -1300,7 +1316,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                 }
             }
             self.isLoading = false
-            self.refreshControl.endRefreshing()
+            self.endRefreshingAll()
             self.updatePagination()
             self.applyPendingSearchReloadIfNeeded()
             self.applyPendingOperationReloadIfNeeded()
@@ -2145,6 +2161,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             // スクロール位置の復元の合わせ直しも、最中は止める。
             scrollView.isScrollEnabled = false
             refreshControl.isEnabled = false
+            gridRefreshControl.isEnabled = false
             scrollRestoreTimer?.invalidate()
             scrollRestoreTimer = nil
             isScrollRestoring = false
@@ -2184,6 +2201,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         tableView.isScrollEnabled = true
         collectionView.isScrollEnabled = true
         refreshControl.isEnabled = true
+        gridRefreshControl.isEnabled = true
         bulkBar.isUserInteractionEnabled = true
     }
 
