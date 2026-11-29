@@ -74,6 +74,10 @@ final class LivePlayerViewController: UIViewController {
     /// 操作帯の再起動ボタン。本家と同じく、右側のボタンの並びの
     /// 一番左に置く。
     private let restartButton = RippleButton()
+    /// ライブ同期ボタン (Web 版の「ライブストリームを同期する」)。
+    /// この形式 (MPEG-TS) はシークできないため、流れを繋ぎ直して
+    /// 先端から再開する。再起動の隣に置く。
+    private let liveSyncButton = RippleButton()
     /// 操作帯の撮影ボタン (カメラ)。フォークと同じく、切り替えの
     /// 並びの先頭に置く。撮影の本体は VideoCaptureController。
     private let captureButton = RippleButton()
@@ -600,6 +604,14 @@ final class LivePlayerViewController: UIViewController {
         restartButton.tintColor = .white
         restartButton.accessibilityLabel = "プレイヤーを再起動"
         restartButton.addTarget(self, action: #selector(restartPlayer), for: .touchUpInside)
+        // ライブ同期ボタン。再起動の隣に置く (役割は、先端へ飛ぶこと)。
+        liveSyncButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_player_live_sync", pointSize: 24,
+                                        fallbackSystemName: "forward.end.fill"),
+            for: .normal)
+        liveSyncButton.tintColor = .white
+        liveSyncButton.accessibilityLabel = "ライブ同期"
+        liveSyncButton.addTarget(self, action: #selector(syncToLiveEdge), for: .touchUpInside)
         // 操作帯のボタンの箱は、本家 (DPlayer) と同じ 40pt 四方に
         // する (当たり判定もこの箱が担う)。絵は右側のボタン群の
         // 寸法 (24pt 相当) で各ボタンに設定する。箱同士の間隔は
@@ -607,8 +619,8 @@ final class LivePlayerViewController: UIViewController {
         // 狭い画面で時刻表示と場所を取り合うときは、時刻を潰さず
         // 箱の幅だけが譲るようにしておく (録画の操作帯と同じ決まり。
         // 通常は 40 のまま)。
-        for button in [restartButton, captureButton, captionButton, commentButton,
-                       settingsButton, fullscreenEnterButton] {
+        for button in [restartButton, liveSyncButton, captureButton, captionButton,
+                       commentButton, settingsButton, fullscreenEnterButton] {
             let width = button.widthAnchor.constraint(equalToConstant: 40)
             width.priority = .defaultHigh
             width.isActive = true
@@ -651,7 +663,7 @@ final class LivePlayerViewController: UIViewController {
             captureNoticeLabel.leadingAnchor.constraint(equalTo: captureNoticeView.leadingAnchor, constant: 12),
             captureNoticeLabel.trailingAnchor.constraint(equalTo: captureNoticeView.trailingAnchor, constant: -12),
         ])
-        let controlsRow = UIStackView(arrangedSubviews: [liveTimeLabel, UIView(), restartButton, captureButton, captionButton, commentButton, settingsButton, fullscreenEnterButton])
+        let controlsRow = UIStackView(arrangedSubviews: [liveTimeLabel, UIView(), restartButton, liveSyncButton, captureButton, captionButton, commentButton, settingsButton, fullscreenEnterButton])
         controlsRow.axis = .horizontal
         // 本家はボタンの箱 (40pt) がそのまま並んで間隔を決める
         // ため、並び自体の間隔は置かない。
@@ -2893,6 +2905,20 @@ final class LivePlayerViewController: UIViewController {
     /// 場合は作り直した後も止めたままにする。知らせの文は
     /// 録画再生の再起動と同じ。
     @objc private func restartPlayer() {
+        reconnectStream(notice: "プレイヤーを再起動しました。")
+    }
+
+    /// ライブ同期 (Web 版の「ライブストリームを同期する」)。
+    /// この形式 (MPEG-TS) はシークできないため、流れを繋ぎ直して
+    /// 先端から再開する (中身は再起動と共通。役割として独立した
+    /// ボタンにする)。
+    @objc private func syncToLiveEdge() {
+        reconnectStream(notice: "ライブに同期しました。")
+    }
+
+    /// 流れを繋ぎ直す (再起動とライブ同期の共通の中身)。再生中
+    /// だったかどうかは繋ぎ直しの前後で引き継ぐ。
+    private func reconnectStream(notice: String) {
 #if canImport(MobileVLCKit)
         let wasPlaying = vlcPlayer?.isPlaying ?? false
 #else
@@ -2907,7 +2933,7 @@ final class LivePlayerViewController: UIViewController {
         } else {
             pauseStream()
         }
-        showCaptureNotice("プレイヤーを再起動しました。")
+        showCaptureNotice(notice)
         setControlsVisible(true)
         scheduleHideControls()
     }

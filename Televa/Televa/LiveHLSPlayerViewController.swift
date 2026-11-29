@@ -144,6 +144,9 @@ final class LiveHLSPlayerViewController: UIViewController {
     private let controlsContainer = UIView()
     private let liveTimeLabel = UILabel()
     private let restartButton = RippleButton()
+    /// ライブ同期ボタン (Web 版の「ライブストリームを同期する」)。
+    /// 再生位置を放送の先端へ移動する。
+    private let liveSyncButton = RippleButton()
     private let captionButton = RippleButton()
     private let commentButton = RippleButton()
     private let pipButton = RippleButton()
@@ -636,8 +639,8 @@ final class LiveHLSPlayerViewController: UIViewController {
         liveTimeLabel.textColor = AppPalette.text
         liveTimeLabel.font = .scaledSystemFont(ofSize: 13, weight: .medium)
         // 時刻は常に全文を出す。狭い画面ではボタンの幅の方が譲る
-        // (録画の操作帯と同じ決まり)。ボタンが 7 つあるこの画面では、
-        // 幅 375pt でも時刻が省略されず、ボタンは 37pt 前後まで
+        // (録画の操作帯と同じ決まり)。ボタンが 8 つあるこの画面では、
+        // 幅 375pt でも時刻が省略されず、ボタンは 32pt 前後まで
         // 縮むことで収まる (報告書の計算を参照)。
         liveTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         restartButton.setImage(
@@ -647,6 +650,14 @@ final class LiveHLSPlayerViewController: UIViewController {
         restartButton.tintColor = .white
         restartButton.accessibilityLabel = "プレイヤーを再起動"
         restartButton.addTarget(self, action: #selector(restartStream), for: .touchUpInside)
+        // ライブ同期ボタン。再起動の隣に置く (役割は、先端へ飛ぶこと)。
+        liveSyncButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_player_live_sync", pointSize: 24,
+                                        fallbackSystemName: "forward.end.fill"),
+            for: .normal)
+        liveSyncButton.tintColor = .white
+        liveSyncButton.accessibilityLabel = "ライブ同期"
+        liveSyncButton.addTarget(self, action: #selector(syncToLiveEdge), for: .touchUpInside)
         // 撮影ボタン (カメラ)。従来の生放送画面と同じ絵・文言。
         // 撮影の結果・失敗は、映像の上の知らせで伝える。
         captureButton.setImage(
@@ -675,8 +686,8 @@ final class LiveHLSPlayerViewController: UIViewController {
         settingsButton.addTarget(self, action: #selector(toggleSettingsPanel), for: .touchUpInside)
         fullscreenButton.addTarget(self, action: #selector(toggleFullscreen), for: .touchUpInside)
         updateFullscreenButton()
-        for button in [restartButton, captureButton, captionButton, commentButton,
-                       pipButton, settingsButton, fullscreenButton] {
+        for button in [restartButton, liveSyncButton, captureButton, captionButton,
+                       commentButton, pipButton, settingsButton, fullscreenButton] {
             button.translatesAutoresizingMaskIntoConstraints = false
             // 幅は通常 44。時刻表示と場所を取り合うときは、時刻を
             // 潰さず幅だけが譲る (下限 30 は残す)。高さは 44 のまま。
@@ -689,8 +700,8 @@ final class LiveHLSPlayerViewController: UIViewController {
             ])
         }
         let controlsRow = UIStackView(arrangedSubviews: [
-            liveTimeLabel, UIView(), restartButton, captureButton, captionButton,
-            commentButton, pipButton, settingsButton, fullscreenButton,
+            liveTimeLabel, UIView(), restartButton, liveSyncButton, captureButton,
+            captionButton, commentButton, pipButton, settingsButton, fullscreenButton,
         ])
         controlsRow.axis = .horizontal
         // 間隔は置かない (従来版・録画の操作帯と同じく、ボタンの箱
@@ -2274,6 +2285,30 @@ final class LiveHLSPlayerViewController: UIViewController {
         pauseAfterStart = player?.timeControlStatus != .playing
         stopPlayback()
         startPlayback()
+        setControlsVisible(true)
+        scheduleHideControls()
+    }
+
+    /// ライブ同期 (Web 版の「ライブストリームを同期する」)。
+    /// 再生位置を、シーク可能な範囲の末尾 (= 放送の先端) へ移動し、
+    /// 先端で再生している状態にする。流れるコメントの遅れの見積もりも、
+    /// 移動後の位置の時刻が取れれば合わせ直す (取れなければ今の
+    /// 見積もりのまま)。
+    @objc private func syncToLiveEdge() {
+        guard let player, let item = player.currentItem else { return }
+        if let range = item.seekableTimeRanges.last?.timeRangeValue {
+            let edge = CMTimeAdd(range.start, range.duration)
+            player.seek(
+                to: edge, toleranceBefore: .zero, toleranceAfter: .positiveInfinity
+            ) { [weak self] _ in
+                if let date = self?.player?.currentItem?.currentDate() {
+                    let delay = Date().timeIntervalSince(date)
+                    self?.liveCommentDelaySeconds = min(max(delay, 0), 60)
+                }
+            }
+        }
+        player.play()
+        updatePlayPauseButton()
         setControlsVisible(true)
         scheduleHideControls()
     }
