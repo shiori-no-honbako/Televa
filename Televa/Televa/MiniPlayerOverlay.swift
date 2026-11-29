@@ -131,6 +131,9 @@ final class MiniPlayerOverlayController: NSObject {
     private var miniDragStartOrigin: CGPoint = .zero
 
     private let panGesture = UIPanGestureRecognizer()
+    /// 左端から右へのスワイプ (広げた状態で、小さい窓へ収める)。
+    /// 下へ引く動きと同じ進み具合の仕組みを使い、横方向へ読み替える。
+    private let edgePanGesture = UIScreenEdgePanGestureRecognizer()
     private let tapGesture = UITapGestureRecognizer()
     private let doubleTapGesture = UITapGestureRecognizer()
     private let pinchGesture = UIPinchGestureRecognizer()
@@ -204,6 +207,12 @@ final class MiniPlayerOverlayController: NSObject {
         // ボタンが押されたことにならず、窓の移動が優先される。
         panGesture.cancelsTouchesInView = true
         wrapperView.addGestureRecognizer(panGesture)
+        edgePanGesture.addTarget(self, action: #selector(handleEdgePan(_:)))
+        edgePanGesture.delegate = self
+        edgePanGesture.edges = .left
+        edgePanGesture.maximumNumberOfTouches = 1
+        edgePanGesture.cancelsTouchesInView = true
+        wrapperView.addGestureRecognizer(edgePanGesture)
         pinchGesture.addTarget(self, action: #selector(handlePinch(_:)))
         pinchGesture.delegate = self
         wrapperView.addGestureRecognizer(pinchGesture)
@@ -1024,65 +1033,127 @@ final class MiniPlayerOverlayController: NSObject {
         }
     }
 
+    /// 引っ張りの掴み始め (下へ引く動きと左端スワイプで共通)。
+    /// 切り替えの途中だったら、見えている位置から引き継ぐ
+    /// (枠の表示上の大きさから進み具合を逆算する)。
+    /// allowsMiniMove は、収まった小さい窓を掴んだときに「窓の
+    /// 移動」へつなぐかどうか (下へ引く動きだけが対象で、
+    /// 左端スワイプは広げた状態からしか始めない)。
+    private func beginProgressDrag(allowsMiniMove: Bool) {
+        isTransitioning = true
+        // 引っ張りの間はボタンを出したままにする (薄れる
+        // 予約は取り消し、消えていたら印を戻す。見た目は
+        // この後の applyProgress で戻る)。
+        cancelMiniChromeFade()
+        miniChromeFaded = false
+        miniPlayPauseButton.layer.removeAllAnimations()
+        miniCloseButton.layer.removeAllAnimations()
+        wrapperView.layer.removeAllAnimations()
+        navigationController?.view.layer.removeAllAnimations()
+        let presentationWidth = wrapperView.layer.presentation()?.frame.width ?? wrapperView.frame.width
+        let expandedWidth = max(expandedFrame.width, 1)
+        let miniWidth = max(miniFrame.width, 1)
+        // 幅の割合は「縮小の形の進み具合」そのもの。引っ張りの
+        // 進み具合へは、shrinkAmount の逆向きに換算し直す
+        // (形は引っ張り距離の前半で決まるため、幅から素直に
+        // 戻すと進み具合を取り違える)。
+        let shrinkFraction = min(max(
+            (expandedWidth - presentationWidth) / max(expandedWidth - miniWidth, 1), 0), 1)
+        dragStartProgress = shrinkPortion * (1 - sqrt(1 - shrinkFraction))
+        if shrinkFraction > 0 {
+            navigationController?.view.isUserInteractionEnabled = false
+        }
+        if shrinkFraction <= 0.001 {
+            // 広げた状態で落ち着いているところからの引っ張り
+            // 始め。minimize と同じく、切り取りの基準をいまの
+            // 配置で測り直す。
+            layoutExpanded()
+            measureVideoRect()
+        }
+        dragBarStateApplied = false
+        // 収まり先が小さい窓で、見た目も半分以上小さい窓に
+        // 寄っているなら、引っ張りは「窓の移動」にする。
+        // 進み具合では引き継がず、先に小さい窓の配置へ
+        // ぴたりと収めてから、窓を中身ごと固まりとして
+        // 指に付ける。進み具合で引き継ぐと、上へ引っ張った
+        // ときに窓の中で映像だけが滑って動き、離すと
+        // 広がってしまった (実機 0.9 で確認)。
+        // まだ広げた姿に近い途中 (形の半分未満) は、従来
+        // どおり進み具合で引き継ぐ (縮める操作の続きとして
+        // 扱う)。
+        miniMoveDrag = allowsMiniMove && isMini && shrinkFraction >= 0.5
+        if miniMoveDrag {
+            applyProgress(1)
+            // 縮小の途中で掴んだ場合に備え、収まったときの
+            // 出し分け (情報欄を隠す等) もここで済ませる。
+            currentPlayer?.miniPlayerSetMiniAppearance(true)
+            miniPlayPauseButton.isEnabled = true
+            miniCloseButton.isEnabled = true
+            miniDragStartOrigin = wrapperView.frame.origin
+        } else {
+            applyProgress(dragStartProgress)
+        }
+    }
+
+    /// 左端から右へのスワイプ。下へ引く動き (handlePan) の
+    /// 縦横を読み替えたもので、進み具合・収まり先の決め方・
+    /// バネへの引き継ぎは下へ引く動きと同じ。収まった先は
+    /// 「⌄」と同じ小さい窓で、再生は止めない。
+    @objc private func handleEdgePan(_ gesture: UIScreenEdgePanGestureRecognizer) {
+        guard isActive, let host else { return }
+        switch gesture.state {
+        case .began:
+            beginProgressDrag(allowsMiniMove: false)
+        case .changed:
+            let translation = gesture.translation(in: host.view)
+            let progress = min(max(dragStartProgress + translation.x / dragDistance, 0), 1)
+            applyProgress(progress)
+            // 縮小の形が決まった後の距離は、下へ引く動きと
+            // 同じく、窓が指に付いて動く時間にする (横が
+            // 過ぎた距離そのまま、縦は過ぎた割合に応じて)。
+            if progress > shrinkPortion {
+                let followX = (progress - shrinkPortion) * dragDistance
+                let followRatio = (progress - shrinkPortion) / (1 - shrinkPortion)
+                setWrapperFrame(wrapperView.frame.offsetBy(
+                    dx: followX, dy: translation.y * followRatio))
+            }
+            // 半分を過ぎたら下部バーの出し分けも先に切り替える。
+            if progress >= 0.5, !dragBarStateApplied {
+                dragBarStateApplied = true
+                host.setPlayerOverlayExpanded(false)
+            } else if progress < 0.5, dragBarStateApplied {
+                dragBarStateApplied = false
+                host.setPlayerOverlayExpanded(true)
+            }
+        case .ended, .cancelled:
+            let translation = gesture.translation(in: host.view)
+            let progress = min(max(dragStartProgress + translation.x / dragDistance, 0), 1)
+            let velocity = gesture.velocity(in: host.view)
+            // 収まり先: 進み具合が半分を過ぎたか、右向きの勢いが
+            // 強ければ小さい窓、逆なら広げた状態 (下へ引く動きと
+            // 同じ決め方を横向きに読み替えたもの)。
+            let toMini: Bool
+            if abs(velocity.x) > 550 {
+                toMini = velocity.x > 0
+            } else {
+                toMini = progress >= 0.5
+            }
+            isMini = toMini
+            host.setPlayerOverlayExpanded(!toMini)
+            let remaining = abs((toMini ? 1 : 0) - progress) * dragDistance
+            let springVelocity = remaining > 1
+                ? min(abs(velocity.x) / remaining, 3) : 0
+            animateProgress(to: toMini ? 1 : 0, initialVelocity: springVelocity)
+        default:
+            break
+        }
+    }
+
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard isActive, let host else { return }
         switch gesture.state {
         case .began:
-            // 切り替えの途中だったら、見えている位置から引き継ぐ
-            // (枠の表示上の大きさから進み具合を逆算する)。
-            isTransitioning = true
-            // 引っ張りの間はボタンを出したままにする (薄れる
-            // 予約は取り消し、消えていたら印を戻す。見た目は
-            // この後の applyProgress で戻る)。
-            cancelMiniChromeFade()
-            miniChromeFaded = false
-            miniPlayPauseButton.layer.removeAllAnimations()
-            miniCloseButton.layer.removeAllAnimations()
-            wrapperView.layer.removeAllAnimations()
-            navigationController?.view.layer.removeAllAnimations()
-            let presentationWidth = wrapperView.layer.presentation()?.frame.width ?? wrapperView.frame.width
-            let expandedWidth = max(expandedFrame.width, 1)
-            let miniWidth = max(miniFrame.width, 1)
-            // 幅の割合は「縮小の形の進み具合」そのもの。引っ張りの
-            // 進み具合へは、shrinkAmount の逆向きに換算し直す
-            // (形は引っ張り距離の前半で決まるため、幅から素直に
-            // 戻すと進み具合を取り違える)。
-            let shrinkFraction = min(max(
-                (expandedWidth - presentationWidth) / max(expandedWidth - miniWidth, 1), 0), 1)
-            dragStartProgress = shrinkPortion * (1 - sqrt(1 - shrinkFraction))
-            if shrinkFraction > 0 {
-                navigationController?.view.isUserInteractionEnabled = false
-            }
-            if shrinkFraction <= 0.001 {
-                // 広げた状態で落ち着いているところからの引っ張り
-                // 始め。minimize と同じく、切り取りの基準をいまの
-                // 配置で測り直す。
-                layoutExpanded()
-                measureVideoRect()
-            }
-            dragBarStateApplied = false
-            // 収まり先が小さい窓で、見た目も半分以上小さい窓に
-            // 寄っているなら、引っ張りは「窓の移動」にする。
-            // 進み具合では引き継がず、先に小さい窓の配置へ
-            // ぴたりと収めてから、窓を中身ごと固まりとして
-            // 指に付ける。進み具合で引き継ぐと、上へ引っ張った
-            // ときに窓の中で映像だけが滑って動き、離すと
-            // 広がってしまった (実機 0.9 で確認)。
-            // まだ広げた姿に近い途中 (形の半分未満) は、従来
-            // どおり進み具合で引き継ぐ (縮める操作の続きとして
-            // 扱う)。
-            miniMoveDrag = isMini && shrinkFraction >= 0.5
-            if miniMoveDrag {
-                applyProgress(1)
-                // 縮小の途中で掴んだ場合に備え、収まったときの
-                // 出し分け (情報欄を隠す等) もここで済ませる。
-                currentPlayer?.miniPlayerSetMiniAppearance(true)
-                miniPlayPauseButton.isEnabled = true
-                miniCloseButton.isEnabled = true
-                miniDragStartOrigin = wrapperView.frame.origin
-            } else {
-                applyProgress(dragStartProgress)
-            }
+            beginProgressDrag(allowsMiniMove: true)
         case .changed:
             if miniMoveDrag {
                 moveMiniWindow(by: gesture.translation(in: host.view))
@@ -1363,6 +1434,28 @@ extension MiniPlayerOverlayController: UIGestureRecognizerDelegate {
             // 拡縮は、収まった小さい窓のときだけ受ける (切り替えの
             // 途中や引っ張りの最中とは取り合わない)。
             return isMini && !isTransitioning && !isEdgeCollapsed
+        }
+        if gestureRecognizer === edgePanGesture {
+            // 左端スワイプは、広げた状態のときだけ受ける (小さい
+            // 窓の間と、端にたたまれている間は対象外)。全画面の
+            // 間と、前面が再生画面でない間も対象外 (下へ引く
+            // 動きの広げた状態の条件と同じ)。
+            guard !isMini, !isEdgeCollapsed,
+                  !player.miniPlayerIsFullscreen,
+                  let navigation = navigationController,
+                  navigation.topViewController is MiniPlayerPlayable
+            else { return false }
+            // 映像の下の帯 (シークバーと操作の列がある高さ) で
+            // 始まった指は、シーク側の操作に任せる。
+            let location = gestureRecognizer.location(in: navigation.view)
+            if videoRectInNavView.contains(location),
+               location.y > videoRectInNavView.maxY - 64 {
+                return false
+            }
+            // 右向きがはっきり勝っているときだけ受ける (縦の
+            // 引き下げとは判定を分ける)。
+            let velocity = edgePanGesture.velocity(in: navigation.view)
+            return velocity.x > 40 && velocity.x > abs(velocity.y) * 1.1
         }
         guard gestureRecognizer === panGesture else { return false }
         if isMini {
