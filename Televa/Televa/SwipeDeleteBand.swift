@@ -56,6 +56,9 @@ extension SwipeDeleteBandCell {
 ///   取り合う (一覧側のパンが、この部品のパンが失敗するまで待つ)。
 ///   ドラッグ選択は選択モード中だけの操作で、選択モード中は
 ///   呼び出し側が isEnabled で横滑り自体を止めるため、取り合わない。
+/// - 横滑りとして始まったタッチはセル側で取り消す (install の
+///   cancelsTouchesInView)。削除に至らなかった横滑りでも、離した
+///   ときに選択 (タップ) として効くことはない。
 final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
 
     /// 横滑りを有効にするかどうか (選択モード中などは false)。
@@ -97,7 +100,16 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         self.scrollView = scrollView
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.delegate = self
-        pan.cancelsTouchesInView = false
+        // 横滑りとして始まったタッチは、セル側では取り消す。
+        // 一覧のスクロールはこのパンが失敗するまで待つ作りのため、
+        // 横滑りが始まるとスクロール側はタッチを取り消す役目を
+        // 果たせない。ここでも取り消さないと、セルの側では
+        // 「押されたままのタッチ」として残り、帯を出したり戻したり
+        // して指を離したときに、通常のタップと同じく選択
+        // (didSelect) が効いて再生画面が開いてしまう (実機報告)。
+        // タップ (パンは始まらない) と縦スクロール (パンは判定で
+        // 失敗し、取り消しは起きない) には影響しない。
+        pan.cancelsTouchesInView = true
         scrollView.addGestureRecognizer(pan)
         // 縦スクロールは、このパンが「横向きでない」と失敗するまで待つ。
         // 横向きと分かった時点でスクロールは始まらない。
