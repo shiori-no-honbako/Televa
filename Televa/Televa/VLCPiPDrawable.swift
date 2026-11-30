@@ -1,0 +1,262 @@
+import AVKit
+import UIKit
+
+#if canImport(VLCKit)
+import VLCKit
+
+/// VLCKit の再生で小窓再生 (PiP) を使うための描き先と受け口。
+///
+/// VLCKit 4 には小窓再生のための公開の取り決め
+/// (VLCPictureInPictureDrawable) があり、プレイヤーの描き先に
+/// その取り決めに沿ったオブジェクトを渡すと、再生部品が描画用の
+/// ビューを addSubview で渡してきて、小窓再生の用意ができたら
+/// pictureInPictureReady 経由で、窓を操作する口
+/// (VLCPictureInPictureWindowControlling) を返してくる。開始と
+/// 終了はその口で行う。窓側からの再生・一時停止・移動・時刻の
+/// 問い合わせには、VLCPictureInPictureMediaControlling の実装で
+/// 答え、元の画面のプレイヤーへ橋渡しする (橋渡しは元の画面が
+/// クロージャで用意する)。
+/// 小窓の中身は映像だけ (字幕やコメントは出ない) が仕様。
+/// ysnst さんのフォーク (ysnst/konomitv-viewer) での実現例を
+/// 参考に、うちの作りに合わせて書き直したもの。
+final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, VLCPictureInPictureMediaControlling {
+    /// 描画用のビューを受け取る先 (元の画面の映像の枠)。
+    private weak var hostView: UIView?
+
+    // MARK: - 橋渡し (元の画面が用意する。時刻と長さの単位は秒)
+
+    /// 現在の再生位置を返す。
+    var timeProvider: () -> Double = { 0 }
+    /// 全体の長さを返す。生放送など長さが定まらないときは 0。
+    var durationProvider: () -> Double = { 0 }
+    /// 再生中かどうかを返す。
+    var playingProvider: () -> Bool = { false }
+    /// 位置を動かせるかどうかを返す。
+    var seekableProvider: () -> Bool = { false }
+    /// 窓側から再生を頼まれたときに呼ぶ。
+    var playAction: () -> Void = {}
+    /// 窓側から一時停止を頼まれたときに呼ぶ。
+    var pauseAction: () -> Void = {}
+    /// 窓側から移動を頼まれたときに呼ぶ (飛び先は絶対位置の秒)。
+    /// 移動が終わったら completion を呼ぶ。
+    var seekAction: (Double, @escaping () -> Void) -> Void = { _, completion in completion() }
+
+    // MARK: - 元の画面への知らせ
+
+    /// 用意ができた・開始した・終わったなど、状態が変わったとき。
+    var onStateChanged: (() -> Void)?
+    /// 小窓再生が終わったときに、元の画面へ戻すよう頼む。
+    /// 終わった理由 (戻す操作か、閉じる操作か) は窓側の口からは
+    /// 区別できないため、終わったらまずこちらを呼び、戻せな
+    /// かった場合の後片付けは元の画面が状態の知らせを受けて
+    /// 判断する。
+    var onRestoreInterface: (() -> Void)?
+    /// 終わる直前まで動いていた小窓再生が終わったとき。
+    /// onRestoreInterface の後に呼ばれる。
+    var onStoppedAfterActive: (() -> Void)?
+    /// 開始の見張りが切れて、開始できなかったとき。
+    var onStartFailed: (() -> Void)?
+
+    /// 窓を操作する口。用意ができたときに pictureInPictureReady
+    /// 経由で届く。持ち主は再生部品側のため、こちらは弱く持つ。
+    private weak var pipWindow: VLCPictureInPictureWindowControlling?
+    /// 開始の見張り。窓側の口には開始の失敗を知らせる仕組みが
+    /// 無いため、一定時間たっても始まらなければ失敗として扱う。
+    private var startWatchdog: Timer?
+    /// 片付け済みかどうか。以後の知らせや橋渡しは受け付けない。
+    private var disposed = false
+    /// 小窓再生の最中かどうか。
+    private(set) var isActive = false
+    /// 開始の手続きの最中かどうか。
+    private(set) var isPending = false
+
+    /// 小窓再生を始められる状態かどうか (用意が届いていて、
+    /// 端末が対応している)。
+    var isReady: Bool {
+        !disposed && pipWindow != nil
+            && AVPictureInPictureController.isPictureInPictureSupported()
+    }
+
+    init(hostView: UIView) {
+        self.hostView = hostView
+        super.init()
+    }
+
+    // MARK: - 開始と終了 (元の画面から呼ぶ)
+
+    /// 小窓再生を始める。用意ができていないときは何もしない。
+    func start() {
+        guard isReady, !isActive, !isPending else { return }
+        isPending = true
+        onStateChanged?()
+        startWatchdog?.invalidate()
+        startWatchdog = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
+            guard let self, self.isPending, !self.isActive else { return }
+            self.stop()
+            self.onStartFailed?()
+        }
+        pipWindow?.startPictureInPicture()
+    }
+
+    /// 小窓再生を終える。
+    func stop() {
+        startWatchdog?.invalidate()
+        startWatchdog = nil
+        let wasPending = isPending
+        isPending = false
+        pipWindow?.stopPictureInPicture()
+        // 開始が成立していない場合は、終わりの知らせが来ない
+        // ことがあるため、ここで状態の知らせを出しておく。
+        if wasPending, !isActive {
+            onStateChanged?()
+        }
+    }
+
+    /// 後片付け。窓とのつながりを切り、小窓再生の最中なら終える。
+    /// プレイヤーを作り直すときや、画面の後片付けで呼ぶ。
+    func dispose() {
+        guard !disposed else { return }
+        disposed = true
+        startWatchdog?.invalidate()
+        startWatchdog = nil
+        pipWindow?.stateChangeEventHandler = nil
+        if isActive || isPending {
+            pipWindow?.stopPictureInPicture()
+        }
+        pipWindow = nil
+        isPending = false
+        isActive = false
+        onStateChanged?()
+    }
+
+    /// 再生の状態や長さが変わったときに、窓側へ知らせ直す。
+    func invalidatePlaybackState() {
+        pipWindow?.invalidatePlaybackState()
+    }
+
+    /// 窓側からの開始・終了の知らせを受けたときの処理。
+    private func handleWindowStateChanged(_ started: Bool) {
+        guard !disposed else { return }
+        // 開始を取り消した後に遅れて届いた開始の知らせでは、
+        // 小窓を復活させない。
+        if started, !isPending, !isActive {
+            pipWindow?.stopPictureInPicture()
+            return
+        }
+        let wasActive = isActive
+        startWatchdog?.invalidate()
+        startWatchdog = nil
+        isPending = false
+        isActive = started
+        if !started, wasActive {
+            onRestoreInterface?()
+            onStoppedAfterActive?()
+        }
+        onStateChanged?()
+    }
+
+    // MARK: - VLCDrawable
+
+    /// 再生部品が描画用のビューを渡してくる。元の画面の映像の
+    /// 枠の中へ、その大きさいっぱいで入れる。
+    /// 再生部品側のスレッドから呼ばれることがあるため、実際の
+    /// 追加はメイン側で行う。
+    func addSubview(_ view: UIView) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.disposed, let hostView = self.hostView else { return }
+            view.frame = hostView.bounds
+            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            hostView.addSubview(view)
+        }
+    }
+
+    /// 描画先の大きさ。再生部品側のスレッドから呼ばれることが
+    /// あるため、メイン側で読む。
+    func bounds() -> CGRect {
+        readOnMain { self.hostView?.bounds ?? .zero }
+    }
+
+    // MARK: - VLCPictureInPictureDrawable
+
+    func mediaController() -> any VLCPictureInPictureMediaControlling {
+        self
+    }
+
+    func pictureInPictureReady() -> (((any VLCPictureInPictureWindowControlling)?) -> Void)? {
+        { [weak self] window in
+            guard let window else { return }
+            DispatchQueue.main.async {
+                guard let self, !self.disposed else { return }
+                self.pipWindow?.stateChangeEventHandler = nil
+                self.pipWindow = window
+                window.stateChangeEventHandler = { [weak self, weak window] started in
+                    DispatchQueue.main.async {
+                        guard let self, let window, self.pipWindow === window else { return }
+                        self.handleWindowStateChanged(started)
+                    }
+                }
+                self.onStateChanged?()
+            }
+        }
+    }
+
+    /// 小窓の自動開始はしない (ボタンからの開始だけにする)。
+    /// この受け口を用意しないと、再生部品側が自動開始ありと
+    /// 解釈してしまうため、明示的に用意して切っておく。
+    @objc func canStartPictureInPictureAutomaticallyFromInline() -> Bool {
+        false
+    }
+
+    // MARK: - VLCPictureInPictureMediaControlling
+
+    func play() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.disposed else { return }
+            self.playAction()
+        }
+    }
+
+    func pause() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.disposed else { return }
+            self.pauseAction()
+        }
+    }
+
+    func isMediaPlaying() -> Bool {
+        readOnMain { self.playingProvider() }
+    }
+
+    func isMediaSeekable() -> Bool {
+        readOnMain { self.seekableProvider() }
+    }
+
+    func mediaTime() -> Int64 {
+        readOnMain { Self.milliseconds(self.timeProvider()) }
+    }
+
+    func mediaLength() -> Int64 {
+        readOnMain { Self.milliseconds(self.durationProvider()) }
+    }
+
+    /// 窓側からの移動は、現在位置からのずれ (ミリ秒) で届く。
+    /// 飛び先を絶対位置に直して、元の画面の移動へ橋渡しする。
+    func seek(by offset: Int64, completion: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.disposed else { completion(); return }
+            let duration = self.durationProvider()
+            let time = self.timeProvider()
+            guard self.seekableProvider(),
+                  duration.isFinite, duration > 0, time.isFinite else {
+                completion()
+                return
+            }
+            let target = min(duration, max(0, time + Double(offset) / 1000))
+            self.seekAction(target, completion)
+        }
+    }
+
+    // MARK: - 補助
+
+    /// メイン側で値を読む。再
+...[truncated 853 chars]

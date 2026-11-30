@@ -303,7 +303,8 @@ final class PlayerViewController: UIViewController {
     private var player: AVPlayer?
     private var playerLayer: AVPlayerLayer?
     /// 小窓再生 (PiP) の受け口。標準の再生部品 (AVPlayer) の経路
-    /// でのみ用意する (VLCKit の経路と生放送は対象外)。
+    /// でのみ用意する (VLCKit の経路の小窓再生は vlcPiPDrawable 側
+    /// で扱う)。
     private var pipController: AVPictureInPictureController?
     /// 小窓再生の最中 (開始の合図から終了の合図まで) かどうか。
     private var pipInProgress = false
@@ -342,6 +343,9 @@ final class PlayerViewController: UIViewController {
     /// H.265 / HEVC の画質のときに使う VLCKit のプレイヤー。
     /// H.264 のときは AVPlayer を使うので、こちらは nil のまま。
     private var vlcPlayer: VLCMediaPlayer?
+    /// VLCKit 経路の小窓再生 (PiP) の描き先と受け口。
+    /// プレイヤーを作るたびに用意し、後片付けで破棄する。
+    private var vlcPiPDrawable: VLCPiPDrawable?
     /// VLCKit 経路で進み具合を 0.5 秒ごとに見るためのタイマー
     /// (AVPlayer の定期観測にあたる)。
     private var vlcTimeTimer: Timer?
@@ -638,7 +642,8 @@ final class PlayerViewController: UIViewController {
     /// 全画面の間は、元へ戻すアイコンに変える。
     private let fullscreenEnterButton = RippleButton()
     /// 小窓再生のボタン (操作帯の右端、全画面ボタンの隣)。
-    /// 標準の再生部品の経路でのみ出す (出し分けは updatePiPButton)。
+    /// 小窓再生の受け口がある経路でのみ出す (出し分けは
+    /// updatePiPButton)。
     private let pipButton = RippleButton()
     /// 全画面のまま画面を離れたとき (全画面では戻るボタンが出ないため
     /// スワイプで戻る場合がある) に、向きを戻す要求を出す先の控え。
@@ -3777,6 +3782,9 @@ final class PlayerViewController: UIViewController {
             retained.leftScreenDuringPiP = false
             retained.stopPlayback()
         }
+        // 生放送画面が小窓再生の最中に離れたまま残っていたら、
+        // そちらも先に片付ける (2つの再生を重ねないため)。
+        LivePlayerViewController.cleanupRetainedForPiP()
         // 新しい開始では、前の開始の fMP4 の控えと取り直しの予約は
         // 引き継がない (古い開始の失敗の受け皿が、新しい開始を
         // 邪魔しないようにするため)。
@@ -4433,6 +4441,17 @@ final class PlayerViewController: UIViewController {
     /// いないときは、呼び出し側が失敗として知らせる (ここへは来ない)。
     private func startVLCPlayback(url: URL, relayedURL: URL?, at seconds: Double) {
         teardownAVPlayback()
+        // 前の小窓再生の描き先も破棄する (最中だった場合は
+        // ここで終える)。描き先の実物は、前のプレイヤーが保持
+        // しているため、裏で止める処理が終わるまで残る。
+        if let oldDrawable = vlcPiPDrawable {
+            let wasPiPInProgress = oldDrawable.isActive || oldDrawable.isPending
+            oldDrawable.dispose()
+            vlcPiPDrawable = nil
+            if wasPiPInProgress {
+                pipInProgress = false
+            }
+        }
         // 前の再生部品を止める処理は裏へ渡す (止める呼び出しが終わるまで
         // 待つと、作り直しの間ずっと画面側が固まってしまうため)。
         if let oldPlayer = vlcPlayer {
@@ -4448,8 +4467,77 @@ final class PlayerViewController: UIViewController {
         vlcSeekWatchStartedAt = nil
         vlcResumeAfterSeek = false
         let vlc = VLCMediaPlayer()
-        // 描き先は常に surfaceView (全画面でも置き場所は変わらない)。
-        vlc.drawable = surfaceView
+        // 描き先は、小窓再生 (PiP) の取り決めに沿った専用の
+        // オブジェクトにする。映像自体は surfaceView の中へ
+        // 描かれるため、全画面でも置き場所は変わらない。
+        // 小窓再生の橋渡し (窓側の操作をこの画面の再生へ渡す)
+        // もここで用意する。
+        let pipDrawable = VLCPiPDrawable(hostView: surfaceView)
+        pipDrawable.timeProvider = { [weak self] in self?.currentPosition() ?? 0 }
+        pipDrawable.durationProvider = { [weak self] in self?.effectiveDuration ?? 0 }
+        pipDrawable.playingProvider = { [weak self] in self?.isCurrentlyPlaying() ?? false }
+        pipDrawable.seekableProvider = { [weak self] in self?.vlcPlayer?.isSeekable ?? false }
+        pipDrawable.playAction = { [weak self] in
+            guard let self else { return }
+            self.playAtCurrentRate()
+            self.chaseUserPaused = false
+            self.updatePlayPauseIcon()
+        }
+        pipDrawable.pauseAction = { [weak self] in
+            guard let self else { return }
+            self.pauseEngine()
+            self.chaseUserPaused = true
+            self.updatePlayPauseIcon()
+        }
+        pipDrawable.seekAction = { [weak self] target, completion in
+            guard let self else { completion(); return }
+            self.seek(to: target)
+            completion()
+        }
+        pipDrawable.onStateChanged = { [weak self, weak pipDrawable] in
+            guard let self, let pipDrawable,
+                  self.vlcPiPDrawable === pipDrawable else { return }
+            if pipDrawable.isPending || pipDrawable.isActive {
+                self.pipInProgress = true
+            }
+            self.updatePiPButton()
+        }
+        pipDrawable.onRestoreInterface = { [weak self, weak pipDrawable] in
+            guard let self, let pipDrawable,
+                  self.vlcPiPDrawable === pipDrawable else { return }
+            self.restoreFromVLCPiP()
+        }
+        pipDrawable.onStoppedAfterActive = { [weak self, weak pipDrawable] in
+            guard let self, let pipDrawable,
+                  self.vlcPiPDrawable === pipDrawable else { return }
+            self.pipInProgress = false
+            self.updatePiPButton()
+            // 小窓再生の最中に画面を離れていて、画面へ戻る形で
+            // 終わらなかった場合は、遅らせていた後片付けをここで
+            // 行う (標準の再生部品の経路の受け口と同じ扱い)。
+            if self.leftScreenDuringPiP {
+                self.leftScreenDuringPiP = false
+                Self.retainedForPiP = nil
+                self.stopPlayback()
+            }
+        }
+        pipDrawable.onStartFailed = { [weak self, weak pipDrawable] in
+            guard let self, let pipDrawable,
+                  self.vlcPiPDrawable === pipDrawable else { return }
+            self.pipInProgress = false
+            self.updatePiPButton()
+            self.messageLabel.text = "小窓再生を開始できませんでした。"
+            // 開始待ちの間に画面を離れていた場合は、保持を解いて
+            // 後片付けする (小窓は始まらなかったため、終わりの
+            // 知らせは来ない)。
+            if self.leftScreenDuringPiP {
+                self.leftScreenDuringPiP = false
+                Self.retainedForPiP = nil
+                self.stopPlayback()
+            }
+        }
+        vlcPiPDrawable = pipDrawable
+        vlc.drawable = pipDrawable
         // VLCKit 4 ではメディアの用意が失敗することがある形
         // (戻り値が任意型) に変わった。用意できなければ再生を
         // 始めず、失敗として知らせる (開始の見張りと同じ文言)。
@@ -4572,6 +4660,17 @@ final class PlayerViewController: UIViewController {
         vlcSeekWatchTarget = nil
         vlcSeekWatchStartedAt = nil
         vlcStateRelay = nil
+        // 小窓再生の描き先も破棄する (最中だった場合はここで
+        // 終える)。小窓の最中に離れた画面の後片付けから呼ばれる
+        // 場合は、終わりの知らせ側で印を消し終えている。
+        if let oldDrawable = vlcPiPDrawable {
+            let wasPiPInProgress = oldDrawable.isActive || oldDrawable.isPending
+            oldDrawable.dispose()
+            vlcPiPDrawable = nil
+            if wasPiPInProgress {
+                pipInProgress = false
+            }
+        }
         if let oldPlayer = vlcPlayer {
             vlcPlayer = nil
             stopVLCPlayerInBackground(oldPlayer)
@@ -7229,10 +7328,15 @@ final class PlayerViewController: UIViewController {
     }
 
     /// 小窓再生ボタンの出し分けと見た目を合わせる。
-    /// 受け口がある (標準の再生部品の経路で再生している) ときで、
+    /// 受け口がある (標準の再生部品の経路で再生しているか、
+    /// VLCKit の経路で小窓再生の用意ができている) ときで、
     /// 音声のみでないときだけ出す。最中は終えるアイコンに変える。
     private func updatePiPButton() {
-        let available = pipController != nil && !audioOnly
+        var available = pipController != nil
+#if canImport(VLCKit)
+        available = available || vlcPiPDrawable?.isReady == true
+#endif
+        available = available && !audioOnly
         pipButton.isHidden = !available
         // 絵は本家の再生部品の小窓の絵で、開始・終了とも同じ絵
         // (本家も絵は切り替えない)。状態の区別は案内の文で付ける。
@@ -7245,6 +7349,26 @@ final class PlayerViewController: UIViewController {
     }
 
     @objc private func togglePiP() {
+        // VLCKit の経路で再生している間は、そちらの小窓再生を
+        // 扱う (受け口は経路ごとにどちらか一方だけが用意される)。
+#if canImport(VLCKit)
+        if vlcPlayer != nil, let vlcPiPDrawable {
+            if vlcPiPDrawable.isActive || vlcPiPDrawable.isPending {
+                // 開始の手続きだけを取り消した場合は、終わりの
+                // 知らせが来ないため、ここで最中の扱いを解く。
+                let wasPendingOnly = vlcPiPDrawable.isPending && !vlcPiPDrawable.isActive
+                vlcPiPDrawable.stop()
+                if wasPendingOnly {
+                    pipInProgress = false
+                    updatePiPButton()
+                }
+            } else {
+                vlcPiPDrawable.start()
+            }
+            scheduleHideControls()
+            return
+        }
+#endif
         guard let pipController else { return }
         if pipController.isPictureInPictureActive {
             pipController.stopPictureInPicture()
@@ -7252,6 +7376,37 @@ final class PlayerViewController: UIViewController {
             pipController.startPictureInPicture()
         }
         scheduleHideControls()
+    }
+
+    /// 小窓再生の最中に離れたまま残っている録画再生画面があれば
+    /// 片付ける (別の再生画面が再生を始めるときに呼ぶ。
+    /// 2つの再生を重ねないため)。
+    static func cleanupRetainedForPiP() {
+        guard let retained = retainedForPiP else { return }
+        retainedForPiP = nil
+        retained.leftScreenDuringPiP = false
+        retained.stopPlayback()
+    }
+
+    /// VLCKit 経路の小窓再生から画面へ戻すときの処理。
+    /// 標準の再生部品の経路の戻す受け口と同じ考え方で、画面が
+    /// そのまま残っていればそのまま戻し、最中に離れて画面の
+    /// 積み重ねから外れていた場合は、表示中のタブへこの画面を
+    /// 押し込んでから戻す。戻せたら、離れた扱いの印と保持の
+    /// 控えを消す (再生はそのまま続く)。
+    private func restoreFromVLCPiP() {
+        if let navigation = navigationController, view.window != nil {
+            if navigation.topViewController !== self {
+                navigation.popToViewController(self, animated: false)
+            }
+            leftScreenDuringPiP = false
+            Self.retainedForPiP = nil
+            return
+        }
+        guard let navigation = topNavigationControllerForPiPRestore() else { return }
+        leftScreenDuringPiP = false
+        Self.retainedForPiP = nil
+        navigation.pushViewController(self, animated: false)
     }
 
     /// 小窓から画面へ戻すときに、この画面を押し込む先。
@@ -7410,6 +7565,9 @@ extension PlayerViewController {
     /// プレイヤーであることは受け口側で照合済み。ここはメイン側で
     /// 呼ばれる。
     private func handleVLCStateChanged(_ newState: VLCMediaPlayerState) {
+        // 小窓再生の窓側へ、再生の状態が変わったことを知らせ
+        // 直す (窓側の表示が今の状態に追いつくように)。
+        vlcPiPDrawable?.invalidatePlaybackState()
         if newState == .playing {
             vlcDidStartPlaying = true
             playbackDidStart = true
