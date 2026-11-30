@@ -307,6 +307,9 @@ final class SettingsStore {
         // 追加タブ (シリーズ・Twitter) の段階的な公開のための解放状態。
         // 端末ごとに持つ状態で、デバイス間同期の対象にはしない。
         static let extraPanelTabsUnlocked = "viewer_extra_panel_tabs_unlocked"
+        // 合言葉側の「本家サーバーの環境を再現」トグル。端末ごとに
+        // 持つ設定で、デバイス間同期の対象にはしない。既定はオフ。
+        static let upstreamServerPlaybackEnabled = "viewer_upstream_server_playback_enabled"
         // データ放送の設定 (Web 版の設定 → データ放送の項目)。Web 版でも
         // どれもデバイス間同期の対象外 (端末ごとに持つ) のため、
         // こちらも端末にだけ置く。
@@ -1248,6 +1251,19 @@ final class SettingsStore {
     /// 照合する入力そのものは、アプリの中に持たない。
     private static let extraPanelTabsUnlockHash =
         "8e76d1ea9f9c40c1b6738c40f22e59ad692f38264a50a285362ae84b2dd18116"
+
+    /// 合言葉側の「本家サーバーの環境を再現」。オンの間は、サーバー
+    /// 側の拡張機能 (生放送 HLS と、H.265 / HEVC 録画の fMP4 配信)
+    /// を使わず、拡張機能のない本家サーバーと同じ再生経路にする
+    /// (生放送は VLCKit の画面で開き、HEVC の録画は fMP4 で出せる
+    /// かの確かめを飛ばして VLCKit の経路へ行く)。他の人の環境の
+    /// 再生経路を再現して確かめるためのもので、通常の利用では
+    /// 使わない。端末ごとに持つ設定で、同期対象ではない。
+    /// 既定はオフ。
+    var upstreamServerPlaybackEnabled: Bool {
+        get { defaults.bool(forKey: Key.upstreamServerPlaybackEnabled) }
+        set { defaults.set(newValue, forKey: Key.upstreamServerPlaybackEnabled) }
+    }
 
     /// 入力が解放の条件に合えば、端末を解放済みにして true を返す。
     /// 合わなければ何も変えずに false を返す。

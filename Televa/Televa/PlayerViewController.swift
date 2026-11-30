@@ -3852,7 +3852,9 @@ final class PlayerViewController: UIViewController {
         finishStartPlayback(at: seconds)
     }
 
-    /// H.265 / HEVC の開始。まず、サーバーが fMP4 形式で出せるか
+    /// H.265 / HEVC の開始。合言葉側の「本家サーバーの環境を
+    /// 再現」がオンの間は、確かめを飛ばして直接 VLCKit の経路へ
+    /// 行く。それ以外では、まず、サーバーが fMP4 形式で出せるか
     /// どうかを、合図 (segment_format=fmp4) つきでプレイリストを
     /// 取りに行って確かめる。初期化ファイルの行 (EXT-X-MAP) が
     /// あれば fMP4 で出せるということなので、標準の再生部品
@@ -3866,6 +3868,13 @@ final class PlayerViewController: UIViewController {
     /// 開始が終わるまで続ける (待つ間に止める操作が来たら、開始の
     /// 締めで再生を始めないようにするため)。
     private func startHEVCPlayback(url: URL, at seconds: Double, startCount: Int) {
+        // 合言葉側の「本家サーバーの環境を再現」がオンの間は、
+        // fMP4 で出せるかの確かめを飛ばし、出せないものとして
+        // 扱って、従来の VLCKit の経路へ直接行く。
+        if SettingsStore.shared.upstreamServerPlaybackEnabled {
+            startVLCPlaybackFlow(url: url, at: seconds, startCount: startCount)
+            return
+        }
         startResolutionInFlight = true
         showStartLoadingMessage()
         let videoID = program.id

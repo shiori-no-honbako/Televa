@@ -51,9 +51,15 @@ final class LiveHLSSupportStore {
 /// 生放送の再生画面の振り分け (試作)。
 /// 生放送 HLS に対応しているサーバーでは AVPlayer の画面を、
 /// それ以外では従来の VLCKit の画面を返す。
+/// 合言葉側の「本家サーバーの環境を再現」がオンの間は、対応
+/// 状況の確認結果を無視し、対応していないものとして扱って
+/// 常に VLCKit の画面を返す。
 enum LivePlayerFactory {
 
     static func makePlayer(channel: LiveChannel) -> UIViewController {
+        if SettingsStore.shared.upstreamServerPlaybackEnabled {
+            return LivePlayerViewController(channel: channel)
+        }
         // 未確認なら、次回のために確認だけ始めておく (今回は従来の
         // 画面で開く。再��の開始は待たせない)。
         LiveHLSSupportStore.shared.probeIfNeeded(channel: channel)

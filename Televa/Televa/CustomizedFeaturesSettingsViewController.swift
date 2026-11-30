@@ -39,6 +39,9 @@ final class CustomizedFeaturesSettingsViewController: SettingsDetailViewControll
     /// 解放が済んだ端末でのみ、この画面に出す。
     private let seriesTabSwitch = UISwitch()
     private let twitterTabSwitch = UISwitch()
+    /// 「本家サーバーの環境を再現」の切り替え。合言葉側の区分に
+    /// 置き、解放が済んだ端末でのみ、この画面に出す。
+    private let upstreamServerSwitch = UISwitch()
 
     init() {
         super.init(headingTitle: "拡張オプション")
@@ -64,6 +67,7 @@ final class CustomizedFeaturesSettingsViewController: SettingsDetailViewControll
         offlineSwitch.addTarget(self, action: #selector(offlineChanged), for: .valueChanged)
         seriesTabSwitch.addTarget(self, action: #selector(seriesTabChanged), for: .valueChanged)
         twitterTabSwitch.addTarget(self, action: #selector(twitterTabChanged), for: .valueChanged)
+        upstreamServerSwitch.addTarget(self, action: #selector(upstreamServerChanged), for: .valueChanged)
 
         for view in [
             makeSwitchRow(text: "拡張オプションを使用", toggle: masterSwitch, headingStyle: true),
@@ -141,6 +145,12 @@ final class CustomizedFeaturesSettingsViewController: SettingsDetailViewControll
                     text: "再生画面のパネルに、Twitter と Bluesky への投稿やタイムラインのタブを出します。",
                     toggle: twitterTabSwitch),
                 syncDisabled: true))
+            contentStack.addArrangedSubview(itemGroup(
+                title: "本家サーバーの環境を再現",
+                field: makeSwitchRow(
+                    text: "サーバーの拡張機能を使わず、生放送と H.265 / HEVC の録画を、拡張機能のないサーバーと同じ経路で再生します。",
+                    toggle: upstreamServerSwitch),
+                syncDisabled: true))
         }
     }
 
@@ -187,6 +197,7 @@ final class CustomizedFeaturesSettingsViewController: SettingsDetailViewControll
         offlineSwitch.isOn = store.customizedOfflineEnabled
         seriesTabSwitch.isOn = store.panelShowSeriesTab
         twitterTabSwitch.isOn = store.panelShowTwitterTab
+        upstreamServerSwitch.isOn = store.upstreamServerPlaybackEnabled
     }
 
     @objc private func protectionChanged() {
@@ -223,5 +234,9 @@ final class CustomizedFeaturesSettingsViewController: SettingsDetailViewControll
 
     @objc private func twitterTabChanged() {
         SettingsStore.shared.panelShowTwitterTab = twitterTabSwitch.isOn
+    }
+
+    @objc private func upstreamServerChanged() {
+        SettingsStore.shared.upstreamServerPlaybackEnabled = upstreamServerSwitch.isOn
     }
 }
