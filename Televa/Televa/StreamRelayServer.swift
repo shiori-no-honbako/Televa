@@ -856,8 +856,11 @@ private final class RelayConnection: NSObject {
         sendData(Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8))
     }
 
-    /// チャンク形式で1塊送る。
+    /// チャンク形式で1塊送る。空のデータは送らない (長さ0の塊は
+    /// チャンク形式の終端の合図になり、再生側が「流れが終わった」と
+    /// 解釈して再生が途中で打ち切られてしまうため)。
     private func sendChunk(_ data: Data) {
+        guard !data.isEmpty else { return }
         var frame = Data(String(format: "%x\r\n", data.count).utf8)
         frame.append(data)
         frame.append(Data("\r\n".utf8))
