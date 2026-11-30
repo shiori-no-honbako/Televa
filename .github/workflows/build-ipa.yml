@@ -14,7 +14,7 @@ on:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: macos-latest
+    runs-on: macos-15
     # 成果物 zip に記録される時刻がビルド機の現地時刻 (世界標準時) の壁時計になり、
     # 解凍したときに日本時間とずれて見えるのを防ぐため、ジョブ全体を日本時間にする。
     env:
