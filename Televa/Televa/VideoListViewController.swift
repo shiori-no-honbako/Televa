@@ -5071,18 +5071,46 @@ final class CompactVideoCell: UITableViewCell {
         statusBadge.translatesAutoresizingMaskIntoConstraints = false
         thumbnailView.addSubview(statusBadge)
 
-        // 未視聴・保護中の印 (サムネイルの左下に積む)。
-        for (badge, text) in [(unwatchedBadge, "未視聴"), (protectBadge, "保護中")] {
-            badge.font = .scaledSystemFont(ofSize: 10, weight: .semibold)
-            badge.textColor = .white
-            badge.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-            badge.layer.cornerRadius = 4
-            badge.clipsToBounds = true
-            badge.textInsets = UIEdgeInsets(top: 2, left: 5, bottom: 2, right: 5)
-            badge.text = text
-            badge.isHidden = true
-            badge.translatesAutoresizingMaskIntoConstraints = false
+        // 未視聴・保護中の印 (サムネイルの左下に積む)。色・寸法・
+        // 文字の太さは、カード表示・グリッド表示の印とまったく
+        // 同じにする (未視聴は差し色の地に白の太字、保護中は
+        // 黒い地に warning 色の文字と鍵の印)。
+        unwatchedBadge.text = "未視聴"
+        unwatchedBadge.font = .scaledSystemFont(ofSize: 11, weight: .bold)
+        unwatchedBadge.textColor = .white
+        unwatchedBadge.backgroundColor = AppPalette.accent
+        unwatchedBadge.layer.cornerRadius = 4
+        unwatchedBadge.clipsToBounds = true
+        unwatchedBadge.textInsets = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
+        unwatchedBadge.textAlignment = .center
+        unwatchedBadge.isHidden = true
+        unwatchedBadge.translatesAutoresizingMaskIntoConstraints = false
+
+        protectBadge.backgroundColor = UIColor.black.withAlphaComponent(0.82)
+        protectBadge.layer.cornerRadius = 4
+        protectBadge.layer.borderWidth = 1
+        protectBadge.layer.borderColor = AppPalette.warning.withAlphaComponent(0.45).cgColor
+        protectBadge.clipsToBounds = true
+        protectBadge.textInsets = UIEdgeInsets(top: 3, left: 5, bottom: 3, right: 5)
+        protectBadge.textAlignment = .center
+        protectBadge.isHidden = true
+        protectBadge.translatesAutoresizingMaskIntoConstraints = false
+        let protectFont = UIFont.scaledSystemFont(ofSize: 11, weight: .bold)
+        let protectAttributed = NSMutableAttributedString()
+        let lockConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
+        if let lock = UIImage(systemName: "lock.fill", withConfiguration: lockConfig)?
+            .withTintColor(AppPalette.warning, renderingMode: .alwaysOriginal) {
+            let attachment = NSTextAttachment()
+            attachment.image = lock
+            attachment.bounds = CGRect(x: 0, y: -1.5, width: 11, height: 13)
+            protectAttributed.append(NSAttributedString(attachment: attachment))
+            protectAttributed.append(NSAttributedString(string: " "))
         }
+        protectAttributed.append(NSAttributedString(string: "保護中", attributes: [
+            .font: protectFont,
+            .foregroundColor: AppPalette.warning,
+        ]))
+        protectBadge.attributedText = protectAttributed
         let cornerBadges = UIStackView(arrangedSubviews: [protectBadge, unwatchedBadge])
         cornerBadges.axis = .vertical
         cornerBadges.alignment = .leading
