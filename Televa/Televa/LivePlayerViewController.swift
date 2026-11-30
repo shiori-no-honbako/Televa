@@ -187,6 +187,16 @@ final class LivePlayerViewController: UIViewController {
     /// 開始の見張り (録画側と同じ作り)。再生が始まったら止める。
     private var startWatchdog: Timer?
     private var didStartPlaying = false
+    /// 放送の受信が止まったときの、自動のつなぎ直しの控え。
+    /// 回数と間隔に上限を設け、再生が始まったら回数を消す。
+    /// 止める・作り直す操作では stopStream 側で予約を取り消す。
+    private var liveReconnectAttempts = 0
+    private var liveReconnectWorkItem: DispatchWorkItem?
+    /// 「止まった」の直前が一時停止だったかどうか。利用者が
+    /// 止めている間に流れが切れても、勝手につなぎ直さないために使う。
+    private var liveWasPausedBeforeStop = false
+    private static let liveReconnectMaxAttempts = 3
+    private static let liveReconnectDelay: TimeInterval = 5
     /// 配信の開始の世代。開始の用意 (中継の URL の解決) が非同期の
     /// ため、遅れて届いた用意が、新しい開始や停止より後から効かない
     /// ようにするために使う。
@@ -2849,6 +2859,10 @@ final class LivePlayerViewController: UIViewController {
         pendingStreamStartPause = false
         startWatchdog?.invalidate()
         startWatchdog = nil
+        // 自動のつなぎ直しの予約も取り消す (世代の更新でも無効に
+        // なるが、こちらでも明示的に止める)。
+        liveReconnectWorkItem?.cancel()
+        liveReconnectWorkItem = nil
         // 字幕の抜き取り口と更新タイマーも止める (中継は他の再生と共用の
         // ため、残しておくと関係ない経路でも読み取りが続いてしまう)。
         StreamRelayServer.shared.setLiveCaptionTap(nil)
@@ -2876,6 +2890,30 @@ final class LivePlayerViewController: UIViewController {
             NowPlayingManager.shared.end(owner: self)
             nowPlayingBegun = false
         }
+    }
+
+    /// 放送の受信が止まったときの、自動のつなぎ直しを予約する。
+    /// 上限 (3回) に達していたら、つなぎ直さず知らせだけにする。
+    /// 予約は開始の世代で守られ、止める・作り直す操作
+    /// (stopStream) でも取り消されるため、利用者の操作の後に
+    /// 勝手に始まることはない。
+    private func scheduleLiveReconnect() {
+        guard liveReconnectAttempts < Self.liveReconnectMaxAttempts else {
+            messageLabel.text = "放送の受信が止まりました。"
+            return
+        }
+        liveReconnectAttempts += 1
+        messageLabel.text = "放送の受信が止まりました。自動でつなぎ直します。"
+        liveReconnectWorkItem?.cancel()
+        let generation = streamStartGeneration
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, self.streamStartGeneration == generation else { return }
+            self.liveReconnectWorkItem = nil
+            self.startStream()
+        }
+        liveReconnectWorkItem = workItem
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Self.liveReconnectDelay, execute: workItem)
     }
 
     // MARK: - 字幕 (生放送)
@@ -4244,13 +4282,29 @@ extension LivePlayerViewController {
     /// プレイヤーであることは受け口側で照合済み。ここはメイン側で
     /// 呼ばれる。
     private func handleVLCStateChanged(_ newState: VLCMediaPlayerState) {
-        // 開始に失敗したら、真っ黒のまま無言にせず、その旨を表示する
-        // (録画側と同じ扱い。再生の仕組み自体は変えていない)。
+        // 一時停止の直後に「止まった」が届いたかどうかを控える
+        // (利用者が止めている間に流れが切れた場合の扱い分けに使う)。
+        if newState == .paused {
+            liveWasPausedBeforeStop = true
+        } else if newState == .playing {
+            liveWasPausedBeforeStop = false
+        }
         if newState == .error {
-            messageLabel.text = "再生を開始できませんでした。"
+            // 失敗の表示は、開始前と開始後で分ける (録画側と同じ
+            // 文言)。真っ黒のまま無言にはしない。
+            if didStartPlaying {
+                messageLabel.text = "再生中にエラーが発生し、再生が止まりました。"
+            } else {
+                messageLabel.text = "再生を開始できませんでした。"
+            }
         } else if newState == .playing {
             // 再生が始まったので、開始の見張りは止める。
             didStartPlaying = true
+            // 自動のつなぎ直しの回数も消す (切れては繋ぎ直す、を
+            // 繰り返すたびに上限まで使えるようにするため)。
+            liveReconnectAttempts = 0
+            liveReconnectWorkItem?.cancel()
+            liveReconnectWorkItem = nil
             // 再生が実際に始まった合図で、消去タイマーを必ず
             // 仕掛ける (録画再生と同じ。開いた直後は画面の
             // 出入りの時点ではまだ再生が始まっておらず、仕掛け
@@ -4258,8 +4312,26 @@ extension LivePlayerViewController {
             scheduleHideControls()
             startWatchdog?.invalidate()
             startWatchdog = nil
-            if messageLabel.text == "再生を開始できませんでした。" {
+            // 失敗や切断の知らせを出していた場合は、始まったので消す。
+            if ["再生を開始できませんでした。",
+                "再生中にエラーが発生し、再生が止まりました。",
+                "放送の受信が止まりました。",
+                "放送の受信が止まりました。自動でつなぎ直します。"]
+                .contains(messageLabel.text ?? "") {
                 messageLabel.text = nil
+            }
+        } else if newState == .stopped {
+            // 自分で止めた場合は delegate を先に外してあるため、
+            // ここへ届く「止まった」は、受信が切れたものとして
+            // 扱う (VLCKit 4 では、切れた場合にエラーを経由せず
+            // この知らせだけが届く)。真っ黒のまま無言にせず、
+            // 知らせたうえで自動でつなぎ直す。利用者が一時停止
+            // している間に切れた場合は、つなぎ直さず知らせだけ
+            // にする (勝手に再生を再開しないため)。
+            if liveWasPausedBeforeStop {
+                messageLabel.text = "放送の受信が止まりました。"
+            } else {
+                scheduleLiveReconnect()
             }
         }
         refreshPlayPauseIcon()
