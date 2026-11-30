@@ -80,7 +80,7 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 見出し行 (「録画番組一覧 ○件」だけ。ボタン類は下の行へ分けた)。
     private let listHeaderView = UIView()
     /// ボタンの行 (見出し行の直下)。左にフィルタと選択、右端に
-    /// 一覧／グリッドの切り替えを置く。ゴミ箱の選択の行と同じ高さ。
+    /// 一覧／グリッドの切り替えを置く。高さは 38 (buttonRowHeight)。
     private let buttonRowView = UIView()
     private let listTitleLabel = UILabel()
     private let countLabel = UILabel()
@@ -128,10 +128,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 余白 16px) の合計に合わせた値。
     private static let listHeaderHeight: CGFloat = 54
     /// ボタンの行の高さ。ボタンの高さ 28 に上下 5 ずつの空きを足した
-    /// 値。ゴミ箱の選択の行は、見出し帯の高さの違い (60 と 54) を
-    /// 吸収して「見出しの文字から最初の中身まで」の間隔をこちらに
-    /// そろえるため、行 35・ピルの上の空き 2 にしてある
-    /// (ゴミ箱側の buildSelectRow の注記を参照)。
+    /// 値。ゴミ箱の選択の行は、ピルの上の空き 2 で上の開き (見出しの
+    /// 文字からピルまで) をこちらにそろえ、下の空きはスクロールした
+    /// ときの開きを上の開きとそろえるため 19 にしてあり、行の高さは
+    /// 49 (ゴミ箱側の buildSelectRow の注記を参照)。
     private static let buttonRowHeight: CGFloat = 38
     /// 複数選択の入り口のピル (ボタンの行で、フィルタの右隣。
     /// ゴミ箱の「選択する」のピルと同じ見た目)。
