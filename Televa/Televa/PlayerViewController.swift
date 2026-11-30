@@ -4519,6 +4519,24 @@ final class PlayerViewController: UIViewController {
                 self.leftScreenDuringPiP = false
                 Self.retainedForPiP = nil
                 self.stopPlayback()
+                return
+            }
+            // 画面へ戻ってきたときは、小窓に入る前に再生中だった
+            // なら再生が続くようにする。終了の処理に紛れた一時
+            // 停止で止まってしまった場合は、ここで再生し直す。
+            // 窓の中のボタンで利用者が止めた場合は、止めたまま
+            // にする (描き先側の判定に従う)。小窓の最中に最後まで
+            // 再生し終わっていた場合と、失敗していた場合は、
+            // 再生し直さない (終わりの判定と同じ物差しで見る)。
+            let duration = self.effectiveDuration
+            let reachedEnd = duration.isFinite && duration > 0
+                && self.currentPosition() >= duration - 5
+            if pipDrawable.shouldResumeAfterStop, !reachedEnd,
+               !self.vlcSawError, self.playbackIntentPlaying,
+               !self.isCurrentlyPlaying() {
+                self.playAtCurrentRate()
+                self.chaseUserPaused = false
+                self.updatePlayPauseIcon()
             }
         }
         pipDrawable.onStartFailed = { [weak self, weak pipDrawable] in

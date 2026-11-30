@@ -69,6 +69,24 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
     private(set) var isActive = false
     /// 開始の手続きの最中かどうか。
     private(set) var isPending = false
+    /// 小窓再生を始めた時点で、再生中だったかどうか。
+    /// 終わったときに再生を続けるべきかの判定に使う。
+    private(set) var wasPlayingWhenStarted = false
+    /// 小窓の最中に、利用者が窓の中のボタンで一時停止したかどうか。
+    /// 終了の処理に紛れて届く一時停止では立てない (そちらは
+    /// 利用者の操作ではないため)。
+    private(set) var userPausedDuringPiP = false
+    /// 終了の処理に入っているかどうか。終わりの知らせを受けた
+    /// あとは、窓側から届く一時停止は終了の処理の一部として
+    /// 扱い、元の画面へは渡さない。
+    private var isEnding = false
+
+    /// 小窓再生が終わったときに、再生を続けるべきかどうか。
+    /// 始めた時点で再生中で、窓の中のボタンで利用者が止めて
+    /// いなければ、続ける側に倒す。
+    var shouldResumeAfterStop: Bool {
+        wasPlayingWhenStarted && !userPausedDuringPiP
+    }
 
     /// 小窓再生を始められる状態かどうか (用意が届いていて、
     /// 端末が対応している)。
@@ -87,6 +105,11 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
     /// 小窓再生を始める。用意ができていないときは何もしない。
     func start() {
         guard isReady, !isActive, !isPending else { return }
+        // 終わったときに再生を続けるべきかの判定のため、始める
+        // 時点の再生状態を控え、窓側の操作の控えも戻しておく。
+        wasPlayingWhenStarted = playingProvider()
+        userPausedDuringPiP = false
+        isEnding = false
         isPending = true
         onStateChanged?()
         startWatchdog?.invalidate()
@@ -149,6 +172,10 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
         isPending = false
         isActive = started
         if !started, wasActive {
+            // 終わりの知らせを受けたら、以後は終了の処理の最中
+            // として扱う。このあと窓側から届く一時停止は、終了
+            // の処理に紛れたものとして元の画面へ渡さない。
+            isEnding = true
             onRestoreInterface?()
             onStoppedAfterActive?()
         }
@@ -212,6 +239,11 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
     func play() {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.disposed else { return }
+            // 窓の中のボタンで再生し直した場合は、利用者が止めた
+            // 扱いを取り消す (終わったときに止めたままにしない)。
+            if self.isActive || self.isPending {
+                self.userPausedDuringPiP = false
+            }
             self.playAction()
         }
     }
@@ -219,6 +251,15 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
     func pause() {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.disposed else { return }
+            // 終了の処理に入ったあとや、小窓が既に終わったあとに
+            // 届く一時停止は、終了の処理の一部として届いたもの
+            // で、利用者が窓のボタンで止めた操作ではない。
+            // 元の画面へ渡すと、画面へ戻ったときに止まったままに
+            // なってしまうため、ここで受け止めて渡さない。
+            guard !self.isEnding, self.isActive || self.isPending else { return }
+            // 窓の中のボタンで利用者が止めた操作として控える
+            // (終わったときに、止めたままにするため)。
+            self.userPausedDuringPiP = true
             self.pauseAction()
         }
     }

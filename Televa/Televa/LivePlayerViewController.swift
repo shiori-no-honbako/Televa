@@ -2859,6 +2859,19 @@ final class LivePlayerViewController: UIViewController {
                 self.leftScreenDuringPiP = false
                 Self.retainedForPiP = nil
                 self.finishPiPDeferredCleanup()
+                return
+            }
+            // 画面へ戻ってきたときは、小窓に入る前に再生中だった
+            // なら再生が続くようにする。終了の処理に紛れた一時
+            // 停止で止まってしまった場合は、ここで再生し直す。
+            // 窓の中のボタンで利用者が止めた場合は、止めたまま
+            // にする (描き先側の判定に従う)。流れが切れて止まった
+            // 場合は、つなぎ直しの側の復旧に任せるため、ここでは
+            // 触らない (一時停止の状態で止まっている場合だけが
+            // 対象)。
+            if pipDrawable.shouldResumeAfterStop,
+               self.vlcPlayer?.state == .paused {
+                self.playStream()
             }
         }
         pipDrawable.onStartFailed = { [weak self, weak pipDrawable] in
