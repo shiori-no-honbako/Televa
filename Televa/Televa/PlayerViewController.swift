@@ -373,6 +373,17 @@ final class PlayerViewController: UIViewController {
     /// エラーの後に届く「止まった」の知らせを、最後まで再生した
     /// ものとして扱わないために使う (プレイヤーを作るたびに消す)。
     private var vlcSawError = false
+    /// VLCKit 経路で、直近の読み込み具合の知らせ (0.0〜1.0) と
+    /// 届いた時刻。移動後の止まりの見張りで使う。
+    private var vlcLastBufferingProgress: Float = 1
+    private var vlcLastBufferingAt: Date?
+    /// VLCKit 経路で、移動した後に再生が再開するかを見張るための
+    /// 控え。移動先、見張りを始めた時刻、直前に見た位置、試し直し
+    /// 済みかどうか。見張り自体は進み具合の更新 (0.5秒ごと) から行う。
+    private var vlcSeekWatchTarget: Double?
+    private var vlcSeekWatchStartedAt: Date?
+    private var vlcSeekWatchLastPosition: Double = 0
+    private var vlcSeekWatchRetried = false
 #endif
     /// 録画再生で VLCKit を使うときの受け取りの溜め (ミリ秒)。
     /// 生放送 (低遅延オン 1000 / オフ 4000ms) と違い、録画は放送との
@@ -4420,6 +4431,8 @@ final class PlayerViewController: UIViewController {
         vlcStartWatchdog = nil
         vlcDidStartPlaying = false
         vlcSawError = false
+        vlcSeekWatchTarget = nil
+        vlcSeekWatchStartedAt = nil
         vlcResumeAfterSeek = false
         let vlc = VLCMediaPlayer()
         // 描き先は常に surfaceView (全画面でも置き場所は変わらない)。
@@ -4455,10 +4468,19 @@ final class PlayerViewController: UIViewController {
         // 送り主を控えているため、届いた知らせが今のプレイヤーの
         // ものかを照合してから扱える (止めた後の遅れた知らせが、
         // 作り直した後の再生に当たらないようにするため)。
-        let relay = VLCStateRelay(player: vlc) { [weak self] sender, state in
+        let relay = VLCStateRelay(player: vlc, onState: { [weak self] sender, state in
             guard let self, sender === self.vlcPlayer else { return }
             self.handleVLCStateChanged(state)
-        }
+        }, onBuffering: { [weak self] sender, progress in
+            guard let self, sender === self.vlcPlayer else { return }
+            self.vlcLastBufferingProgress = progress
+            self.vlcLastBufferingAt = Date()
+            // 読み込みが完了したら、移動後の止まりの見張りは終える。
+            if progress >= 1 {
+                self.vlcSeekWatchTarget = nil
+                self.vlcSeekWatchStartedAt = nil
+            }
+        })
         vlcStateRelay = relay
         vlc.delegate = relay
         vlc.media = media
@@ -4534,6 +4556,8 @@ final class PlayerViewController: UIViewController {
         vlcPendingStartPosition = nil
         vlcPendingStartCorrection = nil
         vlcResumeAfterSeek = false
+        vlcSeekWatchTarget = nil
+        vlcSeekWatchStartedAt = nil
         vlcStateRelay = nil
         if let oldPlayer = vlcPlayer {
             vlcPlayer = nil
@@ -4541,17 +4565,78 @@ final class PlayerViewController: UIViewController {
         }
     }
 
-    /// VLCKit 経路の移動。VLC の位置は全体に対する割合で指定する。
-    /// 全体の長さは VLC が読み取った長さを優先し、取れないときは
-    /// 番組の長さで代用する。
+    /// VLCKit 経路の移動。長さが取れているときは時刻で指定する。
+    /// 割合での指定は、再生部品が知っている長さに対する割合として
+    /// 解釈されるため、こちらの番組の長さで割ると移動先がずれる。
+    /// 長さが取れていないとき (追いかけ再生で長さが定まらない
+    /// 場合を含む) は、今までどおり番組の長さを使った割合で指定
+    /// する (時刻での指定は、長さの定まらない流れでは黙って
+    /// 失敗するため)。
     private func vlcSeek(to seconds: Double) {
         guard let vlcPlayer else { return }
         let length = vlcLengthSeconds
-        let denom = (length.isFinite && length > 0) ? length : effectiveDuration
+        if length.isFinite, length > 0 {
+            let clamped = max(0, min(seconds, length))
+            vlcPlayer.time = VLCTime(number: NSNumber(value: Int(clamped * 1000)))
+            armVLCSeekWatch(target: clamped)
+            return
+        }
+        let denom = effectiveDuration
         guard denom > 0 else { return }
         let clamped = max(0, min(seconds, denom))
         // VLCKit 4 では位置の型が Double (3系は Float)。
         vlcPlayer.position = clamped / denom
+        armVLCSeekWatch(target: clamped)
+    }
+
+    /// 移動後の止まりの見張りを仕掛ける。新しい移動のたびに、
+    /// 試し直しの控えは消す。
+    private func armVLCSeekWatch(target: Double) {
+        vlcSeekWatchTarget = target
+        vlcSeekWatchStartedAt = Date()
+        vlcSeekWatchLastPosition = currentPosition()
+        vlcSeekWatchRetried = false
+    }
+
+    /// VLCKit 経路で、移動した後に再生が再開しないままになる状態の
+    /// 見張り (進み具合の更新から呼ぶ)。VLCKit 4 では、移動しても
+    /// 状態は変わらない (止まった合図は来ない) ため、位置の進みと
+    /// 読み込み具合で回復を判定する。8秒たっても回復しなければ、
+    /// 同じ位置への移動と再生の再開を1回だけ試し、それでも駄目
+    /// なら表示を出す。利用者が止めている間は発動しない (進まなく
+    /// て当然のため。判定は発動のたびに行う)。
+    private func updateVLCSeekWatchdog(current: Double) {
+        guard let target = vlcSeekWatchTarget,
+              let startedAt = vlcSeekWatchStartedAt else { return }
+        guard playbackIntentPlaying, !didLeaveScreen else { return }
+        // 回復の判定: 目標付近へ着いた、または位置が進み始めた
+        // (移動が詰まっている間は、再生部品が時刻の更新を捨てる
+        // ため、位置は止まったままになる)。
+        if abs(current - target) <= 2 {
+            vlcSeekWatchTarget = nil
+            vlcSeekWatchStartedAt = nil
+            return
+        }
+        if isCurrentlyPlaying(), abs(current - vlcSeekWatchLastPosition) >= 0.1 {
+            vlcSeekWatchTarget = nil
+            vlcSeekWatchStartedAt = nil
+            return
+        }
+        vlcSeekWatchLastPosition = current
+        guard Date().timeIntervalSince(startedAt) >= 8 else { return }
+        if !vlcSeekWatchRetried {
+            // 同じ位置へもう一度移動し、再生も試し直す。移動の
+            // 仕掛け直しで試し直し済みの印が消えるため、印と
+            // 見張りの開始時刻は移動の後に置き直す。
+            vlcSeek(to: target)
+            vlcSeekWatchRetried = true
+            vlcSeekWatchStartedAt = Date()
+            playAtCurrentRate()
+        } else {
+            vlcSeekWatchTarget = nil
+            vlcSeekWatchStartedAt = nil
+            messageLabel.text = "移動先で再生が再開できませんでした。"
+        }
     }
 
     /// VLC が読み取った全体の長さ (秒)。取れないときは NaN。
@@ -5028,6 +5113,11 @@ final class PlayerViewController: UIViewController {
             updateHighlightReel(current: current)
             updateChaseFollow(current: current)
             updateStallRecovery(current: current)
+#if canImport(VLCKit)
+            if vlcPlayer != nil {
+                updateVLCSeekWatchdog(current: current)
+            }
+#endif
             updateCommentListFollow(current: current)
             // 端末内モードでは、サーバーの視聴状態への報告はしない
             // (書き戻しは共通の視聴履歴への同期だけにする)。
@@ -7346,6 +7436,8 @@ extension PlayerViewController {
             }
         } else if newState == .stopped {
             vlcResumeAfterSeek = false
+            vlcSeekWatchTarget = nil
+            vlcSeekWatchStartedAt = nil
             // VLCKit 4 には「最後まで再生した」という状態が無い。
             // 最後まで再生したときも、途中で流れが切れたときも、
             // 同じ「止まった」になる (切れた場合はエラーを経由しない
@@ -7394,6 +7486,8 @@ extension PlayerViewController {
         } else if newState == .error {
             vlcResumeAfterSeek = false
             vlcSawError = true
+            vlcSeekWatchTarget = nil
+            vlcSeekWatchStartedAt = nil
             // 失敗の表示は、開始前と開始後で分ける。開始前は開始の
             // 失敗として、開始後は途中で止まったこととして知らせる
             // (真っ黒のまま無言にしない)。
