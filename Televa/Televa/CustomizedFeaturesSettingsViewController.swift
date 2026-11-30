@@ -22,10 +22,11 @@ import UIKit
 /// 保持されず全部オフになるため、マイページの App version の行を
 /// 7回タップして解放し直したときは、全部オフの状態から始まる。
 ///
-/// 追加タブ (シリーズ・Twitter) の切り替えだけは例外で、段階的な
-/// 公開の解放が済んだ端末でのみ、画面の末尾に出す。この2つは
-/// 改造版サーバー向けの機能ではなく、全体トグルの対象にもしない
-/// (全体をオフにしても、切り替えの値も解放の状態も戻らない)。
+/// 合言葉側の切り替え (追加タブのシリーズ・Twitter と「本家
+/// サーバーの環境を再現」) は、合言葉の解放が済んだ端末でのみ、
+/// 画面の末尾に出す。この区分も全体トグルの対象で、全体をオフに
+/// すると切り替えが全部オフに落ち、合言葉の解放も戻る (次に
+/// 全体をオンにしても、合言葉を入れ直すまで出てこない)。
 final class CustomizedFeaturesSettingsViewController: SettingsDetailViewController {
     private let masterSwitch = UISwitch()
     private let protectionSwitch = UISwitch()
@@ -126,11 +127,10 @@ final class CustomizedFeaturesSettingsViewController: SettingsDetailViewControll
             contentStack.addArrangedSubview(view)
         }
 
-        // 追加タブ (シリーズ・Twitter) の切り替えは、段階的な公開の
-        // 解放が済んだ端末でのみ出す。この2つは改造版サーバー向けの
-        // 機能ではないため、上の全体トグルの対象にはしない (全体を
-        // オフにして個別が全部オフに落ちる作りの対象外で、解放の
-        // 状態も戻らない)。
+        // 合言葉側の切り替え (追加タブのシリーズ・Twitter と
+        // 「本家サーバーの環境を再現」) は、合言葉の解放が済んだ
+        // 端末でのみ出す。全体トグルをオフにすると、この区分の
+        // 切り替えも全部オフに落ち、解放の状態も戻る。
         if SettingsStore.shared.extraPanelTabsUnlocked {
             contentStack.addArrangedSubview(makeDivider())
             contentStack.addArrangedSubview(itemGroup(

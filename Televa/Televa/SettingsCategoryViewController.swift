@@ -350,9 +350,10 @@ final class SettingsCategoryViewController: UIViewController {
 
     /// App version の行の長押し。追加タブ (シリーズ・Twitter) の
     /// 段階的な公開の解放のため、伏せ字の入力欄を出す。解放済みの
-    /// 端末では何もしない (解放は端末ごとに覚え、一度解放したら
-    /// 戻らない)。入力欄には手がかりになる文面を出さず、合わない
-    /// ときも汎用の文だけを知らせる。
+    /// 端末では何もしない (解放は端末ごとに覚える。拡張オプション
+    /// の全体トグルをオフにすると、解放は戻る)。入力欄には
+    /// 手がかりになる文面を出さず、合わないときも汎用の文だけを
+    /// 知らせる。
     @objc private func appVersionRowLongPressed(_ recognizer: UILongPressGestureRecognizer) {
         guard recognizer.state == .began else { return }
         guard !SettingsStore.shared.extraPanelTabsUnlocked else { return }

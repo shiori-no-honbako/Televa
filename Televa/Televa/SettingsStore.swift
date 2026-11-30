@@ -1236,8 +1236,10 @@ final class SettingsStore {
 
     /// 追加タブ (シリーズ・Twitter) の段階的な公開のための解放状態。
     /// 解放済みの端末では、この2つのタブと、その切り替えが常に出る。
-    /// 解放は端末ごとに覚え、一度解放したら戻らない。拡張オプション
-    /// の解放とは独立で、あちらの全体オフでも戻らない。
+    /// 解放は端末ごとに覚える。ただし、拡張オプションの全体トグル
+    /// をオフにしたときは、合言葉側の切り替え全部と一緒にこの
+    /// 解放も戻る (resetCustomizedFeatureToggles)。再び使うには、
+    /// 合言葉を入れ直す。
     /// 正式に公開する許可が出たら、この解放の仕組みごと外し、
     /// 切り替えを常時表示に戻すこと。
     var extraPanelTabsUnlocked: Bool {
@@ -1380,6 +1382,10 @@ final class SettingsStore {
 
     /// 個別トグルを全部オフにする。全体トグルをオフにしたときに
     /// 呼び、解放し直したときは全部オフの状態から始まるようにする。
+    /// 合言葉側の切り替え (追加タブのシリーズ・Twitter と「本家
+    /// サーバーの環境を再現」) も対象で、合言葉の解放状態も
+    /// あわせて戻す。そのため、次に全体トグルをオンにしても、
+    /// 合言葉を入れ直すまで合言葉側の区分は出てこない。
     func resetCustomizedFeatureToggles() {
         customizedProtectionEnabled = false
         customizedTrashEnabled = false
@@ -1388,6 +1394,10 @@ final class SettingsStore {
         customizedRecordingResultsEnabled = false
         customizedTunerInUseEnabled = false
         customizedOfflineEnabled = false
+        panelShowSeriesTab = false
+        panelShowTwitterTab = false
+        upstreamServerPlaybackEnabled = false
+        extraPanelTabsUnlocked = false
     }
 
     // MARK: - データ放送 (端末ごとの設定)
