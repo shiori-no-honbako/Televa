@@ -448,6 +448,15 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 行自体はゴミ箱が空でないときだけ出し、「選択する」のピルは
     /// その中でも管理者のときだけ出す (出し分けは
     /// updateControlsVisibility)。
+    /// 行の高さとピルの縦位置は、録画一覧のボタンの行と「見出しの
+    /// 文字から最初の中身まで」の間隔がそろうように決めてある:
+    /// 録画一覧は見出し行 54 の中央の文字から、ボタンの行 (38、
+    /// ピルは上下 5 ずつ) を経て、最初のカードまで文字の下端から
+    /// 約 18.8 + 28 + 15 の間隔。ゴミ箱の見出し帯は 60 で文字の
+    /// 下端までの余りが約 3 大きいため、選択の行は 35 にし、
+    /// ピルの上の間隔を 2 にして、その分を吸収する (下の間隔 5 は
+    /// 録画一覧と同じ)。見出し帯・お知らせ文・並び替えの置き場所は
+    /// 変えていない。
     private func buildSelectRow() {
         selectRowView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(selectRowView)
@@ -468,7 +477,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
             selectRowView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             selectRowHeightConstraint!,
             selectButton.leadingAnchor.constraint(equalTo: selectRowView.leadingAnchor, constant: 16),
-            selectButton.centerYAnchor.constraint(equalTo: selectRowView.centerYAnchor),
+            selectButton.topAnchor.constraint(equalTo: selectRowView.topAnchor, constant: 2),
             selectButton.heightAnchor.constraint(equalToConstant: 28),
         ])
         selectRowView.isHidden = true
@@ -715,7 +724,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     private func updateControlsVisibility() {
         let showsSelectRow = !items.isEmpty
         selectRowView.isHidden = !showsSelectRow
-        selectRowHeightConstraint?.constant = showsSelectRow ? 38 : 0
+        selectRowHeightConstraint?.constant = showsSelectRow ? 35 : 0
         selectButton.isHidden = !isAdminUser
         bulkBar.isHidden = !isSelectionMode
         if isSelectionMode {
