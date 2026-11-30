@@ -347,8 +347,9 @@ final class PlayerViewController: UIViewController {
     private var vlcTimeTimer: Timer?
     /// VLCKit 経路で、開始位置の控え。開始位置はメディアの指定
     /// (":start-time") で最初から渡すのが本筋で、こちらは、その指定が
-    /// 効かずに先頭から始まってしまったときの受け皿 (再生開始の合図で、
-    /// 現在位置が控えと大きく違う場合だけ移る)。
+    /// 効かずに先頭から始まってしまったときの受け皿 (位置が読める
+    /// ようになった最初の時刻の更新で、現在位置が控えと大きく
+    /// 違う場合だけ移る)。
     private var vlcPendingStartPosition: Double?
     /// VLCKit 経路で、再生が始まる前に届いた開始位置の補正の保留分。
     /// 準備が終わる前に位置を送っても再生部品に届かないことがある
@@ -4516,8 +4517,8 @@ final class PlayerViewController: UIViewController {
                 self.messageLabel.text = "再生を開始できませんでした。"
             }
         }
-        // 開始位置の控え (デリゲート側で、":start-time" の指定が効いて
-        // いなかった場合の受け皿として使う)。
+        // 開始位置の控え (進み具合の更新側で、":start-time" の指定が
+        // 効いていなかった場合の受け皿として使う)。
         vlcPendingStartPosition = seconds > 0 ? seconds : nil
         // 前の再生で保留していた開始位置の補正は、新しい開始では
         // 意味を持たないため破棄する。
@@ -4587,6 +4588,30 @@ final class PlayerViewController: UIViewController {
         // VLCKit 4 では位置の型が Double (3系は Float)。
         vlcPlayer.position = clamped / denom
         armVLCSeekWatch(target: clamped)
+    }
+
+    /// VLCKit 経路で、開始位置の受け皿 (進み具合の更新から呼ぶ)。
+    /// 開始位置はメディアの指定 (":start-time") で渡してある。
+    /// 再生が始まった合図の時点では再生部品の位置がまだ空 (0)
+    /// のため、その時点で比べるとほぼ毎回「効いていない」と
+    /// 判定して移り直してしまう。そのため、時刻の更新が届いて
+    /// 位置が読めるようになった最初の回でだけ比べ、指定が
+    /// 効かず先頭から始まっているときだけ移る。この移動は
+    /// 開始位置の指定に伴う内部の位置合わせなので、「利用者が
+    /// 動かした」印は付けない (後から届く確定した続き位置が、
+    /// 利用者の操作と間違われて捨てられないため)。
+    private func applyVLCStartPositionFallbackIfNeeded() {
+        guard let start = vlcPendingStartPosition, let vlcPlayer else { return }
+        // 位置がまだ空の間は比べない (空は 0 として返ってくる
+        // ため、時刻そのものが届いているかで見る)。
+        guard vlcPlayer.time.intValue > 0 else { return }
+        vlcPendingStartPosition = nil
+        // 保留の間に利用者が自分で位置を動かしていたら、
+        // その位置を優先して移らない (開始位置の補正と同じ)。
+        guard start > 0, !userSeekedSinceStart else { return }
+        if abs(currentPosition() - start) > 3 {
+            seek(to: start, isUserInitiated: false)
+        }
     }
 
     /// 移動後の止まりの見張りを仕掛ける。新しい移動のたびに、
@@ -5115,6 +5140,7 @@ final class PlayerViewController: UIViewController {
             updateStallRecovery(current: current)
 #if canImport(VLCKit)
             if vlcPlayer != nil {
+                applyVLCStartPositionFallbackIfNeeded()
                 updateVLCSeekWatchdog(current: current)
             }
 #endif
@@ -7405,20 +7431,12 @@ extension PlayerViewController {
                 if !userSeekedSinceStart {
                     seek(to: correction)
                 }
-            } else if let start = vlcPendingStartPosition {
-                vlcPendingStartPosition = nil
-                // 開始位置はメディアの指定で最初から渡してある。
-                // 指定が効いて、その位置から始まっているときは
-                // 移り直さない (二重に飛んで見えるため)。指定が
-                // 効かず先頭から始まっているときだけ、今まで
-                // どおりここで移る。この移動は開始位置の指定に
-                // 伴う内部の位置合わせなので、「利用者が動かした」
-                // 印は付けない (後から届く確定した続き位置が、
-                // 利用者の操作と間違われて捨てられないため)。
-                if start > 0, abs(currentPosition() - start) > 3 {
-                    seek(to: start, isUserInitiated: false)
-                }
             }
+            // 開始位置の受け皿 (vlcPendingStartPosition) はここでは
+            // 扱わない。この合図の時点では再生部品の位置がまだ空
+            // (0) のため、比べるとほぼ毎回「効いていない」ことに
+            // なって移り直してしまう。位置が読めるようになった
+            // 最初の時刻の更新で比べる (進み具合の更新側)。
             if let pending = pendingQualityWriteBack,
                pending == quality {
                 SettingsStore.shared.setStreamingQuality(pending, media: .video, profile: profile)
