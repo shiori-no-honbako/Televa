@@ -644,6 +644,16 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
                     didFinishDownloadingTo location: URL) {
         guard let description = downloadTask.taskDescription,
               let videoID = Int(description) else { return }
+        // ダウンロードの完了は HTTP の成功を意味しない。サーバーが
+        // エラーを返したとき (認証切れの 401、404、500 など) も
+        // この受け口は呼ばれ、届いた中身はログイン画面やエラーの
+        // 応答になってしまうため、ステータスが 200 番台でなければ
+        // ファイルは移さず、失敗として扱う。
+        guard let http = downloadTask.response as? HTTPURLResponse,
+              (200 ..< 300).contains(http.statusCode) else {
+            setPhase(.failed(message: "サーバーからエラーの応答が返りました。"), for: videoID)
+            return
+        }
         // 届いたファイルは、この呼び出しが終わると消されるため、
         // その場で置き場へ移す。
         let library = OfflineVideoLibrary.shared
