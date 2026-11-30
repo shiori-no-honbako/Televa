@@ -365,6 +365,10 @@ final class PlayerViewController: UIViewController {
     private var vlcStartWatchdog: Timer?
     /// VLCKit 経路で、一度でも再生が始まったかどうか (見張りの判定用)。
     private var vlcDidStartPlaying = false
+    /// VLCKit の状態の知らせの受け口 (プレイヤーごとに作る)。
+    /// delegate は弱い参照のため、画面側で保持する。受け口が送り主の
+    /// プレイヤーを控えていて、知らせはそこで照合してから扱う。
+    private var vlcStateRelay: VLCStateRelay?
 #endif
     /// 録画再生で VLCKit を使うときの受け取りの溜め (ミリ秒)。
     /// 生放送 (低遅延オン 1000 / オフ 4000ms) と違い、録画は放送との
@@ -4413,7 +4417,6 @@ final class PlayerViewController: UIViewController {
         vlcDidStartPlaying = false
         vlcResumeAfterSeek = false
         let vlc = VLCMediaPlayer()
-        vlc.delegate = self
         // 描き先は常に surfaceView (全画面でも置き場所は変わらない)。
         vlc.drawable = surfaceView
         // VLCKit 4 ではメディアの用意が失敗することがある形
@@ -4443,6 +4446,16 @@ final class PlayerViewController: UIViewController {
         for (key, value) in SettingsStore.shared.serverAuthHeaders {
             media.addOption(":http-header=\(key): \(value)")
         }
+        // 状態の知らせは、プレイヤーごとの受け口で受ける。受け口が
+        // 送り主を控えているため、届いた知らせが今のプレイヤーの
+        // ものかを照合してから扱える (止めた後の遅れた知らせが、
+        // 作り直した後の再生に当たらないようにするため)。
+        let relay = VLCStateRelay(player: vlc) { [weak self] sender, state in
+            guard let self, sender === self.vlcPlayer else { return }
+            self.handleVLCStateChanged(state)
+        }
+        vlcStateRelay = relay
+        vlc.delegate = relay
         vlc.media = media
         vlcPlayer = vlc
         // 字幕: 蓄えを空にし直し、アプリ内の中継へ抜き取り口を登録する。
@@ -4495,10 +4508,9 @@ final class PlayerViewController: UIViewController {
     /// 部品への参照を呼び出し側で先に手放したうえで、止める処理自体は
     /// 裏へ渡し、画面側はすぐ返るようにする。
     private func stopVLCPlayerInBackground(_ player: VLCMediaPlayer) {
-        // 状態の知らせの受け口は先に外す。VLCKit 4 の知らせには
-        // 送り主が付いてこないため、止めた後の遅れた知らせが
-        // 作り直した後の再生のものとして扱われないようにする
-        // (3系で送り主を見て弾いていた仕組みの置き換え)。
+        // 状態の知らせの受け口は先に外す。受け口側でも送り主が
+        // 今のプレイヤーかを照合しているが、止めた後の遅れた
+        // 知らせは、ここで先に外しておくことで大半が届かなくなる。
         player.delegate = nil
         DispatchQueue.global(qos: .userInitiated).async {
             player.stop()
@@ -4517,6 +4529,7 @@ final class PlayerViewController: UIViewController {
         vlcPendingStartPosition = nil
         vlcPendingStartCorrection = nil
         vlcResumeAfterSeek = false
+        vlcStateRelay = nil
         if let oldPlayer = vlcPlayer {
             vlcPlayer = nil
             stopVLCPlayerInBackground(oldPlayer)
@@ -7211,110 +7224,139 @@ extension PlayerViewController: AVPictureInPictureControllerDelegate {
 }
 
 #if canImport(VLCKit)
-extension PlayerViewController: VLCMediaPlayerDelegate {
+/// VLCKit の知らせの受け口 (プレイヤーごとに1つ作る)。
+/// VLCKit 4 の知らせには送り主が付いてこないため、受け口が自分の
+/// プレイヤーを控えておき、知らせと一緒に画面側へ渡す。画面側は
+/// 今のプレイヤーと照合してから扱うため、古いプレイヤーの遅れた
+/// 知らせが新しい再生に当たらなくなる。delegate は弱い参照のため、
+/// 画面側がこの受け口を保持する。
+/// 知らせは再生部品の鍵を持ったまま呼ばれるため、受け口の中では
+/// 再生部品への問い合わせはせず、メイン側へ渡すだけにする。
+private final class VLCStateRelay: NSObject, VLCMediaPlayerDelegate {
+    weak var player: VLCMediaPlayer?
+    private let onState: (VLCMediaPlayer, VLCMediaPlayerState) -> Void
+    private let onBuffering: ((VLCMediaPlayer, Float) -> Void)?
+
+    init(player: VLCMediaPlayer,
+         onState: @escaping (VLCMediaPlayer, VLCMediaPlayerState) -> Void,
+         onBuffering: ((VLCMediaPlayer, Float) -> Void)? = nil) {
+        self.player = player
+        self.onState = onState
+        self.onBuffering = onBuffering
+    }
+
+    func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) {
+        guard let player else { return }
+        let onState = self.onState
+        DispatchQueue.main.async { onState(player, newState) }
+    }
+
+    func mediaPlayerBufferingChanged(_ progress: Float) {
+        guard let player, let onBuffering else { return }
+        DispatchQueue.main.async { onBuffering(player, progress) }
+    }
+}
+
+extension PlayerViewController {
     /// VLC 側の状態変化に、画面内のボタンとロック画面の表示を追随させる
     /// (生放送と同じ作り)。再生が始まった合図では、開始位置の指定が
     /// 効いていなかった場合の受け皿の移動と、画質の切り替え完了時点の
     /// 書き戻しも行う (AVPlayer 経路の再生状態の観測にあたる)。
-    /// VLCKit 4 では、知らせは状態そのものが渡る形に変わった
-    /// (送り主のプレイヤーは付いてこない)。前のプレイヤーの遅れた
-    /// 知らせを弾く仕組みは、止めるときに先に delegate を外す形で
-    /// 保つ (stopVLCPlayerInBackground 側)。
-    func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.vlcPlayer != nil else { return }
-            if newState == .playing {
-                self.vlcDidStartPlaying = true
-                self.playbackDidStart = true
-                // 再生が実際に始まった合図で、消去タイマーを必ず
-                // 仕掛ける (AVPlayer 経路の再生状態の観測と同じ。
-                // シークの最中に再生判定が落ちて仕掛け直しに失敗
-                // しても、再生へ戻ったこの合図で仕掛け直される)。
-                self.scheduleHideControls()
-                self.vlcResumeAfterSeek = false
-                self.vlcStartWatchdog?.invalidate()
-                self.vlcStartWatchdog = nil
-                // 見張りが先に失敗を表示していた場合は、始まったので消す。
-                if self.messageLabel.text == "再生を開始できませんでした。" {
-                    self.messageLabel.text = nil
+    /// 知らせは受け口 (VLCStateRelay) 経由で届き、送り主が今の
+    /// プレイヤーであることは受け口側で照合済み。ここはメイン側で
+    /// 呼ばれる。
+    private func handleVLCStateChanged(_ newState: VLCMediaPlayerState) {
+        if newState == .playing {
+            vlcDidStartPlaying = true
+            playbackDidStart = true
+            // 再生が実際に始まった合図で、消去タイマーを必ず
+            // 仕掛ける (AVPlayer 経路の再生状態の観測と同じ。
+            // シークの最中に再生判定が落ちて仕掛け直しに失敗
+            // しても、再生へ戻ったこの合図で仕掛け直される)。
+            scheduleHideControls()
+            vlcResumeAfterSeek = false
+            vlcStartWatchdog?.invalidate()
+            vlcStartWatchdog = nil
+            // 見張りが先に失敗を表示していた場合は、始まったので消す。
+            if messageLabel.text == "再生を開始できませんでした。" {
+                messageLabel.text = nil
+            }
+            // 準備が終わった時点の移動は、どれか一方にまとめる
+            // (全部効かせると何度も飛んで見えるため)。優先順位は、
+            // 再生が始まる前に利用者が指定した移動先、保留していた
+            // 開始位置の補正 (サーバーで確定した続き位置)、仮の
+            // 開始位置の受け皿の順。
+            if let pendingSeek = pendingPreStartSeek {
+                pendingPreStartSeek = nil
+                vlcPendingStartCorrection = nil
+                vlcPendingStartPosition = nil
+                seek(to: pendingSeek)
+            } else if let correction = vlcPendingStartCorrection {
+                vlcPendingStartCorrection = nil
+                vlcPendingStartPosition = nil
+                // 保留の間に利用者が自分で位置を動かしていたら、
+                // その位置を優先して移らない。
+                if !userSeekedSinceStart {
+                    seek(to: correction)
                 }
-                // 準備が終わった時点の移動は、どれか一方にまとめる
-                // (全部効かせると何度も飛んで見えるため)。優先順位は、
-                // 再生が始まる前に利用者が指定した移動先、保留していた
-                // 開始位置の補正 (サーバーで確定した続き位置)、仮の
-                // 開始位置の受け皿の順。
-                if let pendingSeek = self.pendingPreStartSeek {
-                    self.pendingPreStartSeek = nil
-                    self.vlcPendingStartCorrection = nil
-                    self.vlcPendingStartPosition = nil
-                    self.seek(to: pendingSeek)
-                } else if let correction = self.vlcPendingStartCorrection {
-                    self.vlcPendingStartCorrection = nil
-                    self.vlcPendingStartPosition = nil
-                    // 保留の間に利用者が自分で位置を動かしていたら、
-                    // その位置を優先して移らない。
-                    if !self.userSeekedSinceStart {
-                        self.seek(to: correction)
-                    }
-                } else if let start = self.vlcPendingStartPosition {
-                    self.vlcPendingStartPosition = nil
-                    // 開始位置はメディアの指定で最初から渡してある。
-                    // 指定が効いて、その位置から始まっているときは
-                    // 移り直さない (二重に飛んで見えるため)。指定が
-                    // 効かず先頭から始まっているときだけ、今まで
-                    // どおりここで移る。この移動は開始位置の指定に
-                    // 伴う内部の位置合わせなので、「利用者が動かした」
-                    // 印は付けない (後から届く確定した続き位置が、
-                    // 利用者の操作と間違われて捨てられないため)。
-                    if start > 0, abs(self.currentPosition() - start) > 3 {
-                        self.seek(to: start, isUserInitiated: false)
-                    }
-                }
-                if let pending = self.pendingQualityWriteBack,
-                   pending == self.quality {
-                    SettingsStore.shared.setStreamingQuality(pending, media: .video, profile: self.profile)
-                    self.pendingQualityWriteBack = nil
-                }
-            } else if newState == .paused {
-                // 移動 (シーク) の直前に再生していたのに、移動先で
-                // 止まったままになってしまった場合は、再生を再開する。
-                // 利用者が自分で止めたときは印が消えているため、
-                // ここには入らない。
-                if self.vlcResumeAfterSeek, self.playbackIntentPlaying,
-                   !self.didLeaveScreen {
-                    self.vlcResumeAfterSeek = false
-                    self.playAtCurrentRate()
-                }
-            } else if newState == .stopped {
-                self.vlcResumeAfterSeek = false
-                // VLCKit 4 には「最後まで再生した」という状態が無い。
-                // 再生が終わると止まった状態になるため、こちらで
-                // 終わりとして扱う。ただし、途中の壊れた区間などで
-                // 手前で止まっただけの場合は、終わったものとして
-                // 扱わない (追いかけ再生の先端到達は、先端付近での
-                // 停止として扱う)。物差しは 3系のときと同じ。
-                // なお、画面側が止める場合は先に delegate を外して
-                // あるため、その知らせはここへは来ない。
-                if self.chaseFollowActive
-                    || self.currentPosition() >= self.effectiveDuration - 5 {
-                    self.handlePlaybackEnded()
-                }
-            } else if newState == .error {
-                self.vlcResumeAfterSeek = false
-                // 失敗の表示は、開始前と開始後で分ける。開始前は開始の
-                // 失敗として、開始後は途中で止まったこととして知らせる
-                // (真っ黒のまま無言にしない)。
-                self.vlcStartWatchdog?.invalidate()
-                self.vlcStartWatchdog = nil
-                if !self.vlcDidStartPlaying {
-                    self.messageLabel.text = "再生を開始できませんでした。"
-                } else if !self.didLeaveScreen {
-                    self.messageLabel.text = "再生中にエラーが発生し、再生が止まりました。"
+            } else if let start = vlcPendingStartPosition {
+                vlcPendingStartPosition = nil
+                // 開始位置はメディアの指定で最初から渡してある。
+                // 指定が効いて、その位置から始まっているときは
+                // 移り直さない (二重に飛んで見えるため)。指定が
+                // 効かず先頭から始まっているときだけ、今まで
+                // どおりここで移る。この移動は開始位置の指定に
+                // 伴う内部の位置合わせなので、「利用者が動かした」
+                // 印は付けない (後から届く確定した続き位置が、
+                // 利用者の操作と間違われて捨てられないため)。
+                if start > 0, abs(currentPosition() - start) > 3 {
+                    seek(to: start, isUserInitiated: false)
                 }
             }
-            self.updatePlayPauseIcon()
-            self.updateNowPlaying()
+            if let pending = pendingQualityWriteBack,
+               pending == quality {
+                SettingsStore.shared.setStreamingQuality(pending, media: .video, profile: profile)
+                pendingQualityWriteBack = nil
+            }
+        } else if newState == .paused {
+            // 移動 (シーク) の直前に再生していたのに、移動先で
+            // 止まったままになってしまった場合は、再生を再開する。
+            // 利用者が自分で止めたときは印が消えているため、
+            // ここには入らない。
+            if vlcResumeAfterSeek, playbackIntentPlaying,
+               !didLeaveScreen {
+                vlcResumeAfterSeek = false
+                playAtCurrentRate()
+            }
+        } else if newState == .stopped {
+            vlcResumeAfterSeek = false
+            // VLCKit 4 には「最後まで再生した」という状態が無い。
+            // 再生が終わると止まった状態になるため、こちらで
+            // 終わりとして扱う。ただし、途中の壊れた区間などで
+            // 手前で止まっただけの場合は、終わったものとして
+            // 扱わない (追いかけ再生の先端到達は、先端付近での
+            // 停止として扱う)。物差しは 3系のときと同じ。
+            // なお、画面側が止める場合は先に delegate を外して
+            // あるため、その知らせはここへは来ない。
+            if chaseFollowActive
+                || currentPosition() >= effectiveDuration - 5 {
+                handlePlaybackEnded()
+            }
+        } else if newState == .error {
+            vlcResumeAfterSeek = false
+            // 失敗の表示は、開始前と開始後で分ける。開始前は開始の
+            // 失敗として、開始後は途中で止まったこととして知らせる
+            // (真っ黒のまま無言にしない)。
+            vlcStartWatchdog?.invalidate()
+            vlcStartWatchdog = nil
+            if !vlcDidStartPlaying {
+                messageLabel.text = "再生を開始できませんでした。"
+            } else if !didLeaveScreen {
+                messageLabel.text = "再生中にエラーが発生し、再生が止まりました。"
+            }
         }
+        updatePlayPauseIcon()
+        updateNowPlaying()
     }
 }
 #endif
