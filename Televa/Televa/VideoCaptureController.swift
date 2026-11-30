@@ -2,8 +2,8 @@
 import CoreImage
 import Foundation
 import UIKit
-#if canImport(MobileVLCKit)
-@preconcurrency import MobileVLCKit
+#if canImport(VLCKit)
+@preconcurrency import VLCKit
 #endif
 
 private enum VideoCaptureFailure: Error { case frameUnavailable }
@@ -49,7 +49,7 @@ final class VideoCaptureController {
         /// 撮影の途中で画面や再生が変わっていないかの確認。
         /// false になったら、結果は捨てる (保存もしない)。
         var isCurrent: () -> Bool
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         /// VLCKit 経路のときのプレイヤー (AVPlayer 経路では nil)。
         var vlcPlayer: VLCMediaPlayer? = nil
 #endif
@@ -76,7 +76,7 @@ final class VideoCaptureController {
 
     func capture(_ request: Request) {
         guard !isCapturing, request.isCurrent() else { return }
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         let hasSource = request.vlcPlayer != nil || request.playerItem != nil
 #else
         let hasSource = request.playerItem != nil
@@ -119,7 +119,7 @@ final class VideoCaptureController {
                 try Task.checkCancellation()
                 guard self.generation == token, request.isCurrent() else { return }
                 let frame: UIImage
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
                 if let vlcPlayer = request.vlcPlayer {
                     let directory = FileManager.default.temporaryDirectory
                         .appendingPathComponent(

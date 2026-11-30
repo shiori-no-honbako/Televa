@@ -1,11 +1,13 @@
-# 生放送 (MPEG-TS) の再生に VLCKit (MobileVLCKit) を使う。
+# 生放送 (MPEG-TS) の再生に VLCKit を使う。
 # 録画再生は AVPlayer が主で、H.265 / HEVC の画質のときだけ VLCKit を使う。
 # 字幕の文字化には libaribcaption を使う (公式の podspec が無いため、
 # ソースを Vendor/ に置いたローカルの pod として取り込む)。
+# VLCKit は 4.0.0a26 に固定 (試し)。3系へ戻すときは、この1行を
+# pod 'MobileVLCKit' に戻す。
 platform :ios, '16.0'
 
 target 'Televa' do
   use_frameworks!
-  pod 'MobileVLCKit'
+  pod 'VLCKit', '4.0.0a26'
   pod 'libaribcaption', :path => 'Vendor/libaribcaption'
 end
