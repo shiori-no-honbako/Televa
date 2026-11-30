@@ -37,7 +37,8 @@
     // データ放送がそのチャンネルに含まれているか (null: まだ分からない)。
     var availability = null;
     // 双方向の決め事 (開始のたびに Swift 側から渡される)。
-    // proxyBase はアプリ内の中継の向き先 (「http://127.0.0.1:ポート」まで)。
+    // proxyBase はアプリ内の中継の向き先
+    // (「http://127.0.0.1:ポート/推測できない値」まで)。
     // 中継が使えないときは null で、その場合は通信は失敗の形になる。
     var ipConfig = { internetEnabled: false, proxyBase: null };
 

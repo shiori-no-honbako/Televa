@@ -30,6 +30,12 @@ import Network
 /// 再生する (従来の動きに落ちる)。ただし、中継が必須の認証構成では
 /// 呼び出し側は元の URL へ落ちず、失敗として知らせる
 /// (SettingsStore の vlcPlaybackRequiresRelay / avPlaybackRequiresRelay)。
+///
+/// 中継の URL には、立ち上げるたびに作る推測できない値を経路の
+/// 先頭に入れる。中継は認証の合言葉を付けて転送するため、同じ
+/// 端末の別の発信元 (ブラウザで開いたページなど) から勝手に
+/// 使われると認証を素通りされてしまう。値の合わない要求は
+/// 元のサーバーへ渡さず、その場で断る。
 final class StreamRelayServer {
     static let shared = StreamRelayServer()
 
@@ -49,6 +55,11 @@ final class StreamRelayServer {
 
     private let readyWaitersLock = NSLock()
     private var readyWaiters: [ReadyWaiter] = []
+
+    /// 中継の URL の経路の先頭に入れる、推測できない値。
+    /// 待ち受けを立ち上げるたびに作り直す。中継のキューの上で
+    /// だけ読み書きする。
+    private var relaySecret: String?
 
     /// 字幕の抜き取り口 (録画の H.265 / HEVC 再生中だけ、再生画面が登録する)。
     /// 中継を通るプレイリストと区切りファイルから、字幕表示に必要な材料
@@ -107,6 +118,9 @@ final class StreamRelayServer {
     func startIfNeeded() {
         queue.async { [weak self] in
             guard let self, self.listener == nil else { return }
+            // 立ち上げるたびに、URL に入れる推測できない値を
+            // 作り直す (前回の値が漏れていても使い回せない)。
+            self.relaySecret = UUID().uuidString
             let parameters = NWParameters.tcp
             // 端末の外からは受け付けない (同じ端末内だけ)。
             parameters.requiredInterfaceType = .loopback
@@ -239,16 +253,46 @@ final class StreamRelayServer {
         if let base = SettingsStore.shared.baseURL, !Self.isSameOrigin(originURL, base) {
             return nil
         }
-        guard let port,
+        guard let port, let relaySecret,
               let originComponents = URLComponents(url: originURL, resolvingAgainstBaseURL: false)
         else { return nil }
         var components = URLComponents()
         components.scheme = "http"
         components.host = "127.0.0.1"
         components.port = Int(port.rawValue)
-        components.percentEncodedPath = originComponents.percentEncodedPath
+        // 経路の先頭に推測できない値を入れる (要求側で確認し、
+        // 合わないものは断る)。
+        components.percentEncodedPath = "/" + relaySecret + originComponents.percentEncodedPath
         components.percentEncodedQuery = originComponents.percentEncodedQuery
         return components.url
+    }
+
+    /// 要求の経路 (パス+クエリ) の先頭にある推測できない値を
+    /// 確認し、取り除いた経路を返す。値が合わない場合は nil。
+    /// 中継のキューの上で呼ぶこと。
+    fileprivate func targetByRemovingSecret(from target: String) -> String? {
+        guard let relaySecret else { return nil }
+        let prefix = "/" + relaySecret
+        let queryStart = target.firstIndex(of: "?") ?? target.endIndex
+        let path = target[..<queryStart]
+        guard path.hasPrefix(prefix) else { return nil }
+        let rest = path.dropFirst(prefix.count)
+        // 取り除いた後の経路は、元の経路 (「/」から始まる) で
+        // なければならない。
+        guard rest.hasPrefix("/") else { return nil }
+        return String(rest) + String(target[queryStart...])
+    }
+
+    /// データ放送の双方向で使う中継の向き先 (「http://127.0.0.1:
+    /// ポート/推測できない値」まで) を、中継の URL から作る。
+    /// 中継の URL でない場合は nil。経路の先頭の区切りが推測
+    /// できない値であり、向き先にもその区切りまで含める必要が
+    /// ある (含めないと、双方向の要求が値の確認で断られる)。
+    static func dataBroadcastProxyBase(for relayedURL: URL) -> String? {
+        guard let components = URLComponents(url: relayedURL, resolvingAgainstBaseURL: false),
+              let host = components.host, let port = components.port,
+              let firstSegment = components.path.split(separator: "/").first else { return nil }
+        return "\(components.scheme ?? "http")://\(host):\(port)/\(firstSegment)"
     }
 
     private func accept(_ connection: NWConnection) {
@@ -597,7 +641,12 @@ private final class RelayConnection: NSObject {
             respondSimple(status: 405)
             return
         }
-        let target = String(parts[1])
+        // 中継の URL に入っている推測できない値を確認する。
+        // 合わない要求は、元のサーバーへは渡さず、その場で断る。
+        guard let target = server.targetByRemovingSecret(from: String(parts[1])) else {
+            respondSimple(status: 403)
+            return
+        }
         guard let base = SettingsStore.shared.baseURL,
               let origin = StreamRelayServer.originURL(base: base, target: target) else {
             respondSimple(status: 502)

@@ -45,7 +45,8 @@ final class DataBroadcastOverlay: NSObject {
         /// お住まいの都道府県 (Web 版の選択肢の値。未設定は空)。
         var prefecture: String
         /// 双方向の通信に使うアプリ内の中継の向き先
-        /// (「http://127.0.0.1:ポート」まで)。中継が使えないときは nil で、
+        /// (「http://127.0.0.1:ポート/推測できない値」まで)。
+        /// 中継が使えないときは nil で、
         /// その場合は双方向の通信は失敗の形になる。
         var proxyBase: String?
         /// 保存データのアプリ側の控え。nil は「まだ控えが無い」

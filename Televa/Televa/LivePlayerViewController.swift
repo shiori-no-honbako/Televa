@@ -3736,13 +3736,13 @@ final class LivePlayerViewController: UIViewController {
             guard let self, let overlay, self.dataBroadcastOverlay === overlay else { return }
             let psiURL = relayedURL ?? originURL
             // 双方向の通信先は、中継の向き先 (サーバー本体ではなく中継) を
-            // 渡す。中継が使えず元の URL に落ちた場合は向き先を渡さない
-            // (その場合は通信は失敗の形になる)。
+            // 渡す。中継の URL の経路の先頭には推測できない値が入って
+            // いるため、向き先にもその区切りまで含める (含めないと
+            // 中継側の確認で断られる)。中継が使えず元の URL に落ちた
+            // 場合は向き先を渡さない (その場合は通信は失敗の形になる)。
             var proxyBase: String? = nil
-            if psiURL != originURL,
-               let components = URLComponents(url: psiURL, resolvingAgainstBaseURL: false),
-               let host = components.host, let port = components.port {
-                proxyBase = "\(components.scheme ?? "http")://\(host):\(port)"
+            if psiURL != originURL {
+                proxyBase = StreamRelayServer.dataBroadcastProxyBase(for: psiURL)
             }
             let store = SettingsStore.shared
             let config = DataBroadcastOverlay.StartConfig(
