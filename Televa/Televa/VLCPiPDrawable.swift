@@ -258,5 +258,21 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
 
     // MARK: - 補助
 
-    /// メイン側で値を読む。再
-...[truncated 853 chars]
+    /// メイン側で値を読む。再入 (メイン側から呼ばれた場合) では
+    /// そのまま読む。
+    private func readOnMain<T>(_ action: () -> T) -> T {
+        if Thread.isMainThread {
+            return action()
+        }
+        return DispatchQueue.main.sync { action() }
+    }
+
+    /// 秒をミリ秒へ直す。有限でない値と負の値は 0 にする
+    /// (窓側へ返す時刻に、定まらない値を渡さないため)。
+    private static func milliseconds(_ seconds: Double) -> Int64 {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        return Int64(seconds * 1000)
+    }
+}
+
+#endif
