@@ -448,15 +448,21 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     /// 行自体はゴミ箱が空でないときだけ出し、「選択する」のピルは
     /// その中でも管理者のときだけ出す (出し分けは
     /// updateControlsVisibility)。
-    /// 行の高さとピルの縦位置は、録画一覧のボタンの行と「見出しの
-    /// 文字から最初の中身まで」の間隔がそろうように決めてある:
-    /// 録画一覧は見出し行 54 の中央の文字から、ボタンの行 (38、
-    /// ピルは上下 5 ずつ) を経て、最初のカードまで文字の下端から
-    /// 約 18.8 + 28 + 15 の間隔。ゴミ箱の見出し帯は 60 で文字の
-    /// 下端までの余りが約 3 大きいため、選択の行は 35 にし、
-    /// ピルの上の間隔を 2 にして、その分を吸収する (下の間隔 5 は
-    /// 録画一覧と同じ)。見出し帯・お知らせ文・並び替えの置き場所は
-    /// 変えていない。
+    /// 行の高さとピルの縦位置は、ボタンの上下の開きで決めてある:
+    /// 上の開き (見出しの文字の下端からピルの上端まで) は約 18.8
+    /// (見出し帯 60 の中央の文字＋ピルの上の空き 2)。ピルの上の
+    /// 空き 2 は、見出し帯 60 と録画一覧の見出し行 54 の差 (約 3) を
+    /// 吸収して上の開きを録画一覧にそろえた値で、そのまま使う。
+    /// 下の開きは、ピルの下端から選択の行の下端まで。一覧はこの
+    /// 行の下端から始まるため、スクロールしたときに行はこの下端で
+    /// 切れて見え、下の開きがそのまま「ボタンの下の開き」になる。
+    /// 以前は下の開きが 5 しかなく、スクロールすると行がボタンの
+    /// すぐ下に詰まって見えた (先頭ではお知らせ文が下にあり、
+    /// 気にならなかった)。そのため下の開きを上の開きとほぼ同じ
+    /// 19 にし、選択の行の高さは 2＋28＋19＝49 にした。代わりに、
+    /// 先頭ではピルからお知らせ文までの間隔が 15 から 29 に
+    /// 広がる (固定の空きを増やす以上、避けられない)。
+    /// 見出し帯・お知らせ文・並び替えの置き場所は変えていない。
     private func buildSelectRow() {
         selectRowView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(selectRowView)
@@ -724,7 +730,7 @@ final class TrashViewController: UIViewController, UITableViewDataSource, UITabl
     private func updateControlsVisibility() {
         let showsSelectRow = !items.isEmpty
         selectRowView.isHidden = !showsSelectRow
-        selectRowHeightConstraint?.constant = showsSelectRow ? 35 : 0
+        selectRowHeightConstraint?.constant = showsSelectRow ? 49 : 0
         selectButton.isHidden = !isAdminUser
         bulkBar.isHidden = !isSelectionMode
         if isSelectionMode {
