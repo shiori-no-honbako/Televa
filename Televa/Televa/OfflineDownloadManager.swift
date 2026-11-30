@@ -662,10 +662,7 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
             return
         }
         do {
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
-            try FileManager.default.moveItem(at: location, to: destination)
+            try Self.placeDownloadedFile(from: location, to: destination)
         } catch {
             setPhase(.failed(message: "ダウンロードしたファイルを保存できませんでした。"), for: videoID)
             return
@@ -674,6 +671,40 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
             atPath: destination.path))?[.size] as? NSNumber
         finishDownload(videoID: videoID, movedFileURL: destination,
                        fileSize: fileSize?.int64Value ?? 0)
+    }
+
+    /// 届いたファイルを置き場へ置く。同じ名前のファイルがすでにある
+    /// 場合に、先に消してから移す形にはしない (移すのに失敗すると、
+    /// 元の動画まで失われてしまうため)。届いた分をまず同じ置き場の
+    /// 中の一時的な名前へ移し、元のファイルを退避してから、新しい
+    /// 分を正しい名前へ移す。途中で失敗したら、退避した元の
+    /// ファイルを戻す。
+    private static func placeDownloadedFile(from location: URL, to destination: URL) throws {
+        let fileManager = FileManager.default
+        let directory = destination.deletingLastPathComponent()
+        let staged = directory.appendingPathComponent(destination.lastPathComponent + ".new")
+        let backup = directory.appendingPathComponent(destination.lastPathComponent + ".old")
+        // 前回の失敗で残っていた一時ファイルがあれば片付ける。
+        if fileManager.fileExists(atPath: staged.path) {
+            try fileManager.removeItem(at: staged)
+        }
+        try fileManager.moveItem(at: location, to: staged)
+        guard fileManager.fileExists(atPath: destination.path) else {
+            try fileManager.moveItem(at: staged, to: destination)
+            return
+        }
+        if fileManager.fileExists(atPath: backup.path) {
+            try fileManager.removeItem(at: backup)
+        }
+        try fileManager.moveItem(at: destination, to: backup)
+        do {
+            try fileManager.moveItem(at: staged, to: destination)
+        } catch {
+            // 新しい分を置けなかったら、元のファイルを戻す。
+            try? fileManager.moveItem(at: backup, to: destination)
+            throw error
+        }
+        try? fileManager.removeItem(at: backup)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
