@@ -369,6 +369,10 @@ final class PlayerViewController: UIViewController {
     /// delegate は弱い参照のため、画面側で保持する。受け口が送り主の
     /// プレイヤーを控えていて、知らせはそこで照合してから扱う。
     private var vlcStateRelay: VLCStateRelay?
+    /// VLCKit 経路で、この再生でエラーの知らせを見たかどうか。
+    /// エラーの後に届く「止まった」の知らせを、最後まで再生した
+    /// ものとして扱わないために使う (プレイヤーを作るたびに消す)。
+    private var vlcSawError = false
 #endif
     /// 録画再生で VLCKit を使うときの受け取りの溜め (ミリ秒)。
     /// 生放送 (低遅延オン 1000 / オフ 4000ms) と違い、録画は放送との
@@ -4415,6 +4419,7 @@ final class PlayerViewController: UIViewController {
         vlcStartWatchdog?.invalidate()
         vlcStartWatchdog = nil
         vlcDidStartPlaying = false
+        vlcSawError = false
         vlcResumeAfterSeek = false
         let vlc = VLCMediaPlayer()
         // 描き先は常に surfaceView (全画面でも置き場所は変わらない)。
@@ -6451,6 +6456,17 @@ final class PlayerViewController: UIViewController {
             stallLastProgressAt = 0
             return
         }
+#if canImport(VLCKit)
+        // VLCKit 経路で「止まった」状態になっている場合は、止まりの
+        // 意味分け (状態の知らせ側) が扱いを決めるため、ここでは
+        // 再開を試さない (止まった再生部品へ再生を指示すると、
+        // 先頭から再生し直してしまうため)。
+        if let vlcPlayer, vlcPlayer.state == .stopped {
+            stallLastPosition = -1
+            stallLastProgressAt = 0
+            return
+        }
+#endif
         let now = Date().timeIntervalSince1970
         if abs(current - stallLastPosition) >= 0.1 {
             // 位置が進んでいる。止まっていない (再生部品の速度の
@@ -7331,19 +7347,53 @@ extension PlayerViewController {
         } else if newState == .stopped {
             vlcResumeAfterSeek = false
             // VLCKit 4 には「最後まで再生した」という状態が無い。
-            // 再生が終わると止まった状態になるため、こちらで
-            // 終わりとして扱う。ただし、途中の壊れた区間などで
-            // 手前で止まっただけの場合は、終わったものとして
-            // 扱わない (追いかけ再生の先端到達は、先端付近での
-            // 停止として扱う)。物差しは 3系のときと同じ。
+            // 最後まで再生したときも、途中で流れが切れたときも、
+            // 同じ「止まった」になる (切れた場合はエラーを経由しない
+            // こともある) ため、こちらで意味を分ける。
             // なお、画面側が止める場合は先に delegate を外して
             // あるため、その知らせはここへは来ない。
-            if chaseFollowActive
-                || currentPosition() >= effectiveDuration - 5 {
+            if vlcSawError {
+                // エラーの後に届いた止まり。失敗の表示はエラーの
+                // 側で済んでいるため、終わりとしては扱わない
+                // (履歴の保存や次の話への移動を走らせない)。
+            } else if chaseFollowActive {
+                // 追いかけ再生中は、一瞬の詰まりでも止まりが届く。
+                // 即「終わり」にはせず、録画の状態を取り直して
+                // から決める。利用者が止めている間は作り直さない
+                // (セッションの維持の側の復旧に任せる)。
+                if playbackIntentPlaying {
+                    let generation = playbackGeneration
+                    let videoID = program.id
+                    Task { [weak self] in
+                        guard let self else { return }
+                        let latest = await APIClient.shared.fetchVideo(videoID: videoID)
+                        guard !self.didLeaveScreen,
+                              self.playbackGeneration == generation,
+                              self.chaseFollowActive else { return }
+                        if let latest, !latest.isRecording {
+                            // 録画が終わっていたなら、通常の終わりの
+                            // 扱いへ進む。
+                            self.handleRecordingFinished()
+                            self.handlePlaybackEnded()
+                        } else {
+                            // まだ録画中 (取り直せなかった場合も含む)
+                            // は、切れたセッションとして作り直す。
+                            self.rebuildDeadSession()
+                        }
+                    }
+                }
+            } else if currentPosition() >= effectiveDuration - 5 {
+                // 末尾付近での止まりは、最後まで再生したものとして
+                // 扱う (物差しは 3系のときと同じ)。
                 handlePlaybackEnded()
+            } else if vlcDidStartPlaying, !didLeaveScreen {
+                // 途中で流れが切れた止まり。真っ黒のまま無言に
+                // しないため、その旨を表示する。
+                messageLabel.text = "再生が途中で止まりました。"
             }
         } else if newState == .error {
             vlcResumeAfterSeek = false
+            vlcSawError = true
             // 失敗の表示は、開始前と開始後で分ける。開始前は開始の
             // 失敗として、開始後は途中で止まったこととして知らせる
             // (真っ黒のまま無言にしない)。
