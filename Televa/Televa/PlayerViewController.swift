@@ -378,6 +378,11 @@ final class PlayerViewController: UIViewController {
     /// エラーの後に届く「止まった」の知らせを、最後まで再生した
     /// ものとして扱わないために使う (プレイヤーを作るたびに消す)。
     private var vlcSawError = false
+    /// 「再生が途中で止まりました。」の表示の予約。途中で止まった
+    /// 知らせが届いてもすぐには出さず、少し待っても再生が戻ら
+    /// なければ出す (小窓再生の開始・終了などで一時的に止まる
+    /// だけのときに、誤って出し続けないため)。
+    private var midStopNoticeWorkItem: DispatchWorkItem?
     /// VLCKit 経路で、直近の読み込み具合の知らせ (0.0〜1.0) と
     /// 届いた時刻。移動後の止まりの見張りで使う。
     private var vlcLastBufferingProgress: Float = 1
@@ -4912,6 +4917,10 @@ final class PlayerViewController: UIViewController {
 
     private func stopPlayback() {
         playbackGeneration += 1
+        // 「途中で止まった」表示の予約も消す (離れたあとに出ない
+        // ようにするため)。
+        midStopNoticeWorkItem?.cancel()
+        midStopNoticeWorkItem = nil
         // fMP4 の開始失敗の取り直しの予約と控えも消す (離れたあとに
         // 古い開始の受け皿が動かないようにするため)。
         fmp4RetryWorkItem?.cancel()
@@ -7582,6 +7591,33 @@ extension PlayerViewController {
     /// 知らせは受け口 (VLCStateRelay) 経由で届き、送り主が今の
     /// プレイヤーであることは受け口側で照合済み。ここはメイン側で
     /// 呼ばれる。
+    /// 「再生が途中で止まりました。」の表示を予約する。
+    /// 途中で止まった知らせが届いた時点ではまだ出さず、少し
+    /// (2秒) 待って、その間に再生が戻らなければ出す。小窓再生
+    /// の開始・終了・復帰で描き先が切り替わるときの一時的な
+    /// 止まりでは、待つ間に再生が戻るため表示は出ない。
+    private func scheduleMidStopNotice() {
+        midStopNoticeWorkItem?.cancel()
+        guard let player = vlcPlayer else { return }
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.midStopNoticeWorkItem = nil
+            // 予約したときと同じプレイヤーのままで、画面を離れて
+            // おらず、再生が戻っていない場合だけ表示する。
+            guard self.vlcPlayer === player, !self.didLeaveScreen,
+                  !self.isCurrentlyPlaying() else { return }
+            self.messageLabel.text = "再生が途中で止まりました。"
+        }
+        midStopNoticeWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: workItem)
+    }
+
+    /// 「再生が途中で止まりました。」の表示の予約を取り消す。
+    private func cancelMidStopNotice() {
+        midStopNoticeWorkItem?.cancel()
+        midStopNoticeWorkItem = nil
+    }
+
     private func handleVLCStateChanged(_ newState: VLCMediaPlayerState) {
         // 小窓再生の窓側へ、再生の状態が変わったことを知らせ
         // 直す (窓側の表示が今の状態に追いつくように)。
@@ -7599,6 +7635,12 @@ extension PlayerViewController {
             vlcStartWatchdog = nil
             // 見張りが先に失敗を表示していた場合は、始まったので消す。
             if messageLabel.text == "再生を開始できませんでした。" {
+                messageLabel.text = nil
+            }
+            // 「途中で止まった」表示の予約は、再生が戻ったので
+            // 取り消す。出ていた場合も、戻った以上は消す。
+            cancelMidStopNotice()
+            if messageLabel.text == "再生が途中で止まりました。" {
                 messageLabel.text = nil
             }
             // 準備が終わった時点の移動は、どれか一方にまとめる
@@ -7685,9 +7727,13 @@ extension PlayerViewController {
                 // 扱う (物差しは 3系のときと同じ)。
                 handlePlaybackEnded()
             } else if vlcDidStartPlaying, !didLeaveScreen {
-                // 途中で流れが切れた止まり。真っ黒のまま無言に
-                // しないため、その旨を表示する。
-                messageLabel.text = "再生が途中で止まりました。"
+                // 途中で流れが切れた止まり。ただし、小窓再生の
+                // 開始・終了・復帰で描き先が切り替わるときにも
+                // 一時的に止まりの知らせが届き、すぐ再生が戻る
+                // ことがある。すぐには出さず、少し待っても再生
+                // が戻らなければ表示する (真っ黒のまま無言に
+                // しないための表示を、誤って出し続けないため)。
+                scheduleMidStopNotice()
             }
         } else if newState == .error {
             vlcResumeAfterSeek = false
