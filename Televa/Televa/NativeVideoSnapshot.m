@@ -1,5 +1,5 @@
 #import "NativeVideoSnapshot.h"
-#import <MobileVLCKit/MobileVLCKit.h>
+#import <VLCKit/VLCKit.h>
 
 @implementation NativeVideoSnapshot
 

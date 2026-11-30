@@ -1,12 +1,12 @@
 import UIKit
 
-#if canImport(MobileVLCKit)
-import MobileVLCKit
+#if canImport(VLCKit)
+import VLCKit
 #endif
 
 /// 生放送の再生画面。サーバーは MPEG-TS の流しっぱなし形式しか出していないため、
-/// AVPlayer ではなく VLCKit (MobileVLCKit) で再生する。
-/// MobileVLCKit が組み込まれていないビルドでは、その旨を表示するだけになる。
+/// AVPlayer ではなく VLCKit で再生する。
+/// VLCKit が組み込まれていないビルドでは、その旨を表示するだけになる。
 final class LivePlayerViewController: UIViewController {
     private let channel: LiveChannel
     private var audioOnly = false
@@ -176,7 +176,7 @@ final class LivePlayerViewController: UIViewController {
     /// 小さい窓へ移るときに隠した情報欄の元の出し分けの控え。
     private var miniPlayerOverlayHiddenStates: [(view: UIView, wasHidden: Bool)] = []
 
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
     private var vlcPlayer: VLCMediaPlayer?
 #endif
     private var nowPlayingBegun = false
@@ -526,7 +526,7 @@ final class LivePlayerViewController: UIViewController {
         // 戻ってきたときに再開できるよう、止めることと、再生中だった
         // かどうかを控えておく。
         stoppedOnDisappear = true
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         wasPlayingBeforeStop = vlcPlayer?.isPlaying ?? false
 #else
         wasPlayingBeforeStop = false
@@ -2151,7 +2151,7 @@ final class LivePlayerViewController: UIViewController {
     /// 再生の状態に合わせて、仮想の時計の進みを切り替える
     /// (再生部品の状態変化の合図から呼ばれる)。
     private func updateCommentClock() {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         let playing = vlcPlayer?.isPlaying ?? false
 #else
         let playing = false
@@ -2288,7 +2288,7 @@ final class LivePlayerViewController: UIViewController {
     private func scheduleHideControls() {
         hideTimer?.invalidate()
         hideTimer = nil
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         guard vlcPlayer?.isPlaying ?? false else { return }
         hideTimer = Timer.scheduledTimer(withTimeInterval: 3.5, repeats: false) { [weak self] _ in
             self?.setControlsVisible(false)
@@ -2626,7 +2626,7 @@ final class LivePlayerViewController: UIViewController {
         guard !audioOnly, !isDataBroadcastActive, !captureController.isCapturing else {
             return false
         }
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         return vlcPlayer?.hasVideoOut == true
 #else
         return false
@@ -2693,7 +2693,7 @@ final class LivePlayerViewController: UIViewController {
                 return self.streamStartGeneration == generation
                     && !self.isDataBroadcastActive
             })
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         request.vlcPlayer = vlcPlayer
 #endif
         captureController.capture(request)
@@ -2701,7 +2701,7 @@ final class LivePlayerViewController: UIViewController {
     }
 
     private func startStream() {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         guard let url = APIClient.shared.liveStreamURL(
             displayChannelID: channel.display_channel_id,
             quality: quality,
@@ -2757,7 +2757,7 @@ final class LivePlayerViewController: UIViewController {
         }
     }
 
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
     /// 中継の URL が決まった後の、再生部品の用意と再生の開始
     /// (startStream から呼ばれる)。
     private func beginStreamPlayback(originURL url: URL, relayedURL: URL?) {
@@ -2834,9 +2834,12 @@ final class LivePlayerViewController: UIViewController {
         StreamRelayServer.shared.setLiveCaptionTap(nil)
         captionTimer?.invalidate()
         captionTimer = nil
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         if let oldPlayer = vlcPlayer {
             vlcPlayer = nil
+            // 状態の知らせの受け口は先に外す (VLCKit 4 の知らせには
+            // 送り主が付いてこないため。録画再生と同じ扱い)。
+            oldPlayer.delegate = nil
             // 止める呼び出しは、終わるまで呼び出し側の処理が返って
             // こない形のため、裏へ渡す (画面の切り替えや作り直しの
             // 最中で呼んでも、画面側が固まらないようにするため。
@@ -2908,7 +2911,7 @@ final class LivePlayerViewController: UIViewController {
 
     /// 再生部品 (VLCKit) の時計 (秒)。取れないときは 0。
     private func currentVLCTimeSeconds() -> Double {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         guard let vlcPlayer else { return 0 }
         let ms = vlcPlayer.time.intValue
         return ms > 0 ? Double(ms) / 1000 : 0
@@ -2976,7 +2979,7 @@ final class LivePlayerViewController: UIViewController {
     private func updateNowPlaying() {
         guard nowPlayingBegun else { return }
         let playing: Bool = {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
             return vlcPlayer?.isPlaying ?? false
 #else
             return false
@@ -2991,7 +2994,7 @@ final class LivePlayerViewController: UIViewController {
     }
 
     private func playStream() {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         // 明示的に再生する操作が来たら、開始待ちへの「止める」印は消す
         // (開始の用意ができたときに、そのまま再生が始まるように)。
         pendingStreamStartPause = false
@@ -3008,7 +3011,7 @@ final class LivePlayerViewController: UIViewController {
     }
 
     private func pauseStream() {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         // 開始の用意 (中継の URL の解決) を待っている間に止める操作が
         // 来たら、印を残す。再生部品がまだ無いのでここで止める対象は
         // まだ無く、開始のときに再生を始めないようにするために使う。
@@ -3048,7 +3051,7 @@ final class LivePlayerViewController: UIViewController {
     /// 流れを繋ぎ直す (再起動とライブ同期の共通の中身)。再生中
     /// だったかどうかは繋ぎ直しの前後で引き継ぐ。
     private func reconnectStream(notice: String) {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         let wasPlaying = vlcPlayer?.isPlaying ?? false
 #else
         let wasPlaying = false
@@ -3068,7 +3071,7 @@ final class LivePlayerViewController: UIViewController {
     }
 
     @objc private func togglePlayPause() {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         guard let player = vlcPlayer else {
             // 再生部品が無い (中継の用意ができずに始められなかった等)
             // 場合は、再生ボタンで始め直す。
@@ -3124,7 +3127,7 @@ final class LivePlayerViewController: UIViewController {
         guard newProfile != profile else { return }
         // 止めている間の切り替えで勝手に再開しないよう、つなぎ直す前に
         // 再生中だったかを控える (画質・音声のみの切り替えと同じ)。
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         let wasPlaying = vlcPlayer?.isPlaying ?? false
 #else
         let wasPlaying = false
@@ -3158,7 +3161,7 @@ final class LivePlayerViewController: UIViewController {
         guard newQuality != quality else { return }
         // 止めている間の切り替えで勝手に再開しないよう、つなぎ直す前に
         // 再生中だったかを控える。
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         let wasPlaying = vlcPlayer?.isPlaying ?? false
 #else
         let wasPlaying = false
@@ -3181,7 +3184,7 @@ final class LivePlayerViewController: UIViewController {
     @objc private func toggleAudioOnly() {
         // 止めている間の切り替えで勝手に再開しないよう、つなぎ直す前に
         // 再生中だったかを控える (画質の切り替えと同じ)。
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         let wasPlaying = vlcPlayer?.isPlaying ?? false
 #else
         let wasPlaying = false
@@ -3998,7 +4001,7 @@ final class LivePlayerViewController: UIViewController {
     /// 置き場所を変えないため、受信は途切れず、付け替えで操作が
     /// 固まることもない。
     private func enterFullscreen() {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         guard vlcPlayer != nil else { return }
 #endif
         guard !isFullscreen else { return }
@@ -4082,7 +4085,7 @@ final class LivePlayerViewController: UIViewController {
     }
 
     private func refreshPlayPauseIcon() {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         let playing = vlcPlayer?.isPlaying ?? false
         playPauseButton.setImage(
             UIImage.bundledTemplateIcon(
@@ -4120,7 +4123,7 @@ extension LivePlayerViewController: MiniPlayerPlayable {
 
     /// いま再生中かどうか (小さい窓のボタンの絵の出し分け用)。
     var miniPlayerIsPlaying: Bool {
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
         return vlcPlayer?.isPlaying ?? false
 #else
         return false
@@ -4177,25 +4180,22 @@ extension LivePlayerViewController: MiniPlayerPlayable {
     }
 }
 
-#if canImport(MobileVLCKit)
+#if canImport(VLCKit)
 extension LivePlayerViewController: VLCMediaPlayerDelegate {
     /// VLC 側の状態変化 (再生開始・停止・終了など) に、画面内のボタンと
     /// ロック画面の表示を追随させる。
-    func mediaPlayerStateChanged(_ aNotification: Notification) {
+    /// VLCKit 4 では、知らせは状態そのものが渡る形に変わった
+    /// (送り主のプレイヤーは付いてこない)。前のプレイヤーの遅れた
+    /// 知らせを弾く仕組みは、止めるときに先に delegate を外す形で
+    /// 保つ (stopStream 側)。
+    func mediaPlayerStateChanged(_ newState: VLCMediaPlayerState) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            // 送り主が今のプレイヤーでなければ無視する (録画側と同じ)。
-            // 作り直した直後に前のプレイヤーの遅れた知らせが届くと、
-            // 失敗表示の出し消しが今の再生のものとして扱われてずれるため。
-            if let sender = aNotification.object as? VLCMediaPlayer,
-               sender !== self.vlcPlayer {
-                return
-            }
             // 開始に失敗したら、真っ黒のまま無言にせず、その旨を表示する
             // (録画側と同じ扱い。再生の仕組み自体は変えていない)。
-            if self.vlcPlayer?.state == .error {
+            if newState == .error {
                 self.messageLabel.text = "再生を開始できませんでした。"
-            } else if self.vlcPlayer?.state == .playing {
+            } else if newState == .playing {
                 // 再生が始まったので、開始の見張りは止める。
                 self.didStartPlaying = true
                 // 再生が実際に始まった合図で、消去タイマーを必ず
@@ -4217,7 +4217,7 @@ extension LivePlayerViewController: VLCMediaPlayerDelegate {
             // 画質の切り替え後に再生が始まったら、切り替え完了時点の
             // 書き戻しを行う (開始時点で書き戻したのと同じ値を、
             // 完了の合図としてもう一度保存する)。
-            if self.vlcPlayer?.state == .playing,
+            if newState == .playing,
                let pending = self.pendingQualityWriteBack,
                pending == self.quality {
                 SettingsStore.shared.setStreamingQuality(pending, media: .tv, profile: self.profile)
