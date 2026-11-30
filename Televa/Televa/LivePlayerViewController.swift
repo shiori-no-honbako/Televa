@@ -2805,11 +2805,11 @@ final class LivePlayerViewController: UIViewController {
         if audioOnly {
             media.addOption(":no-video")
         }
-        // 認証の合言葉をヘッダーとして付ける
-        // (中継を使わない場合の補い。単独では届かないことが分かっている)。
-        for (key, value) in SettingsStore.shared.serverAuthHeaders {
-            media.addOption(":http-header=\(key): \(value)")
-        }
+        // 認証の合言葉は、メディアの指定では付けない。":http-header"
+        // は libVLC の取りに行く部品に存在しない指定で、黙って
+        // 無視される (中継の側のコメントに経緯がある)。合言葉は
+        // 中継が付け、中継が必須でない構成では付ける合言葉自体が
+        // 無いため、この経路で困ることはない。
         // 状態の知らせは、プレイヤーごとの受け口で受ける。受け口が
         // 送り主を控えているため、届いた知らせが今のプレイヤーの
         // ものかを照合してから扱える (止めた後の遅れた知らせが、

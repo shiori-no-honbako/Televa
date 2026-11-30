@@ -397,6 +397,12 @@ final class PlayerViewController: UIViewController {
     /// 外回線の多少の揺れでは止まりにくい。代わりに、回線が大きく
     /// 揺れたときは以前より止まりやすくなる (止まりが目立つようなら、
     /// 15 秒分へ戻す余地がある)。
+    /// なお、録画の HLS では、この値は読み解き側 (adaptive) に
+    /// 届かず、先読みの量はそちらの既定 (30秒分) で決まることが
+    /// VLCKit 4 の点検で分かっている。adaptive 側の指定
+    /// (:adaptive-maxbuffer) へ機械的に置き換えると、既定より
+    /// 先読みが減る方向になるため行わない。この値は、HLS 以外の
+    /// 流れで効く分として残す。
     private static let vlcRecordedNetworkCaching = 10000
     private var keepAliveTimer: Timer?
     /// セッション維持の合図の、最初の1回用のタイマー。開始直後はまだ
@@ -4416,9 +4422,6 @@ final class PlayerViewController: UIViewController {
     /// 非同期に行ってから渡す。中継が必須でない構成で中継が使えない
     /// ときは元の URL (url) に落ち、中継が必須の構成で用意ができて
     /// いないときは、呼び出し側が失敗として知らせる (ここへは来ない)。
-    /// メディアオプションの ":http-header" は、中継を使わない場合の
-    /// 補いとして残す (効くかどうかは libVLC 側の実装次第で、単独では
-    /// 分割ファイルまで届かないことが分かっている)。
     private func startVLCPlayback(url: URL, relayedURL: URL?, at seconds: Double) {
         teardownAVPlayback()
         // 前の再生部品を止める処理は裏へ渡す (止める呼び出しが終わるまで
@@ -4460,11 +4463,11 @@ final class PlayerViewController: UIViewController {
         if audioOnly {
             media.addOption(":no-video")
         }
-        // 認証の合言葉をヘッダーとして付ける
-        // (中継を使わない場合の補い。上のコメント参照)。
-        for (key, value) in SettingsStore.shared.serverAuthHeaders {
-            media.addOption(":http-header=\(key): \(value)")
-        }
+        // 認証の合言葉は、メディアの指定では付けない。":http-header"
+        // は libVLC の取りに行く部品に存在しない指定で、黙って
+        // 無視される (中継の側のコメントに経緯がある)。合言葉は
+        // 中継が付け、中継が必須でない構成では付ける合言葉自体が
+        // 無いため、この経路で困ることはない。
         // 状態の知らせは、プレイヤーごとの受け口で受ける。受け口が
         // 送り主を控えているため、届いた知らせが今のプレイヤーの
         // ものかを照合してから扱える (止めた後の遅れた知らせが、
