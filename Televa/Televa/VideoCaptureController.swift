@@ -130,7 +130,15 @@ final class VideoCaptureController {
                     let file = directory.appendingPathComponent("frame.png")
                     // Objective-C の境界で NSException を捕捉する。
                     // 失敗しても通常再生は止めない。
-                    guard NativeVideoSnapshot.save(player: vlcPlayer, path: file.path) else {
+                    // 取り出しは、呼んだ側の処理の中で同期して行われ、
+                    // 次の1コマを最大0.5秒待つうえ、書き出しもその場で
+                    // 行われる。メイン側で行うと画面が一瞬固まるため、
+                    // 裏のスレッドへ移す (再生部品の呼び出し自体は、
+                    // 呼ぶスレッドを問わない)。
+                    let saved = await Task.detached(priority: .userInitiated) {
+                        NativeVideoSnapshot.save(player: vlcPlayer, path: file.path)
+                    }.value
+                    guard saved else {
                         throw VideoCaptureFailure.frameUnavailable
                     }
                     var captured: UIImage?
