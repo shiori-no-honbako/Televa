@@ -145,7 +145,10 @@ enum CaptureJPEG {
         let softwareBytes = ascii(software)
         let rational = little(UInt32(72)) + little(UInt32(1))
         // IFD0 は8件。続く Exif IFD の位置は可変データより前に固定する。
-        let exifOffset = UInt32(8 + 2 + 8 * 12 + 4)
+        // 位置の計算は、型を固定した中間の値を置いて段階に分ける
+        // (一息に書いた式は型チェックが時間切れになったため)。
+        let exifOffsetValue: Int = 8 + 2 + 8 * 12 + 4
+        let exifOffset = UInt32(exifOffsetValue)
         let root: [Entry] = [
             Entry(tag: 0x011a, type: 5, count: 1, bytes: rational),
             Entry(tag: 0x011b, type: 5, count: 1, bytes: rational),
@@ -157,7 +160,7 @@ enum CaptureJPEG {
             Entry(tag: 40092, type: 1, count: UInt32(xpComment.count), bytes: xpComment),
         ]
         var variable = Data()
-        let variableOffset = Int(exifOffset) + 2 + exif.count * 12 + 4
+        let variableOffset = exifOffsetValue + 2 + exif.count * 12 + 4
         func directory(_ entries: [Entry]) -> Data {
             var result = little(UInt16(entries.count))
             for entry in entries.sorted(by: { $0.tag < $1.tag }) {
