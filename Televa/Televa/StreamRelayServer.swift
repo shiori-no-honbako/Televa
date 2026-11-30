@@ -605,7 +605,14 @@ private final class RelayConnection: NSObject {
         }
         originURL = origin
         let pathPart = target.split(separator: "?").first.map(String.init) ?? target
-        isPlaylist = pathPart.hasSuffix(".m3u8") || pathPart.contains("playlist")
+        // プレイリスト扱い (全部受けてから書き換える対象) は、本来の
+        // 経路だけに限る。「playlist」の文字列を含むだけの別の通信
+        // (データ放送の双方向など) まで対象にすると、応答を文字列
+        // として書き換えて壊してしまうため。録画・生放送のプレイ
+        // リストはどちらも /api/streams/ の下で「/playlist」で終わる
+        // 形であり、それ以外は .m3u8 で終わる経路だけを対象にする。
+        isPlaylist = pathPart.hasSuffix(".m3u8")
+            || (pathPart.hasPrefix("/api/streams/") && pathPart.hasSuffix("/playlist"))
         // 生放送の流れは終わりが無いので、受け取り全体の上限を付けると
         // 途中で切れてしまう (使い回しの受け口の選び分けに使う)。
         isLiveStream = pathPart.contains("/api/streams/live/")
