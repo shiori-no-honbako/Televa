@@ -7,7 +7,6 @@ import UIKit
 ///
 /// 並べている部品と根拠:
 /// - VLCKit: Podfile で入れている映像再生の部品 (LGPL 2.1)。
-///   全文の文書ファイルは 3系時代の名前 (MobileVLCKit.txt) のまま。
 /// - libaribcaption: 字幕の描画に使っている同梱の部品 (MIT)。
 ///   全文は同梱先にある LICENSE の実物。
 /// - Fluent UI System Icons: 画面のアイコン素材 (MIT)。
@@ -33,7 +32,7 @@ final class LicenseViewController: SettingsDetailViewController {
     static let components: [Component] = [
         Component(name: "VLCKit",
                   licenseName: "GNU Lesser General Public License 2.1",
-                  resourceName: "MobileVLCKit"),
+                  resourceName: "VLCKit"),
         Component(name: "libaribcaption",
                   licenseName: "MIT License",
                   resourceName: "libaribcaption"),

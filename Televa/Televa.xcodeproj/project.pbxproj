@@ -65,7 +65,7 @@
 		2000000000000000000000DB /* DataBroadcastOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000DA /* DataBroadcastOverlay.swift */; };
 		2000000000000000000000DD /* DataBroadcast in Resources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000DC /* DataBroadcast */; };
 		2000000000000000000000DF /* web-bml.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000DE /* web-bml.txt */; };
-		2000000000000000000000B2 /* MobileVLCKit.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B1 /* MobileVLCKit.txt */; };
+		2000000000000000000000B2 /* VLCKit.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B1 /* VLCKit.txt */; };
 		2000000000000000000000B4 /* libaribcaption.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B3 /* libaribcaption.txt */; };
 		2000000000000000000000B6 /* FluentUISystemIcons.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B5 /* FluentUISystemIcons.txt */; };
 		2000000000000000000000B8 /* MaterialIcons.txt in Resources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B7 /* MaterialIcons.txt */; };
@@ -159,7 +159,7 @@
 		2000000000000000000000DA /* DataBroadcastOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataBroadcastOverlay.swift; sourceTree = "<group>"; };
 		2000000000000000000000DC /* DataBroadcast */ = {isa = PBXFileReference; lastKnownFileType = folder; path = DataBroadcast; sourceTree = "<group>"; };
 		2000000000000000000000DE /* web-bml.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = web-bml.txt; sourceTree = "<group>"; };
-		2000000000000000000000B1 /* MobileVLCKit.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = MobileVLCKit.txt; sourceTree = "<group>"; };
+		2000000000000000000000B1 /* VLCKit.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = VLCKit.txt; sourceTree = "<group>"; };
 		2000000000000000000000B3 /* libaribcaption.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = libaribcaption.txt; sourceTree = "<group>"; };
 		2000000000000000000000B5 /* FluentUISystemIcons.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = FluentUISystemIcons.txt; sourceTree = "<group>"; };
 		2000000000000000000000B7 /* MaterialIcons.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = MaterialIcons.txt; sourceTree = "<group>"; };
@@ -248,7 +248,7 @@
 		2000000000000000000000B0 /* Licenses */ = {
 			isa = PBXGroup;
 			children = (
-				2000000000000000000000B1 /* MobileVLCKit.txt */,
+				2000000000000000000000B1 /* VLCKit.txt */,
 				2000000000000000000000B3 /* libaribcaption.txt */,
 				2000000000000000000000B5 /* FluentUISystemIcons.txt */,
 				2000000000000000000000B7 /* MaterialIcons.txt */,
@@ -434,7 +434,7 @@
 			files = (
 				200000000000000000000040 /* Assets.xcassets in Resources */,
 				200000000000000000000041 /* Settings.bundle in Resources */,
-				2000000000000000000000B2 /* MobileVLCKit.txt in Resources */,
+				2000000000000000000000B2 /* VLCKit.txt in Resources */,
 				2000000000000000000000B4 /* libaribcaption.txt in Resources */,
 				2000000000000000000000B6 /* FluentUISystemIcons.txt in Resources */,
 				2000000000000000000000B8 /* MaterialIcons.txt in Resources */,
