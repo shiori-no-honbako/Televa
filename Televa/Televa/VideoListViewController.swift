@@ -135,8 +135,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private let selectButton = RippleButton()
     /// 「選択する」のピルを出すかどうか。複数選択で使える操作が
     /// 1つでもあるとき (保護のトグルがオン、またはゴミ箱のトグルが
-    /// オンで管理者) に、一覧が空でないときだけ出す。選択中は、
-    /// 終えるためのピルが要るため常に出す。
+    /// オンで管理者) に、一覧が空でないときだけ出す。選択中は
+    /// この判定では出す側に倒すが、実際に見せるかどうかは
+    /// 組み直しの側で決める (選択中は上端に固定の選択中の行が
+    /// 終える役目を引き継ぐため、先頭まわりのピルは隠す)。
     private var showsSelectButton: Bool {
         isSelectionMode
             || ((AppEdition.protectionEnabled || (AppEdition.trashEnabled && isAdminUser))
@@ -157,6 +159,22 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     private let bulkTrashButton = RippleButton()
     /// 操作帯の高さ (2段組み。ゴミ箱と同じ)。
     private static let bulkBarHeight: CGFloat = 104
+    /// 選択中に画面の上端へ固定で出す「選択を終える」の行とそのピル。
+    /// 先頭まわり (ロゴ帯・見出し行・ボタンの行) は一覧と一緒に
+    /// スクロールして流れる作りのため、ボタンの行のピルだけでは、
+    /// スクロールした先で選択を終える入り口が画面から消えてしまう。
+    /// ゴミ箱の選択の行と同じく、題名の下に常駐する形の行を別に
+    /// 用意し、選択中だけ出す。一覧の枠は選択中だけこの行の分だけ
+    /// 下へずらす (ゴミ箱で一覧の枠が選択の行の下から始まるのと
+    /// 同じ組み立て)。
+    private let selectionBar = UIView()
+    private let selectionEndButton = RippleButton()
+    /// 選択中の行の高さ (ゴミ箱の選択の行・ボタンの行と同じ 38)。
+    private static let selectionBarHeight: CGFloat = 38
+    /// 一覧とグリッドの上端の制約。選択中は選択中の行の分だけ
+    /// 下へずらすために持つ。
+    private var tableTopConstraint: NSLayoutConstraint?
+    private var collectionTopConstraint: NSLayoutConstraint?
     /// 複数選択の状態 (この画面の中だけに持ち、保存はしない)。
     /// 読み足した分をまたいで選べるよう、選んだ録画そのものを ID で
     /// 引ける形で持つ。
@@ -663,10 +681,17 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         view.addSubview(statusLabel)
 
         buildBulkBar()
+        buildSelectionBar()
 
         // 見出しの左端は、戻る印を出すときはその分だけ右へずらす。
         listTitleLeadingConstraint = listTitleLabel.leadingAnchor.constraint(
             equalTo: listHeaderView.leadingAnchor, constant: startsAtFirstPage ? 48 : 16)
+        // 一覧とグリッドの上端は、選択中に上端の選択中の行の分だけ
+        // 下へずらせるよう、制約を手元に持つ。
+        tableTopConstraint = tableView.topAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.topAnchor)
+        collectionTopConstraint = collectionView.topAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.topAnchor)
         NSLayoutConstraint.activate([
             listTitleLeadingConstraint!,
             listBackButton.leadingAnchor.constraint(equalTo: listHeaderView.leadingAnchor, constant: 8),
@@ -693,11 +718,11 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
             // 左のボタン群と重ならないための下限。幅が足りないときは
             // 文字のボタンの側が縮む。
             displayToggleButton.leadingAnchor.constraint(greaterThanOrEqualTo: selectButton.trailingAnchor, constant: 8),
-            tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            tableTopConstraint!,
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-            collectionView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            collectionTopConstraint!,
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
@@ -708,6 +733,36 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         ])
         applyDisplayMode()
         startOfflineObservers()
+    }
+
+    /// 選択中に画面の上端へ固定で出す「選択を終える」の行を作る
+    /// (ゴミ箱の選択の行と同じ組み立て: 高さ 38 の行の左端に、
+    /// 高さ 28・角丸 14 のピル)。先頭まわりのピルと同じ
+    /// 切り替え処理 (toggleSelectionMode) を呼ぶ。
+    private func buildSelectionBar() {
+        selectionBar.backgroundColor = AppPalette.background
+        selectionBar.translatesAutoresizingMaskIntoConstraints = false
+        selectionBar.isHidden = true
+        selectionEndButton.setTitle("選択を終える", for: .normal)
+        selectionEndButton.setTitleColor(AppPalette.text, for: .normal)
+        selectionEndButton.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+        selectionEndButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 14, bottom: 5, right: 14)
+        selectionEndButton.layer.cornerRadius = 14
+        selectionEndButton.layer.borderWidth = 1
+        selectionEndButton.layer.borderColor = AppPalette.fieldBorder.cgColor
+        selectionEndButton.addTarget(self, action: #selector(toggleSelectionMode), for: .touchUpInside)
+        selectionEndButton.translatesAutoresizingMaskIntoConstraints = false
+        selectionBar.addSubview(selectionEndButton)
+        view.addSubview(selectionBar)
+        NSLayoutConstraint.activate([
+            selectionBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            selectionBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            selectionBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            selectionBar.heightAnchor.constraint(equalToConstant: Self.selectionBarHeight),
+            selectionEndButton.leadingAnchor.constraint(equalTo: selectionBar.leadingAnchor, constant: 16),
+            selectionEndButton.centerYAnchor.constraint(equalTo: selectionBar.centerYAnchor),
+            selectionEndButton.heightAnchor.constraint(equalToConstant: 28),
+        ])
     }
 
     /// 選択中の操作帯を作る (画面の下部に固定、タブバーの上。ゴミ箱と同じ作り)。
@@ -961,7 +1016,9 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         buttonRowView.frame = CGRect(
             x: 0, y: listHeaderY + Self.listHeaderHeight,
             width: width, height: Self.buttonRowHeight)
-        selectButton.isHidden = !showsSelectButton
+        // 選択中は、上端に固定の選択中の行が「選択を終える」を出すため、
+        // 先頭まわりのピルは隠す (同じ役目のボタンが2つ並ばないように)。
+        selectButton.isHidden = !showsSelectButton || isSelectionMode
         // 検索の入り口はロゴ帯の右端 (Web 版のヘッダーと同じ位置)。
         // 縦位置はロゴの中央 (SPHeaderView.logoCenterY) に合わせる。
         let logoCenterY = SPHeaderView.logoCenterY
@@ -2924,14 +2981,22 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
         reloadContent()
     }
 
-    /// 選択まわりの出し分け (操作帯と一覧下の余白) を現在の状態に合わせる。
-    /// ピルの出し分けは先頭まわりの組み直しで反映する。
+    /// 選択まわりの出し分け (操作帯・上端の選択中の行・一覧の余白) を
+    /// 現在の状態に合わせる。先頭まわりのピルの出し分けは先頭まわりの
+    /// 組み直しで反映する (選択中は上端の行が終える役目を引き継ぐため、
+    /// 先頭まわりのピルは隠す)。
     private func updateSelectionChrome() {
         refreshHeadContainer()
         bulkBar.isHidden = !isSelectionMode
+        selectionBar.isHidden = !isSelectionMode
+        // 選択中は、上端の選択中の行の分だけ一覧の枠を下へずらす
+        // (ゴミ箱で一覧の枠が選択の行の下から始まるのと同じ)。
+        tableTopConstraint?.constant = isSelectionMode ? Self.selectionBarHeight : 0
+        collectionTopConstraint?.constant = isSelectionMode ? Self.selectionBarHeight : 0
         if isSelectionMode {
-            // 操作帯は一覧より前面に出す。
+            // 操作帯と選択中の行は一覧より前面に出す。
             view.bringSubviewToFront(bulkBar)
+            view.bringSubviewToFront(selectionBar)
         }
         // 選択中は、操作帯の分だけ一覧の下に余白を空ける (ゴミ箱と同じ)。
         tableView.contentInset.bottom = isSelectionMode ? Self.bulkBarHeight + 10 : 10
