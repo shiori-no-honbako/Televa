@@ -191,6 +191,18 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
     func addSubview(_ view: UIView) {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.disposed, let hostView = self.hostView else { return }
+            // 描画用のビューは、タッチの受け付けを止めて入れる。
+            // このビューは再生部品 (libVLC) が用意するもので、
+            // 映像へのタップをマウスのクリックとして再生部品へ
+            // 伝える仕組みを持っている。再生部品は、メニューなど
+            // で使われなかったクリックを受けると、受け皿として
+            // 再生/一時停止を切り替える。そのため、タップを受け
+            // させたままだと、映像を触るだけで再生が止まったり
+            // 始まったりしてしまう。このアプリでは映像への
+            // タップは元の画面の操作帯の出し入れだけに使うため、
+            // 描画側では受け付けない (タッチは下の元の画面の
+            // 枠へそのまま届く)。
+            view.isUserInteractionEnabled = false
             view.frame = hostView.bounds
             view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             hostView.addSubview(view)
