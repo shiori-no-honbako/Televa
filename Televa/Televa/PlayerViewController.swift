@@ -4416,7 +4416,13 @@ final class PlayerViewController: UIViewController {
         vlc.delegate = self
         // 描き先は常に surfaceView (全画面でも置き場所は変わらない)。
         vlc.drawable = surfaceView
-        let media = VLCMedia(url: relayedURL ?? url)
+        // VLCKit 4 ではメディアの用意が失敗することがある形
+        // (戻り値が任意型) に変わった。用意できなければ再生を
+        // 始めず、失敗として知らせる (開始の見張りと同じ文言)。
+        guard let media = VLCMedia(url: relayedURL ?? url) else {
+            messageLabel.text = "再生を開始できませんでした。"
+            return
+        }
         // 受け取りの溜めは録画用の多めの値にする (先読みを厚くして
         // 止まりにくくするため。値の根拠は vlcRecordedNetworkCaching の定義側)。
         media.addOption(":network-caching=\(Self.vlcRecordedNetworkCaching)")

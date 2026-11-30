@@ -2772,7 +2772,13 @@ final class LivePlayerViewController: UIViewController {
         // 届いた分からそのまま流す。中継が必須でない構成で中継が
         // 使えないときは元の URL に落ちる。録画側の扱いに揃え、接続先が
         // 内・外どちらでも中継を通す (合言葉が未設定なら、中継は素通しになる)。
-        let media = VLCMedia(url: relayedURL ?? url)
+        // VLCKit 4 ではメディアの用意が失敗することがある形
+        // (戻り値が任意型) に変わった。用意できなければ再生を
+        // 始めず、失敗として知らせる (開始の見張りと同じ文言)。
+        guard let media = VLCMedia(url: relayedURL ?? url) else {
+            messageLabel.text = "再生を開始できませんでした。"
+            return
+        }
         // 受け取りの溜め (ネットワークキャッシュ) の量で、低遅延の設定を
         // 近づける。Web 版の低遅延は再生バッファを 0.9 秒 / 通常 4.0 秒に
         // 切り替える仕組みで、VLCKit には同じ仕組みが無いため、受け取りの
