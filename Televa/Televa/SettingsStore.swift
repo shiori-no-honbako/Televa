@@ -13,6 +13,13 @@ extension Notification.Name {
 enum KeychainStore {
     private static let service = "jp.tatsuya0902.konomitv.viewer"
 
+    /// 保存する項目の読み取り属性。「初回のロック解除の後は読める」
+    /// にする。指定しない場合の既定は「ロック解除中だけ読める」で、
+    /// 音声のみの背景再生や背景ダウンロードの最中に端末がロック
+    /// されると、認証の値を読めずに通信が認証なしになってしまう
+    /// ため、保存時には必ずこの属性を付ける。
+    private static let accessibleAttribute: Any = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
     static func string(forKey key: String) -> String? {
         var query = baseQuery(forKey: key)
         query[kSecReturnData as String] = true
@@ -32,10 +39,14 @@ enum KeychainStore {
             return status == errSecSuccess || status == errSecItemNotFound
         }
         let query = baseQuery(forKey: key)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        let status = SecItemUpdate(query as CFDictionary, [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: accessibleAttribute,
+        ] as CFDictionary)
         if status == errSecItemNotFound {
             var attributes = query
             attributes[kSecValueData as String] = data
+            attributes[kSecAttrAccessible as String] = accessibleAttribute
             return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
         }
         return status == errSecSuccess
@@ -62,13 +73,29 @@ enum KeychainStore {
             return status == errSecSuccess || status == errSecItemNotFound
         }
         let query = baseQuery(forKey: key)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: value] as CFDictionary)
+        let status = SecItemUpdate(query as CFDictionary, [
+            kSecValueData as String: value,
+            kSecAttrAccessible as String: accessibleAttribute,
+        ] as CFDictionary)
         if status == errSecItemNotFound {
             var attributes = query
             attributes[kSecValueData as String] = value
+            attributes[kSecAttrAccessible as String] = accessibleAttribute
             return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
         }
         return status == errSecSuccess
+    }
+
+    /// 保存済みの項目の読み取り属性を、新しい属性へ付け直す。
+    /// 属性を指定せずに保存された旧い項目は既定の「ロック解除中だけ
+    /// 読める」のまま残っているため、起動時にまとめて付け直す。
+    /// 値そのものは変えない。項目が無いキーや付け直しに失敗した
+    /// キーはそのままにする (起動を止めない)。
+    static func migrateAccessibility(forKeys keys: [String]) {
+        for key in keys {
+            SecItemUpdate(baseQuery(forKey: key) as CFDictionary,
+                          [kSecAttrAccessible as String: accessibleAttribute] as CFDictionary)
+        }
     }
 
     private static func baseQuery(forKey key: String) -> [String: Any] {
@@ -315,6 +342,29 @@ final class SettingsStore {
         migratePlaybackSettingsIfNeeded()
         migrateCustomizedFeaturesIfNeeded()
         migrateCFClientSecretToKeychainIfNeeded()
+        migrateKeychainAccessibility()
+    }
+
+    /// キーチェーンに保存済みの項目の読み取り属性を付け直す。
+    /// 属性を指定せずに保存された旧い項目は、既定の「ロック解除中
+    /// だけ読める」のままで、ロック中の背景再生・背景ダウンロード
+    /// で認証の値を読めなかった。値そのものは変えず、属性だけを
+    /// 新しい形 (初回のロック解除後は読める) に揃える。付け直しは
+    /// 起動のたびに行っても結果は変わらない (冪等)。
+    private func migrateKeychainAccessibility() {
+        KeychainStore.migrateAccessibility(forKeys: [
+            KeychainKey.cfClientSecret,
+            KeychainKey.password,
+            KeychainKey.accessToken,
+            KeychainKey.basicPassword,
+            KeychainKey.digestPassword,
+            KeychainKey.browserLoginCookies,
+            KeychainKey.clientCertificateP12,
+            KeychainKey.clientCertificatePassphrase,
+            KeychainKey.customHeaderValue1,
+            KeychainKey.customHeaderValue2,
+            KeychainKey.urlParameterValue,
+        ])
     }
 
     /// Cloudflare Access の秘密の値を、通常の保存領域から
