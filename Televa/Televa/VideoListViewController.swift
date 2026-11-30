@@ -128,7 +128,10 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     /// 余白 16px) の合計に合わせた値。
     private static let listHeaderHeight: CGFloat = 54
     /// ボタンの行の高さ。ボタンの高さ 28 に上下 5 ずつの空きを足した
-    /// 値で、ゴミ箱の選択の行 (38) とそろえてある。
+    /// 値。ゴミ箱の選択の行は、見出し帯の高さの違い (60 と 54) を
+    /// 吸収して「見出しの文字から最初の中身まで」の間隔をこちらに
+    /// そろえるため、行 35・ピルの上の空き 2 にしてある
+    /// (ゴミ箱側の buildSelectRow の注記を参照)。
     private static let buttonRowHeight: CGFloat = 38
     /// 複数選択の入り口のピル (ボタンの行で、フィルタの右隣。
     /// ゴミ箱の「選択する」のピルと同じ見た目)。
