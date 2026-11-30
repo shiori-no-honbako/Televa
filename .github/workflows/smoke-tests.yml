@@ -5,16 +5,12 @@ name: Smoke Tests
 # 数え方には一切触らない。テストが不安定でも、IPA の公開が
 # 止まったり遅れたりすることはない。
 #
-# 起動のタイミングは、プルリクエストと手動を基本にする。
-# main 以外のブランチへの push でも走る (main への push は IPA の
-# ビルド側が担うため、こちらでは走らせない)。
+# 起動は手動 (workflow_dispatch) のみ。push やプルリクエストでは
+# 自動で走らせない (2026-11-30 の指示: ランナーの混雑で取り消しが
+# 続くと、失敗の実行が一覧に大量に並んでしまうため)。
 
 on:
-  pull_request:
   workflow_dispatch:
-  push:
-    branches-ignore:
-      - main
 
 permissions:
   contents: read
