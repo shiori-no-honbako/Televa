@@ -2851,8 +2851,10 @@ final class PlayerViewController: UIViewController {
     @discardableResult
     private func switchProfile(to newProfile: PlaybackProfile) -> String {
         guard newProfile != profile else { return quality }
-        // 画質の切り替えと同じく、止めていた場合は作り直した後も止めたままにする。
-        let wasPlaying = isCurrentlyPlaying()
+        // 画質の切り替えと同じく、止めていた場合は作り直した後も
+        // 止めたままにする。控えるのは再生部品の瞬間の状態では
+        // なく再生の意図 (画質の切り替えと同じ理由)。
+        let intentPlaying = playbackIntentPlaying
         profile = newProfile
         SettingsStore.shared.lastQualityProfileType = newProfile
         // 設定パネルを開いていれば、トグルの表示も追いつかせる。
@@ -2873,7 +2875,7 @@ final class PlayerViewController: UIViewController {
         // 画質が変わるのでセッションも作り直す (画質切り替えと同じ)。
         sessionID = UUID().uuidString
         startPlayback(at: current.isFinite ? current : 0)
-        if !wasPlaying {
+        if !intentPlaying {
             pauseEngine()
             updatePlayPauseIcon()
         }
@@ -8520,8 +8522,13 @@ final class PlayerViewController: UIViewController {
     private func switchQuality(_ newQuality: String) {
         guard newQuality != quality else { return }
         // 止めている間の切り替えで勝手に再開しないよう、作り直す前に
-        // 再生中だったかを控え、止めていた場合は作り直した後も止める。
-        let wasPlaying = isCurrentlyPlaying()
+        // 再生の意図を控え、止めていた場合は作り直した後も止める。
+        // 控えるのは再生部品の瞬間の状態ではなく意図の方にする
+        // (作り直しの最中は再生部品の状態が揺れるため、瞬間の
+        // 状態で決めると、再生中でも止め直されてしまうことが
+        // ある。プレイヤーの再起動やセッション作り直しの復旧
+        // など、他の作り直しでも同じ物差しを使っている)。
+        let intentPlaying = playbackIntentPlaying
         let current = currentPosition()
         quality = newQuality
         // 画質が変わるとサーバー側のストリームが別物になるため、セッションも作り直す。
@@ -8529,7 +8536,7 @@ final class PlayerViewController: UIViewController {
         // 設定パネルを開いていれば、画質の表示も追いつかせる。
         refreshSettingsPanelRows()
         startPlayback(at: current.isFinite ? current : 0)
-        if !wasPlaying {
+        if !intentPlaying {
             pauseEngine()
             updatePlayPauseIcon()
         }
