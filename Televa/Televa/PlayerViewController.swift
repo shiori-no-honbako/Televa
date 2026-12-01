@@ -757,6 +757,30 @@ final class PlayerViewController: UIViewController {
     /// カードの後ろの薄暗い部分 (押すと閉じる)。
     private let rateCardDimView = UIView()
     private var rateCardVisible = false
+    // MARK: 音声モードの画面
+    /// 音声のみの間に出す、音楽プレイヤーの形の画面。映像の
+    /// 代わりに大きなサムネイルと番組情報を出し、シークバー、
+    /// 大きな操作 (前の話・−秒数・再生/一時停止・＋秒数・次の話)、
+    /// 下段の補助の操作 (映像に戻る・再生速度) を置く。
+    /// 出し分けだけで、再生そのものには触らない。
+    private let audioModeView = UIView()
+    private let audioThumbnailView = UIImageView()
+    /// サムネイルが無いときの代わりの絵 (音符)。
+    private let audioThumbnailPlaceholder = UIImageView()
+    private let audioTitleLabel = UILabel()
+    private let audioMetaLabel = UILabel()
+    private let audioSeekSlider = UISlider()
+    private let audioCurrentTimeLabel = UILabel()
+    private let audioDurationTimeLabel = UILabel()
+    private let audioPlayPauseButton = RippleButton()
+    private let audioSkipBackButton = RippleButton()
+    private let audioSkipForwardButton = RippleButton()
+    private let audioSkipBackSecondsLabel = UILabel()
+    private let audioSkipForwardSecondsLabel = UILabel()
+    private let audioPrevEpisodeButton = RippleButton()
+    private let audioNextEpisodeButton = RippleButton()
+    /// 下段の「再生速度」ボタン (現在の倍率を文に含める)。
+    private let audioRateButton = UIButton(type: .system)
     /// 固定の出し方でのパネルの高さ (閉じている間は 0)。
     private var settingsPanelDockedHeightConstraint: NSLayoutConstraint?
     /// 重ねの出し方でのパネルの高さ (中身に合わせ、上限は画面の 80%)。
@@ -1122,6 +1146,7 @@ final class PlayerViewController: UIViewController {
         view.backgroundColor = AppPalette.background
         buildLayout()
         buildRateCard()
+        buildAudioModeView()
         // 情報欄のパネルの既定 (設定の「全般」の値) に、カードの
         // 出し分けを合わせる。出し分けで隠れているパネルが既定
         // だったら、番組情報に倒す。既定のパネルのシート自体は、
@@ -1426,6 +1451,9 @@ final class PlayerViewController: UIViewController {
                 self?.restorePiPToInlineIfNeeded()
             }
         }
+        // 音声モードの画面の設定連動の表示 (±秒数の数字など) も
+        // 追いつかせる。
+        updateAudioModeVisibility()
         // 次の話など別の画面へ進んで戻ってきたときは、離れるときに
         // 片付けた再生を作り直す (この画面が閉じられた場合はここへは
         // 来ない)。全画面はこの画面の中の状態で、離れる扱いには
@@ -2748,6 +2776,10 @@ final class PlayerViewController: UIViewController {
         scheduleHideControls()
         // 設定パネルを開いていれば、値の表示も追いつかせる。
         refreshSettingsPanelRows()
+        // 音声モードの画面の速度の表示も追いつかせる。
+        if audioOnly {
+            refreshAudioModeInfo()
+        }
     }
 
     // MARK: - 再生速度のカード
@@ -2934,6 +2966,281 @@ final class PlayerViewController: UIViewController {
         setPlaybackRate(preset)
         rateCardSlider.value = Float(preset)
         updateRateCardDisplay(rate: preset)
+    }
+
+    // MARK: - 音声モードの画面
+
+    /// 音声モードの画面を用意する (viewDidLoad から呼ぶ)。
+    /// 並びは音楽プレイヤーの形で、上から、大きなサムネイル、
+    /// 番組名とチャンネル・日時、シークバー (両端に現在位置と
+    /// 総時間)、中央の大きな操作、下段の補助の操作。
+    private func buildAudioModeView() {
+        audioModeView.backgroundColor = AppPalette.background
+        audioModeView.isHidden = true
+        audioModeView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(audioModeView)
+
+        // サムネイル (16:9)。取れなければ地の上に音符を出す。
+        let thumbnailBox = UIView()
+        thumbnailBox.backgroundColor = AppPalette.panel
+        thumbnailBox.layer.cornerRadius = 12
+        thumbnailBox.clipsToBounds = true
+        thumbnailBox.translatesAutoresizingMaskIntoConstraints = false
+        audioThumbnailView.contentMode = .scaleAspectFill
+        audioThumbnailView.clipsToBounds = true
+        audioThumbnailView.translatesAutoresizingMaskIntoConstraints = false
+        audioThumbnailPlaceholder.image = UIImage(
+            systemName: "music.note",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 44, weight: .regular))
+        audioThumbnailPlaceholder.tintColor = AppPalette.metaText
+        audioThumbnailPlaceholder.contentMode = .center
+        audioThumbnailPlaceholder.translatesAutoresizingMaskIntoConstraints = false
+        thumbnailBox.addSubview(audioThumbnailView)
+        thumbnailBox.addSubview(audioThumbnailPlaceholder)
+        audioModeView.addSubview(thumbnailBox)
+
+        audioTitleLabel.textColor = AppPalette.text
+        audioTitleLabel.font = .scaledSystemFont(ofSize: 18, weight: .semibold)
+        audioTitleLabel.numberOfLines = 2
+        audioTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        audioModeView.addSubview(audioTitleLabel)
+        audioMetaLabel.textColor = AppPalette.metaText
+        audioMetaLabel.font = .scaledSystemFont(ofSize: 13)
+        audioMetaLabel.numberOfLines = 2
+        audioMetaLabel.translatesAutoresizingMaskIntoConstraints = false
+        audioModeView.addSubview(audioMetaLabel)
+
+        // シークバーと、その両端の時刻表示。
+        audioSeekSlider.minimumTrackTintColor = AppPalette.accent
+        audioSeekSlider.maximumTrackTintColor = AppPalette.pressed
+        audioSeekSlider.thumbTintColor = .white
+        audioSeekSlider.translatesAutoresizingMaskIntoConstraints = false
+        audioSeekSlider.addTarget(self, action: #selector(audioScrubBegan), for: .touchDown)
+        audioSeekSlider.addTarget(self, action: #selector(audioScrubChanged), for: .valueChanged)
+        audioSeekSlider.addTarget(self, action: #selector(audioScrubEnded),
+                                  for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        audioModeView.addSubview(audioSeekSlider)
+        for label in [audioCurrentTimeLabel, audioDurationTimeLabel] {
+            label.textColor = AppPalette.metaText
+            label.font = .scaledMonospacedDigitSystemFont(ofSize: 12)
+            label.text = "0:00"
+            label.translatesAutoresizingMaskIntoConstraints = false
+            audioModeView.addSubview(label)
+        }
+
+        // 中央の大きな操作。前後の話は、有ることが分かっている
+        // ときだけ出す (情報欄のボタンと同じ出し分け)。
+        audioPlayPauseButton.tintColor = .white
+        audioPlayPauseButton.setImage(
+            UIImage.bundledTemplateIcon(named: "ic_dplayer_play", pointSize: 44,
+                                        fallbackSystemName: "play.fill"),
+            for: .normal)
+        audioPlayPauseButton.addTarget(self, action: #selector(togglePlayPause), for: .touchUpInside)
+        configureAudioSkipButton(audioSkipBackButton, label: audioSkipBackSecondsLabel,
+                                 symbolName: "gobackward", action: #selector(skipBack))
+        configureAudioSkipButton(audioSkipForwardButton, label: audioSkipForwardSecondsLabel,
+                                 symbolName: "goforward", action: #selector(skipForward))
+        audioPrevEpisodeButton.setImage(UIImage(
+            systemName: "backward.end.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .semibold)), for: .normal)
+        audioPrevEpisodeButton.tintColor = .white
+        audioPrevEpisodeButton.accessibilityLabel = "前の話"
+        audioPrevEpisodeButton.addTarget(self, action: #selector(goToPreviousEpisode), for: .touchUpInside)
+        audioNextEpisodeButton.setImage(UIImage(
+            systemName: "forward.end.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .semibold)), for: .normal)
+        audioNextEpisodeButton.tintColor = .white
+        audioNextEpisodeButton.accessibilityLabel = "次の話"
+        audioNextEpisodeButton.addTarget(self, action: #selector(goToNextEpisode), for: .touchUpInside)
+        audioPrevEpisodeButton.isHidden = true
+        audioNextEpisodeButton.isHidden = true
+        for (button, size) in [(audioPlayPauseButton, CGFloat(72)),
+                               (audioSkipBackButton, CGFloat(56)),
+                               (audioSkipForwardButton, CGFloat(56)),
+                               (audioPrevEpisodeButton, CGFloat(48)),
+                               (audioNextEpisodeButton, CGFloat(48))] {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(equalToConstant: size),
+                button.heightAnchor.constraint(equalToConstant: size),
+            ])
+        }
+        let transportRow = UIStackView(arrangedSubviews: [
+            audioPrevEpisodeButton, audioSkipBackButton, audioPlayPauseButton,
+            audioSkipForwardButton, audioNextEpisodeButton])
+        transportRow.axis = .horizontal
+        transportRow.alignment = .center
+        transportRow.spacing = 20
+        transportRow.translatesAutoresizingMaskIntoConstraints = false
+        audioModeView.addSubview(transportRow)
+
+        // 下段の補助の操作 (映像に戻る・再生速度)。
+        let backToVideoButton = UIButton(type: .system)
+        backToVideoButton.setTitle("映像に戻る", for: .normal)
+        backToVideoButton.addTarget(self, action: #selector(toggleAudioOnly), for: .touchUpInside)
+        audioRateButton.addAction(
+            UIAction { [weak self] _ in self?.openPlaybackRateCard() }, for: .touchUpInside)
+        for button in [backToVideoButton, audioRateButton] {
+            button.setTitleColor(AppPalette.text, for: .normal)
+            button.titleLabel?.font = .scaledSystemFont(ofSize: 14, weight: .medium)
+            button.backgroundColor = AppPalette.pressed
+            button.layer.cornerRadius = 20
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        }
+        let bottomRow = UIStackView(arrangedSubviews: [backToVideoButton, audioRateButton])
+        bottomRow.axis = .horizontal
+        bottomRow.distribution = .fillEqually
+        bottomRow.spacing = 12
+        bottomRow.translatesAutoresizingMaskIntoConstraints = false
+        audioModeView.addSubview(bottomRow)
+
+        let guide = audioModeView.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            audioModeView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            audioModeView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            audioModeView.topAnchor.constraint(equalTo: view.topAnchor),
+            audioModeView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            thumbnailBox.topAnchor.constraint(equalTo: guide.topAnchor, constant: 20),
+            thumbnailBox.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
+            thumbnailBox.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+            thumbnailBox.heightAnchor.constraint(
+                equalTo: thumbnailBox.widthAnchor, multiplier: 9.0 / 16.0),
+            audioThumbnailView.leadingAnchor.constraint(equalTo: thumbnailBox.leadingAnchor),
+            audioThumbnailView.trailingAnchor.constraint(equalTo: thumbnailBox.trailingAnchor),
+            audioThumbnailView.topAnchor.constraint(equalTo: thumbnailBox.topAnchor),
+            audioThumbnailView.bottomAnchor.constraint(equalTo: thumbnailBox.bottomAnchor),
+            audioThumbnailPlaceholder.centerXAnchor.constraint(equalTo: thumbnailBox.centerXAnchor),
+            audioThumbnailPlaceholder.centerYAnchor.constraint(equalTo: thumbnailBox.centerYAnchor),
+            audioTitleLabel.topAnchor.constraint(equalTo: thumbnailBox.bottomAnchor, constant: 20),
+            audioTitleLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
+            audioTitleLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+            audioMetaLabel.topAnchor.constraint(equalTo: audioTitleLabel.bottomAnchor, constant: 6),
+            audioMetaLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
+            audioMetaLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+            audioSeekSlider.topAnchor.constraint(equalTo: audioMetaLabel.bottomAnchor, constant: 28),
+            audioSeekSlider.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
+            audioSeekSlider.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+            audioCurrentTimeLabel.topAnchor.constraint(equalTo: audioSeekSlider.bottomAnchor, constant: 4),
+            audioCurrentTimeLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
+            audioDurationTimeLabel.topAnchor.constraint(equalTo: audioSeekSlider.bottomAnchor, constant: 4),
+            audioDurationTimeLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+            transportRow.topAnchor.constraint(equalTo: audioCurrentTimeLabel.bottomAnchor, constant: 20),
+            transportRow.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
+            bottomRow.topAnchor.constraint(equalTo: transportRow.bottomAnchor, constant: 28),
+            bottomRow.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
+            bottomRow.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+        ])
+
+        // サムネイルを取りに行く (取れなければ音符のまま)。
+        if let record = offlineRecord,
+           let url = OfflineVideoLibrary.shared.thumbnailURL(for: record),
+           let image = UIImage(contentsOfFile: url.path) {
+            audioThumbnailView.image = image
+            audioThumbnailPlaceholder.isHidden = true
+        } else if !isOfflineMode {
+            let videoID = program.id
+            Task { [weak self] in
+                guard let data = try? await APIClient.shared.fetchThumbnail(videoID: videoID),
+                      let image = UIImage(data: data) else { return }
+                self?.audioThumbnailView.image = image
+                self?.audioThumbnailPlaceholder.isHidden = true
+            }
+        }
+    }
+
+    /// 音声モードの ±秒数ボタン (円形の矢印の絵の中央に、
+    /// 設定「スキップ送り / 戻し」の秒数を重ねる)。
+    private func configureAudioSkipButton(_ button: RippleButton, label: UILabel,
+                                          symbolName: String, action: Selector) {
+        button.setImage(UIImage(
+            systemName: symbolName,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .regular)), for: .normal)
+        button.tintColor = .white
+        button.addTarget(self, action: action, for: .touchUpInside)
+        label.textColor = .white
+        label.font = .scaledSystemFont(ofSize: 10, weight: .bold)
+        label.textAlignment = .center
+        label.isUserInteractionEnabled = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+        ])
+    }
+
+    /// 音声モードの画面の出し分けを、今の状態に合わせる。
+    /// 音声のみの間だけ出す。再生そのものには触らない
+    /// (見た目の切り替えだけで、作り直しはしない)。
+    private func updateAudioModeVisibility() {
+        audioModeView.isHidden = !audioOnly
+        if audioOnly {
+            refreshAudioModeInfo()
+            updateAudioModeProgress()
+            updatePlayPauseIcon()
+        }
+    }
+
+    /// 音声モードの画面の番組情報と、設定に連動する表示
+    /// (±秒数の数字、前後の話の出し分け、速度の文) を合わせる。
+    private func refreshAudioModeInfo() {
+        audioTitleLabel.text = program.title
+        var metaParts: [String] = []
+        if let channelName = program.channel?.name, !channelName.isEmpty {
+            metaParts.append(channelName)
+        }
+        if let start = program.startDate {
+            let startFormatter = DateFormatter()
+            startFormatter.dateFormat = "yyyy/MM/dd (E) HH:mm"
+            var text = startFormatter.string(from: start)
+            if let end = program.endDate {
+                let endFormatter = DateFormatter()
+                endFormatter.dateFormat = "HH:mm"
+                text += " 〜 " + endFormatter.string(from: end)
+            }
+            metaParts.append(text)
+        }
+        audioMetaLabel.text = metaParts.joined(separator: " ・ ")
+        let seconds = SettingsStore.shared.skipSeconds
+        audioSkipBackSecondsLabel.text = "\(seconds)"
+        audioSkipForwardSecondsLabel.text = "\(seconds)"
+        audioPrevEpisodeButton.isHidden = previousEpisodeID == nil
+        audioNextEpisodeButton.isHidden = nextEpisodeID == nil
+        audioRateButton.setTitle(
+            "再生速度 \(SettingsStore.playbackRateText(SettingsStore.shared.playbackRate))",
+            for: .normal)
+    }
+
+    /// 音声モードの画面の進み具合を、今の再生位置に合わせる
+    /// (updateProgress から、音声のみの間だけ呼ばれる)。
+    private func updateAudioModeProgress() {
+        let current = currentPosition()
+        guard current.isFinite else { return }
+        let displayPosition = activeSeekDisplayTarget(realPosition: current) ?? current
+        let duration = effectiveDuration
+        if !isScrubbing {
+            audioSeekSlider.value = duration > 0 ? Float(displayPosition / duration) : 0
+        }
+        audioCurrentTimeLabel.text = TimeFormat.hms(displayPosition)
+        audioDurationTimeLabel.text = TimeFormat.hms(duration)
+    }
+
+    @objc private func audioScrubBegan() {
+        isScrubbing = true
+    }
+
+    @objc private func audioScrubChanged() {
+        let duration = effectiveDuration
+        guard duration > 0 else { return }
+        audioCurrentTimeLabel.text = TimeFormat.hms(Double(audioSeekSlider.value) * duration)
+    }
+
+    @objc private func audioScrubEnded() {
+        isScrubbing = false
+        let duration = effectiveDuration
+        guard duration > 0 else { return }
+        seek(to: Double(audioSeekSlider.value) * duration)
     }
 
     /// 設定されている再生速度で再生を始める。
@@ -5587,6 +5894,10 @@ final class PlayerViewController: UIViewController {
                 let duration = effectiveDuration
                 seekSlider.value = duration > 0 ? Float(displayPosition / duration) : 0
             }
+            // 音声モードの画面も、進み具合に追随させる。
+            if audioOnly {
+                updateAudioModeProgress()
+            }
             applyCMAutoSkipIfNeeded(current: current)
             applyDigestSkipIfNeeded(current: current)
             updateHighlightReel(current: current)
@@ -5872,6 +6183,13 @@ final class PlayerViewController: UIViewController {
         playPauseButton.setImage(
             UIImage.bundledTemplateIcon(
                 named: playing ? "ic_dplayer_pause" : "ic_dplayer_play", pointSize: 40,
+                fallbackSystemName: playing ? "pause.fill" : "play.fill"),
+            for: .normal
+        )
+        // 音声モードの画面の再生・停止ボタンも同じ絵に合わせる。
+        audioPlayPauseButton.setImage(
+            UIImage.bundledTemplateIcon(
+                named: playing ? "ic_dplayer_pause" : "ic_dplayer_play", pointSize: 44,
                 fallbackSystemName: playing ? "pause.fill" : "play.fill"),
             for: .normal
         )
@@ -6473,6 +6791,8 @@ final class PlayerViewController: UIViewController {
             self.prevEpisodeButton.isHidden = latest.previous_episode_id == nil
             self.nextEpisodeButton.isHidden = latest.next_episode_id == nil
             self.actionButtonStack.setNeedsLayout()
+            // 音声モードの画面の前後の話の出し分けも合わせる。
+            self.updateAudioModeVisibility()
         }
     }
 
@@ -7962,6 +8282,9 @@ final class PlayerViewController: UIViewController {
         // 小窓再生は映像を出す仕組みのため、音声のみの間は
         // 自動開始を止める (映像の無い小窓が出てしまわないように)。
         pipController?.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
+        // 音声モードの画面の出し分けも合わせる (見た目だけの
+        // 切り替えで、再生はそのまま続く)。
+        updateAudioModeVisibility()
     }
 }
 
