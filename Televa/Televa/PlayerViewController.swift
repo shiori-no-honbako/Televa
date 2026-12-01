@@ -770,6 +770,8 @@ final class PlayerViewController: UIViewController {
     /// カードの後ろの薄暗い部分 (押すと閉じる)。
     private let rateCardDimView = UIView()
     private var rateCardVisible = false
+    /// カードの用意が済んでいるかどうか (用意は初めて開くとき)。
+    private var rateCardBuilt = false
     // MARK: 音声モードの画面
     /// 音声のみの間に出す、音楽プレイヤーの形の画面。映像の
     /// 代わりに大きなサムネイルと番組情報を出し、シークバー、
@@ -798,6 +800,9 @@ final class PlayerViewController: UIViewController {
     private let audioNextEpisodeButton = RippleButton()
     /// 下段の「再生速度」ボタン (現在の倍率を文に含める)。
     private let audioRateButton = UIButton(type: .system)
+    /// 音声モードの画面の用意が済んでいるかどうか
+    /// (用意は音声のみへ切り替わったときに初めて行う)。
+    private var audioModeViewBuilt = false
     /// 固定の出し方でのパネルの高さ (閉じている間は 0)。
     private var settingsPanelDockedHeightConstraint: NSLayoutConstraint?
     /// 重ねの出し方でのパネルの高さ (中身に合わせ、上限は画面の 80%)。
@@ -1162,8 +1167,10 @@ final class PlayerViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = AppPalette.background
         buildLayout()
-        buildRateCard()
-        buildAudioModeView()
+        // 再生速度のカードと音声モードの画面は、開いたときの用意から
+        // 外し、初めて使うときに用意する (0.146 で録画を開くと落ちる
+        // 症状の切り分けのため。用意する処理自体は従来どおりで、
+        // 呼ぶ時点だけを遅らせてある)。
         // 情報欄のパネルの既定 (設定の「全般」の値) に、カードの
         // 出し分けを合わせる。出し分けで隠れているパネルが既定
         // だったら、番組情報に倒す。既定のパネルのシート自体は、
@@ -1588,25 +1595,20 @@ final class PlayerViewController: UIViewController {
         commentOverlay.accessibilityLabel = "コメント表示"
         videoContainer.addSubview(commentOverlay)
         // 映像をタップしたら操作帯を出し入れする (Web 版と同じ作り)。
-        // 2回タップは、左半分で戻し・右半分で送りのシークに割り当てる
-        // (YouTube と同じ形)。1回タップは、2回タップでないことが
-        // 分かってから反応する (わずかな待ちが入る)。
+        // 【切り分けのため一時的に無効化中】2回タップ (左右のシーク)
+        // と長押し (2倍速) のしぐさは、0.146 で録画を開くと落ちる
+        // 症状の切り分けのため、映像へ取り付けていない。受け口の
+        // 処理 (handleVideoDoubleTap / handleVideoLongPress) と
+        // 判定 (gestureRecognizerShouldBegin) は残してあり、
+        // 取り付けを戻せばそのまま効く。1回タップは、失敗待ちの
+        // 無い従来の形に戻してある。
         videoDoubleTapGesture.addTarget(self, action: #selector(handleVideoDoubleTap(_:)))
         videoDoubleTapGesture.numberOfTapsRequired = 2
         videoDoubleTapGesture.delegate = self
-        surfaceView.addGestureRecognizer(videoDoubleTapGesture)
-        // 長押しは、再生中だけ押している間は2倍速にする
-        // (YouTube と同じ形。判定は gestureRecognizerShouldBegin)。
         videoLongPressGesture.addTarget(self, action: #selector(handleVideoLongPress(_:)))
         videoLongPressGesture.minimumPressDuration = 0.3
         videoLongPressGesture.delegate = self
-        surfaceView.addGestureRecognizer(videoLongPressGesture)
         let tap = UITapGestureRecognizer(target: self, action: #selector(toggleControls))
-        tap.require(toFail: videoDoubleTapGesture)
-        // 長押しが成立した押しでは、1回タップの出し入れが
-        // 発動しないよう、長押しの失敗も待つ (短い押しでは
-        // 指を離した時点で長押しが失敗になるため、待ちは増えない)。
-        tap.require(toFail: videoLongPressGesture)
         surfaceView.addGestureRecognizer(tap)
         // ダブルタップシークの量の表示を用意する (映像の上・操作帯の
         // 下。左右それぞれ、映像の半分の中央に出す)。
@@ -2823,7 +2825,7 @@ final class PlayerViewController: UIViewController {
 
     // MARK: - 再生速度のカード
 
-    /// 再生速度のカードを用意する (viewDidLoad から呼ぶ)。
+    /// 再生速度のカードを用意する (初めて開くときに呼ぶ)。
     /// 画面の下から出るカードで、中身は、現在の倍率の表示、
     /// − と ＋ の丸ボタンに挟まれたスライダー、プリセットの
     /// 並び (YouTube と同じ形)。全画面の横向きでも、画面の
@@ -2937,6 +2939,12 @@ final class PlayerViewController: UIViewController {
     /// 速度のカードを開く (設定パネルの「再生速度」から)。
     /// 設定パネルは閉じてから出す。
     private func openPlaybackRateCard() {
+        // カードの用意は初めて開くときに済ませる (開いたときの
+        // 用意からは外してある。切り分けのための遅らせ)。
+        if !rateCardBuilt {
+            buildRateCard()
+            rateCardBuilt = true
+        }
         closeSettingsPanel()
         refreshRateCard()
         view.bringSubviewToFront(rateCardOverlay)
@@ -3009,7 +3017,8 @@ final class PlayerViewController: UIViewController {
 
     // MARK: - 音声モードの画面
 
-    /// 音声モードの画面を用意する (viewDidLoad から呼ぶ)。
+    /// 音声モードの画面を用意する (音声のみへ切り替わったときに
+    /// 初めて呼ぶ)。
     /// 並びは音楽プレイヤーの形で、上から、大きなサムネイル、
     /// 番組名とチャンネル・日時、シークバー (両端に現在位置と
     /// 総時間)、中央の大きな操作、下段の補助の操作。
@@ -3227,6 +3236,13 @@ final class PlayerViewController: UIViewController {
     /// 音声のみの間だけ出す。再生そのものには触らない
     /// (見た目の切り替えだけで、作り直しはしない)。
     private func updateAudioModeVisibility() {
+        // 音声モードの画面の用意は、音声のみへ切り替わったときに
+        // 初めて行う (開いたときの用意からは外してある。
+        // 切り分けのための遅らせ)。
+        if audioOnly, !audioModeViewBuilt {
+            buildAudioModeView()
+            audioModeViewBuilt = true
+        }
         audioModeView.isHidden = !audioOnly
         if audioOnly {
             refreshAudioModeInfo()
@@ -8329,7 +8345,11 @@ final class PlayerViewController: UIViewController {
         guard AVPictureInPictureController.isPictureInPictureSupported(),
               let controller = AVPictureInPictureController(playerLayer: layer) else { return }
         controller.delegate = self
-        controller.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
+        // 【切り分けのため一時的に無効化中】自動開始の指定は、
+        // 0.146 で録画を開くと落ちる症状の切り分けのため外して
+        // ある (指定しない場合の既定は自動で始めないで、従来の
+        // 動きと同じ)。戻すときは、音声のみの間は止める条件と
+        // 一緒に戻すこと。
         pipController = controller
     }
 
@@ -8426,9 +8446,10 @@ final class PlayerViewController: UIViewController {
         applyCommentDisplayState()
         // 字幕も同じく、音声のみの間は出さず、戻したら再開する。
         applyCaptionDisplayState()
-        // 小窓再生は映像を出す仕組みのため、音声のみの間は
-        // 自動開始を止める (映像の無い小窓が出てしまわないように)。
-        pipController?.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
+        // 小窓再生の自動開始の指定は、切り分けのため一時的に
+        // 外してある (setupPictureInPictureIfPossible 側の注記を
+        // 参照)。戻すときは、音声のみの間は自動開始を止める
+        // 指定をここへ戻すこと。
         // 音声モードの画面の出し分けも合わせる (見た目だけの
         // 切り替えで、再生はそのまま続く)。
         updateAudioModeVisibility()
