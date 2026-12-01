@@ -821,6 +821,20 @@ final class PlayerViewController: UIViewController {
     private let audioFormToggleButton = UIButton(type: .system)
     /// 下段の「再生速度」ボタン (現在の倍率を文に含める)。
     private let audioRateButton = UIButton(type: .system)
+    /// シークバーと時刻表示の入れ物 (上げた形での置き場所の
+    /// 計算で、位置を測るために持つ)。
+    private let audioSeekBox = UIView()
+    /// パネルの中身の縦並び (上げた形での置き場所の計算で、
+    /// 高さを測るために持つ)。
+    private let audioPanelStack = UIStackView()
+    /// 番組情報とシークバーの間の空き。上げた形のときだけ
+    /// 広げて、操作のまとまりを下へ寄せる。
+    private let audioInfoSpacer = UIView()
+    private var audioInfoSpacerHeight: NSLayoutConstraint?
+    /// 操作の並びと下段のボタンの間の空き。上げた形のとき
+    /// だけ広げて、下段をパネルの下端近くに置く。
+    private let audioBottomSpacer = UIView()
+    private var audioBottomSpacerHeight: NSLayoutConstraint?
     /// 音声モードのパネルの用意が済んでいるかどうか
     /// (用意はパネルを初めて開くときにだけ行う)。
     private var audioPanelBuilt = false
@@ -3196,7 +3210,7 @@ final class PlayerViewController: UIViewController {
         audioMetaLabel.translatesAutoresizingMaskIntoConstraints = false
 
         // シークバーと、その両端の時刻表示をまとめた入れ物。
-        let seekBox = UIView()
+        let seekBox = audioSeekBox
         seekBox.translatesAutoresizingMaskIntoConstraints = false
         audioSeekSlider.minimumTrackTintColor = AppPalette.accent
         audioSeekSlider.maximumTrackTintColor = AppPalette.pressed
@@ -3294,10 +3308,24 @@ final class PlayerViewController: UIViewController {
         bottomRow.spacing = 12
         bottomRow.translatesAutoresizingMaskIntoConstraints = false
 
+        // 上げた形で操作のまとまりを下へ寄せるための空き
+        // (高さは updateAudioPanelSpacers で決める。通常は0)。
+        for spacer in [audioInfoSpacer, audioBottomSpacer] {
+            spacer.isUserInteractionEnabled = false
+            spacer.translatesAutoresizingMaskIntoConstraints = false
+        }
+        audioInfoSpacerHeight = audioInfoSpacer.heightAnchor.constraint(equalToConstant: 0)
+        audioInfoSpacerHeight?.isActive = true
+        audioBottomSpacerHeight = audioBottomSpacer.heightAnchor.constraint(equalToConstant: 0)
+        audioBottomSpacerHeight?.isActive = true
+
         // 中身の縦並び。間隔は、以前の全面の画面の並びと同じにする。
-        let stack = UIStackView(arrangedSubviews: [
-            audioThumbnailBox, audioTitleLabel, audioMetaLabel,
-            seekBox, transportRow, bottomRow])
+        let stack = audioPanelStack
+        for arranged in [audioThumbnailBox, audioTitleLabel, audioMetaLabel,
+                         audioInfoSpacer, seekBox, transportRow,
+                         audioBottomSpacer, bottomRow] {
+            stack.addArrangedSubview(arranged)
+        }
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
         audioContentView.addSubview(stack)
@@ -3403,6 +3431,64 @@ final class PlayerViewController: UIViewController {
         audioPanelTopConstraint?.constant = audioPanelTopOffset(raised: audioPanelRaised)
         if animated {
             UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        }
+    }
+
+    /// 上げた形のときの、パネルの中身の空きの決め直し
+    /// (配置のたびに呼ばれる)。番組情報とシークバーの間に
+    /// 空きを入れ、シークバーが画面の6割ほどの高さに来るよう
+    /// にして、残りの空きは操作の並びの下に入れ、下段の
+    /// ボタンをパネルの下端近くに置く (YouTube の外出先の
+    /// 置き方)。下げた形・全画面・小さい窓の間は、空きを
+    /// 入れない。中身が収まりきらないときも入れない
+    /// (その場合は今までどおりスクロールで届かせる)。
+    private func updateAudioPanelSpacers() {
+        guard audioPanelBuilt,
+              let infoHeight = audioInfoSpacerHeight,
+              let bottomHeight = audioBottomSpacerHeight else { return }
+        let raisedForm = audioPanelOpen && audioPanelRaised
+            && !isFullscreen && !miniPlayerIsMiniAppearance
+        guard raisedForm,
+              audioPanelStack.bounds.width > 0,
+              audioPanelHeaderView.bounds.height > 0 else {
+            if infoHeight.constant != 0 { infoHeight.constant = 0 }
+            if bottomHeight.constant != 0 { bottomHeight.constant = 0 }
+            return
+        }
+        // 上げた形でのパネルの高さと、スクロールに使える高さ
+        // (アニメーションの途中でも、最終形の値で計算する)。
+        let panelTop = audioPanelTopOffset(raised: true)
+        let panelHeight = view.bounds.height - panelTop
+        let scrollHeight = panelHeight
+            - audioPanel.safeAreaInsets.top
+            - audioPanelHeaderView.bounds.height
+        // 空きを入れていないときの中身の高さ。
+        let fitted = audioPanelStack.systemLayoutSizeFitting(
+            CGSize(width: audioPanelStack.bounds.width,
+                   height: UIView.layoutFittingCompressedSize.height))
+        let natural = fitted.height - infoHeight.constant - bottomHeight.constant
+        // 中身が使える高さ (上下の余白 8 + 20 を引く)。
+        let available = scrollHeight
+            - audioContentView.safeAreaInsets.top
+            - audioContentView.safeAreaInsets.bottom - 28
+        let extra = available - natural
+        guard extra > 0.5 else {
+            if infoHeight.constant != 0 { infoHeight.constant = 0 }
+            if bottomHeight.constant != 0 { bottomHeight.constant = 0 }
+            return
+        }
+        // シークバーの上端が、画面の6割ほどの高さに来るよう
+        // 間の空きを決める。届かない・行き過ぎる場合は、
+        // 入れられる範囲に収める。
+        let seekTop = audioSeekBox.convert(audioSeekBox.bounds, to: audioPanel).minY
+        let seekTarget = view.bounds.height * 0.6 - panelTop
+        let infoTarget = min(max(infoHeight.constant + seekTarget - seekTop, 0), extra)
+        let bottomTarget = extra - infoTarget
+        if abs(infoHeight.constant - infoTarget) > 0.5 {
+            infoHeight.constant = infoTarget
+        }
+        if abs(bottomHeight.constant - bottomTarget) > 0.5 {
+            bottomHeight.constant = bottomTarget
         }
     }
 
@@ -6153,6 +6239,9 @@ final class PlayerViewController: UIViewController {
                 topConstraint.constant = target
             }
         }
+        // 上げた形での操作のまとまりの置き場所 (空きの広さ) も、
+        // 配置に合わせて決め直す。
+        updateAudioPanelSpacers()
     }
 
     // MARK: - 再生の仕組みによらない読み取り口
