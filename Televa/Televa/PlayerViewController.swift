@@ -1595,20 +1595,25 @@ final class PlayerViewController: UIViewController {
         commentOverlay.accessibilityLabel = "コメント表示"
         videoContainer.addSubview(commentOverlay)
         // 映像をタップしたら操作帯を出し入れする (Web 版と同じ作り)。
-        // 【切り分けのため一時的に無効化中】2回タップ (左右のシーク)
-        // と長押し (2倍速) のしぐさは、0.146 で録画を開くと落ちる
-        // 症状の切り分けのため、映像へ取り付けていない。受け口の
-        // 処理 (handleVideoDoubleTap / handleVideoLongPress) と
-        // 判定 (gestureRecognizerShouldBegin) は残してあり、
-        // 取り付けを戻せばそのまま効く。1回タップは、失敗待ちの
-        // 無い従来の形に戻してある。
+        // 2回タップは、左半分で戻し・右半分で送りのシークに割り当てる
+        // (YouTube と同じ形)。1回タップは、2回タップでないことが
+        // 分かってから反応する (わずかな待ちが入る)。
         videoDoubleTapGesture.addTarget(self, action: #selector(handleVideoDoubleTap(_:)))
         videoDoubleTapGesture.numberOfTapsRequired = 2
         videoDoubleTapGesture.delegate = self
+        surfaceView.addGestureRecognizer(videoDoubleTapGesture)
+        // 長押しは、再生中だけ押している間は2倍速にする
+        // (YouTube と同じ形。判定は gestureRecognizerShouldBegin)。
         videoLongPressGesture.addTarget(self, action: #selector(handleVideoLongPress(_:)))
         videoLongPressGesture.minimumPressDuration = 0.3
         videoLongPressGesture.delegate = self
+        surfaceView.addGestureRecognizer(videoLongPressGesture)
         let tap = UITapGestureRecognizer(target: self, action: #selector(toggleControls))
+        tap.require(toFail: videoDoubleTapGesture)
+        // 長押しが成立した押しでは、1回タップの出し入れが
+        // 発動しないよう、長押しの失敗も待つ (短い押しでは
+        // 指を離した時点で長押しが失敗になるため、待ちは増えない)。
+        tap.require(toFail: videoLongPressGesture)
         surfaceView.addGestureRecognizer(tap)
         // ダブルタップシークの量の表示を用意する (映像の上・操作帯の
         // 下。左右それぞれ、映像の半分の中央に出す)。
