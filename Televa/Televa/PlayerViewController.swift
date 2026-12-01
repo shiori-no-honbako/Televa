@@ -764,6 +764,10 @@ final class PlayerViewController: UIViewController {
     /// 下段の補助の操作 (映像に戻る・再生速度) を置く。
     /// 出し分けだけで、再生そのものには触らない。
     private let audioModeView = UIView()
+    /// 音声モードの画面のスクロール (背の低い横向きでも、
+    /// 下段の操作まで届くようにするため)。
+    private let audioScrollView = UIScrollView()
+    private let audioContentView = UIView()
     private let audioThumbnailView = UIImageView()
     /// サムネイルが無いときの代わりの絵 (音符)。
     private let audioThumbnailPlaceholder = UIImageView()
@@ -2979,6 +2983,10 @@ final class PlayerViewController: UIViewController {
         audioModeView.isHidden = true
         audioModeView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(audioModeView)
+        audioScrollView.translatesAutoresizingMaskIntoConstraints = false
+        audioModeView.addSubview(audioScrollView)
+        audioContentView.translatesAutoresizingMaskIntoConstraints = false
+        audioScrollView.addSubview(audioContentView)
 
         // サムネイル (16:9)。取れなければ地の上に音符を出す。
         let thumbnailBox = UIView()
@@ -2997,18 +3005,18 @@ final class PlayerViewController: UIViewController {
         audioThumbnailPlaceholder.translatesAutoresizingMaskIntoConstraints = false
         thumbnailBox.addSubview(audioThumbnailView)
         thumbnailBox.addSubview(audioThumbnailPlaceholder)
-        audioModeView.addSubview(thumbnailBox)
+        audioContentView.addSubview(thumbnailBox)
 
         audioTitleLabel.textColor = AppPalette.text
         audioTitleLabel.font = .scaledSystemFont(ofSize: 18, weight: .semibold)
         audioTitleLabel.numberOfLines = 2
         audioTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        audioModeView.addSubview(audioTitleLabel)
+        audioContentView.addSubview(audioTitleLabel)
         audioMetaLabel.textColor = AppPalette.metaText
         audioMetaLabel.font = .scaledSystemFont(ofSize: 13)
         audioMetaLabel.numberOfLines = 2
         audioMetaLabel.translatesAutoresizingMaskIntoConstraints = false
-        audioModeView.addSubview(audioMetaLabel)
+        audioContentView.addSubview(audioMetaLabel)
 
         // シークバーと、その両端の時刻表示。
         audioSeekSlider.minimumTrackTintColor = AppPalette.accent
@@ -3019,13 +3027,13 @@ final class PlayerViewController: UIViewController {
         audioSeekSlider.addTarget(self, action: #selector(audioScrubChanged), for: .valueChanged)
         audioSeekSlider.addTarget(self, action: #selector(audioScrubEnded),
                                   for: [.touchUpInside, .touchUpOutside, .touchCancel])
-        audioModeView.addSubview(audioSeekSlider)
+        audioContentView.addSubview(audioSeekSlider)
         for label in [audioCurrentTimeLabel, audioDurationTimeLabel] {
             label.textColor = AppPalette.metaText
             label.font = .scaledMonospacedDigitSystemFont(ofSize: 12)
             label.text = "0:00"
             label.translatesAutoresizingMaskIntoConstraints = false
-            audioModeView.addSubview(label)
+            audioContentView.addSubview(label)
         }
 
         // 中央の大きな操作。前後の話は、有ることが分かっている
@@ -3070,9 +3078,9 @@ final class PlayerViewController: UIViewController {
             audioSkipForwardButton, audioNextEpisodeButton])
         transportRow.axis = .horizontal
         transportRow.alignment = .center
-        transportRow.spacing = 20
+        transportRow.spacing = 16
         transportRow.translatesAutoresizingMaskIntoConstraints = false
-        audioModeView.addSubview(transportRow)
+        audioContentView.addSubview(transportRow)
 
         // 下段の補助の操作 (映像に戻る・再生速度)。
         let backToVideoButton = UIButton(type: .system)
@@ -3093,14 +3101,23 @@ final class PlayerViewController: UIViewController {
         bottomRow.distribution = .fillEqually
         bottomRow.spacing = 12
         bottomRow.translatesAutoresizingMaskIntoConstraints = false
-        audioModeView.addSubview(bottomRow)
+        audioContentView.addSubview(bottomRow)
 
-        let guide = audioModeView.safeAreaLayoutGuide
+        let guide = audioContentView.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             audioModeView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             audioModeView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             audioModeView.topAnchor.constraint(equalTo: view.topAnchor),
             audioModeView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            audioScrollView.leadingAnchor.constraint(equalTo: audioModeView.leadingAnchor),
+            audioScrollView.trailingAnchor.constraint(equalTo: audioModeView.trailingAnchor),
+            audioScrollView.topAnchor.constraint(equalTo: audioModeView.topAnchor),
+            audioScrollView.bottomAnchor.constraint(equalTo: audioModeView.bottomAnchor),
+            audioContentView.leadingAnchor.constraint(equalTo: audioScrollView.contentLayoutGuide.leadingAnchor),
+            audioContentView.trailingAnchor.constraint(equalTo: audioScrollView.contentLayoutGuide.trailingAnchor),
+            audioContentView.topAnchor.constraint(equalTo: audioScrollView.contentLayoutGuide.topAnchor),
+            audioContentView.bottomAnchor.constraint(equalTo: audioScrollView.contentLayoutGuide.bottomAnchor),
+            audioContentView.widthAnchor.constraint(equalTo: audioScrollView.frameLayoutGuide.widthAnchor),
             thumbnailBox.topAnchor.constraint(equalTo: guide.topAnchor, constant: 20),
             thumbnailBox.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
             thumbnailBox.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
@@ -3130,6 +3147,7 @@ final class PlayerViewController: UIViewController {
             bottomRow.topAnchor.constraint(equalTo: transportRow.bottomAnchor, constant: 28),
             bottomRow.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
             bottomRow.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+            bottomRow.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -20),
         ])
 
         // サムネイルを取りに行く (取れなければ音符のまま)。
