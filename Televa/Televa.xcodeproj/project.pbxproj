@@ -57,7 +57,6 @@
 		2000000000000000000000C9 /* ExcitementStripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000C8 /* ExcitementStripView.swift */; };
 		2000000000000000000000CB /* SceneListViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000CA /* SceneListViewController.swift */; };
 		2000000000000000000000CD /* CommentSearchViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000CC /* CommentSearchViewController.swift */; };
-		2000000000000000000000CF /* FastSeekController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000CE /* FastSeekController.swift */; };
 		20000000000000000000001F /* VLCPiPDrawable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000001E /* VLCPiPDrawable.swift */; };
 		3000000000000000000000A1 /* PlaybackDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000000000000000000000A0 /* PlaybackDiagnostics.swift */; };
 		2000000000000000000000D1 /* ReservationConditions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000D0 /* ReservationConditions.swift */; };
@@ -154,7 +153,6 @@
 		2000000000000000000000C8 /* ExcitementStripView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExcitementStripView.swift; sourceTree = "<group>"; };
 		2000000000000000000000CA /* SceneListViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneListViewController.swift; sourceTree = "<group>"; };
 		2000000000000000000000CC /* CommentSearchViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentSearchViewController.swift; sourceTree = "<group>"; };
-		2000000000000000000000CE /* FastSeekController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FastSeekController.swift; sourceTree = "<group>"; };
 		20000000000000000000001E /* VLCPiPDrawable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VLCPiPDrawable.swift; sourceTree = "<group>"; };
 		3000000000000000000000A0 /* PlaybackDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackDiagnostics.swift; sourceTree = "<group>"; };
 		2000000000000000000000D0 /* ReservationConditions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReservationConditions.swift; sourceTree = "<group>"; };
@@ -321,7 +319,6 @@
 				2000000000000000000000C8 /* ExcitementStripView.swift */,
 				2000000000000000000000CA /* SceneListViewController.swift */,
 				2000000000000000000000CC /* CommentSearchViewController.swift */,
-				2000000000000000000000CE /* FastSeekController.swift */,
 				20000000000000000000001E /* VLCPiPDrawable.swift */,
 				3000000000000000000000A0 /* PlaybackDiagnostics.swift */,
 				2000000000000000000000D0 /* ReservationConditions.swift */,
@@ -514,7 +511,6 @@
 				2000000000000000000000C9 /* ExcitementStripView.swift in Sources */,
 				2000000000000000000000CB /* SceneListViewController.swift in Sources */,
 				2000000000000000000000CD /* CommentSearchViewController.swift in Sources */,
-				2000000000000000000000CF /* FastSeekController.swift in Sources */,
 				20000000000000000000001F /* VLCPiPDrawable.swift in Sources */,
 				3000000000000000000000A1 /* PlaybackDiagnostics.swift in Sources */,
 				2000000000000000000000D1 /* ReservationConditions.swift in Sources */,
