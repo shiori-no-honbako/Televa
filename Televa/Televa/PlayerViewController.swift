@@ -3118,7 +3118,7 @@ final class PlayerViewController: UIViewController {
         audioPanelHeaderView.addSubview(grabber)
         audioPanelCloseButton.setImage(
             UIImage(systemName: "xmark",
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
             for: .normal)
         audioPanelCloseButton.tintColor = AppPalette.text
         audioPanelCloseButton.accessibilityLabel = "音声モードを閉じる"
@@ -3136,12 +3136,15 @@ final class PlayerViewController: UIViewController {
             grabber.centerYAnchor.constraint(equalTo: audioPanelHeaderView.centerYAnchor),
             grabber.widthAnchor.constraint(equalToConstant: 36),
             grabber.heightAnchor.constraint(equalToConstant: 5),
+            // 閉じるボタンは44×44に広げ、右端は絵の中心の
+            // 横位置が今までと変わらないよう2まで寄せる
+            // (縦の中心は、頭の高さを広げた分だけ下がる)。
             audioPanelCloseButton.trailingAnchor.constraint(
-                equalTo: audioPanelHeaderView.trailingAnchor, constant: -6),
+                equalTo: audioPanelHeaderView.trailingAnchor, constant: -2),
             audioPanelCloseButton.centerYAnchor.constraint(
                 equalTo: audioPanelHeaderView.centerYAnchor),
-            audioPanelCloseButton.widthAnchor.constraint(equalToConstant: 36),
-            audioPanelCloseButton.heightAnchor.constraint(equalToConstant: 36),
+            audioPanelCloseButton.widthAnchor.constraint(equalToConstant: 44),
+            audioPanelCloseButton.heightAnchor.constraint(equalToConstant: 44),
         ])
 
         audioScrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -3317,7 +3320,7 @@ final class PlayerViewController: UIViewController {
                 equalTo: audioPanel.safeAreaLayoutGuide.topAnchor),
             audioPanelHeaderView.leadingAnchor.constraint(equalTo: audioPanel.leadingAnchor),
             audioPanelHeaderView.trailingAnchor.constraint(equalTo: audioPanel.trailingAnchor),
-            audioPanelHeaderView.heightAnchor.constraint(equalToConstant: 32),
+            audioPanelHeaderView.heightAnchor.constraint(equalToConstant: 40),
             audioScrollView.topAnchor.constraint(equalTo: audioPanelHeaderView.bottomAnchor),
             audioScrollView.leadingAnchor.constraint(equalTo: audioPanel.leadingAnchor),
             audioScrollView.trailingAnchor.constraint(equalTo: audioPanel.trailingAnchor),
