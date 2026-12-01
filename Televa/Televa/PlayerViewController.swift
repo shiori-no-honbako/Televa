@@ -772,20 +772,36 @@ final class PlayerViewController: UIViewController {
     private var rateCardVisible = false
     /// カードの用意が済んでいるかどうか (用意は初めて開くとき)。
     private var rateCardBuilt = false
-    // MARK: 音声モードの画面
-    /// 音声のみの間に出す、音楽プレイヤーの形の画面。映像の
-    /// 代わりに大きなサムネイルと番組情報を出し、シークバー、
-    /// 大きな操作 (前の話・−秒数・再生/一時停止・＋秒数・次の話)、
-    /// 下段の補助の操作 (映像に戻る・再生速度) を置く。
-    /// 出し分けだけで、再生そのものには触らない。
-    private let audioModeView = UIView()
-    /// 音声モードの画面のスクロール (背の低い横向きでも、
-    /// 下段の操作まで届くようにするため)。
+    // MARK: 音声モードのパネル
+    /// 音声モードのパネル (YouTube の外出先と同じ形)。映像の
+    /// 領域の下に出て、引き上げると画面の上まで出て「完全な
+    /// 音声モード」になる。中身は音楽プレイヤーの形で、大きな
+    /// サムネイル (上げた状態のときだけパネルの中に出す)、
+    /// 番組情報、シークバー、大きな操作 (前の話・−秒数・
+    /// 再生/一時停止・＋秒数・次の話)、下段の補助の操作
+    /// (映像と音声の切り替え・再生速度) を置く。上の領域は、
+    /// 音声のみの間は大きなサムネイルに替わり、映像の形では
+    /// 再生中の映像が出る。パネルの開閉と形の切り替えでは、
+    /// 再生を止めたり作り直したりしない。
+    private let audioPanel = UIView()
+    /// パネルの頭 (つまみと閉じるボタン)。ここのドラッグと
+    /// タップで、パネルの上げ下げをする。
+    private let audioPanelHeaderView = UIView()
+    private let audioPanelCloseButton = UIButton(type: .system)
+    /// パネルの中身のスクロール (背の低い横向きでも、下段の
+    /// 操作まで届くようにするため)。
     private let audioScrollView = UIScrollView()
     private let audioContentView = UIView()
+    /// パネルの中の大きなサムネイルの枠 (上げた状態のとき
+    /// だけ出す。下げた状態では上の領域のサムネイルが担う)。
+    private let audioThumbnailBox = UIView()
     private let audioThumbnailView = UIImageView()
     /// サムネイルが無いときの代わりの絵 (音符)。
     private let audioThumbnailPlaceholder = UIImageView()
+    /// 上の領域 (映像の場所) に出す大きなサムネイル。音声のみで
+    /// パネルを下げた状態のときに、映像の代わりに出す。
+    private let audioAreaThumbnailView = UIImageView()
+    private let audioAreaThumbnailPlaceholder = UIImageView()
     private let audioTitleLabel = UILabel()
     private let audioMetaLabel = UILabel()
     private let audioSeekSlider = UISlider()
@@ -798,11 +814,29 @@ final class PlayerViewController: UIViewController {
     private let audioSkipForwardSecondsLabel = UILabel()
     private let audioPrevEpisodeButton = RippleButton()
     private let audioNextEpisodeButton = RippleButton()
+    /// 下段の「映像と音声の切り替え」ボタン (文は形で替わる)。
+    private let audioFormToggleButton = UIButton(type: .system)
     /// 下段の「再生速度」ボタン (現在の倍率を文に含める)。
     private let audioRateButton = UIButton(type: .system)
-    /// 音声モードの画面の用意が済んでいるかどうか
-    /// (用意は音声のみへ切り替わったときに初めて行う)。
-    private var audioModeViewBuilt = false
+    /// 音声モードのパネルの用意が済んでいるかどうか
+    /// (用意はパネルを初めて開くときにだけ行う)。
+    private var audioPanelBuilt = false
+    /// 音声モードのパネルが開いているかどうかと、上げた状態
+    /// (完全な音声モード) かどうか。開閉は openAudioPanel /
+    /// closeAudioPanel に一本化する。
+    private var audioPanelOpen = false
+    private var audioPanelRaised = false
+    /// パネルの上端の決まり (画面の上端からの距離で制御する)。
+    private var audioPanelTopConstraint: NSLayoutConstraint?
+    /// パネルをドラッグしているかどうか (ドラッグ中は配置の
+    /// 同期で上書きしない)。
+    private var audioPanelDragging = false
+    /// ドラッグを始めたときのパネルの上端の位置。
+    private var audioPanelDragBaseTop: CGFloat = 0
+    /// パネルのドラッグ。頭用は常時受け、中身用はスクロール
+    /// との取り合いを判定してから受ける。
+    private let audioPanelHeaderPan = UIPanGestureRecognizer()
+    private let audioPanelBodyPan = UIPanGestureRecognizer()
     /// 固定の出し方でのパネルの高さ (閉じている間は 0)。
     private var settingsPanelDockedHeightConstraint: NSLayoutConstraint?
     /// 重ねの出し方でのパネルの高さ (中身に合わせ、上限は画面の 80%)。
@@ -1167,7 +1201,7 @@ final class PlayerViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = AppPalette.background
         buildLayout()
-        // 再生速度のカードと音声モードの画面は、開いたときの用意から
+        // 再生速度のカードと音声モードのパネルは、開いたときの用意から
         // 外し、初めて使うときに用意する (0.146 で録画を開くと落ちる
         // 症状の切り分けのため。用意する処理自体は従来どおりで、
         // 呼ぶ時点だけを遅らせてある)。
@@ -1475,7 +1509,7 @@ final class PlayerViewController: UIViewController {
                 self?.restorePiPToInlineIfNeeded()
             }
         }
-        // 音声モードの画面の設定連動の表示 (±秒数の数字など) も
+        // 音声モードのパネルの設定連動の表示 (±秒数の数字など) も
         // 追いつかせる。
         updateAudioModeVisibility()
         // 次の話など別の画面へ進んで戻ってきたときは、離れるときに
@@ -1594,6 +1628,32 @@ final class PlayerViewController: UIViewController {
         commentOverlay.accessibilityIdentifier = "player.commentOverlay"
         commentOverlay.accessibilityLabel = "コメント表示"
         videoContainer.addSubview(commentOverlay)
+        // 音声のみのときに映像の代わりへ出す大きなサムネイル
+        // (音声モードのパネルを下げた状態のとき)。映像への
+        // タップの操作は下の映像側で受けるため、ここは触らせない。
+        audioAreaThumbnailView.contentMode = .scaleAspectFill
+        audioAreaThumbnailView.clipsToBounds = true
+        audioAreaThumbnailView.isUserInteractionEnabled = false
+        audioAreaThumbnailView.isHidden = true
+        audioAreaThumbnailView.translatesAutoresizingMaskIntoConstraints = false
+        videoContainer.addSubview(audioAreaThumbnailView)
+        audioAreaThumbnailPlaceholder.image = UIImage(
+            systemName: "music.note",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 44, weight: .regular))
+        audioAreaThumbnailPlaceholder.tintColor = AppPalette.metaText
+        audioAreaThumbnailPlaceholder.contentMode = .center
+        audioAreaThumbnailPlaceholder.isUserInteractionEnabled = false
+        audioAreaThumbnailPlaceholder.isHidden = true
+        audioAreaThumbnailPlaceholder.translatesAutoresizingMaskIntoConstraints = false
+        videoContainer.addSubview(audioAreaThumbnailPlaceholder)
+        NSLayoutConstraint.activate([
+            audioAreaThumbnailView.topAnchor.constraint(equalTo: videoContainer.topAnchor),
+            audioAreaThumbnailView.bottomAnchor.constraint(equalTo: videoContainer.bottomAnchor),
+            audioAreaThumbnailView.leadingAnchor.constraint(equalTo: videoContainer.leadingAnchor),
+            audioAreaThumbnailView.trailingAnchor.constraint(equalTo: videoContainer.trailingAnchor),
+            audioAreaThumbnailPlaceholder.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
+            audioAreaThumbnailPlaceholder.centerYAnchor.constraint(equalTo: videoContainer.centerYAnchor),
+        ])
         // 映像をタップしたら操作帯を出し入れする (Web 版と同じ作り)。
         // 2回タップは、左半分で戻し・右半分で送りのシークに割り当てる
         // (YouTube と同じ形)。1回タップは、2回タップでないことが
@@ -2806,8 +2866,8 @@ final class PlayerViewController: UIViewController {
         scheduleHideControls()
         // 設定パネルを開いていれば、値の表示も追いつかせる。
         refreshSettingsPanelRows()
-        // 音声モードの画面の速度の表示も追いつかせる。
-        if audioOnly {
+        // 音声モードのパネルの速度の表示も追いつかせる。
+        if audioPanelOpen {
             refreshAudioModeInfo()
         }
     }
@@ -3020,29 +3080,76 @@ final class PlayerViewController: UIViewController {
         updateRateCardDisplay(rate: preset)
     }
 
-    // MARK: - 音声モードの画面
+    // MARK: - 音声モードのパネル
 
-    /// 音声モードの画面を用意する (音声のみへ切り替わったときに
-    /// 初めて呼ぶ)。
-    /// 並びは音楽プレイヤーの形で、上から、大きなサムネイル、
+    /// 音声モードのパネルを用意する (初めて開くときにだけ呼ぶ)。
+    /// 並びは音楽プレイヤーの形で、上から、頭 (つまみと閉じる
+    /// ボタン)、大きなサムネイル (上げた状態のときだけ)、
     /// 番組名とチャンネル・日時、シークバー (両端に現在位置と
     /// 総時間)、中央の大きな操作、下段の補助の操作。
-    private func buildAudioModeView() {
-        audioModeView.backgroundColor = AppPalette.background
-        audioModeView.isHidden = true
-        audioModeView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(audioModeView)
+    /// 置き場所は映像の領域の下で、設定パネルより下に重なる
+    /// (設定を開いたらパネルの前に出るように)。
+    private func buildAudioPanel() {
+        audioPanel.backgroundColor = AppPalette.background
+        audioPanel.isHidden = true
+        audioPanel.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(audioPanel, belowSubview: settingsCoverView)
+
+        // 頭。中央につまみ、右に閉じるボタンを置く。ここの
+        // ドラッグとタップでパネルを上げ下げする。
+        audioPanelHeaderView.translatesAutoresizingMaskIntoConstraints = false
+        audioPanel.addSubview(audioPanelHeaderView)
+        let grabber = UIView()
+        grabber.backgroundColor = AppPalette.metaText
+        grabber.layer.cornerRadius = 2.5
+        grabber.isUserInteractionEnabled = false
+        grabber.translatesAutoresizingMaskIntoConstraints = false
+        audioPanelHeaderView.addSubview(grabber)
+        audioPanelCloseButton.setImage(
+            UIImage(systemName: "xmark",
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
+            for: .normal)
+        audioPanelCloseButton.tintColor = AppPalette.text
+        audioPanelCloseButton.accessibilityLabel = "音声モードを閉じる"
+        audioPanelCloseButton.addTarget(self, action: #selector(closeAudioPanel), for: .touchUpInside)
+        audioPanelCloseButton.translatesAutoresizingMaskIntoConstraints = false
+        audioPanelHeaderView.addSubview(audioPanelCloseButton)
+        let headerTap = UITapGestureRecognizer(
+            target: self, action: #selector(audioPanelHeaderTapped(_:)))
+        audioPanelHeaderView.addGestureRecognizer(headerTap)
+        audioPanelHeaderPan.addTarget(self, action: #selector(handleAudioPanelPan(_:)))
+        audioPanelHeaderPan.delegate = self
+        audioPanelHeaderView.addGestureRecognizer(audioPanelHeaderPan)
+        NSLayoutConstraint.activate([
+            grabber.centerXAnchor.constraint(equalTo: audioPanelHeaderView.centerXAnchor),
+            grabber.centerYAnchor.constraint(equalTo: audioPanelHeaderView.centerYAnchor),
+            grabber.widthAnchor.constraint(equalToConstant: 36),
+            grabber.heightAnchor.constraint(equalToConstant: 5),
+            audioPanelCloseButton.trailingAnchor.constraint(
+                equalTo: audioPanelHeaderView.trailingAnchor, constant: -6),
+            audioPanelCloseButton.centerYAnchor.constraint(
+                equalTo: audioPanelHeaderView.centerYAnchor),
+            audioPanelCloseButton.widthAnchor.constraint(equalToConstant: 36),
+            audioPanelCloseButton.heightAnchor.constraint(equalToConstant: 36),
+        ])
+
         audioScrollView.translatesAutoresizingMaskIntoConstraints = false
-        audioModeView.addSubview(audioScrollView)
+        audioPanel.addSubview(audioScrollView)
         audioContentView.translatesAutoresizingMaskIntoConstraints = false
         audioScrollView.addSubview(audioContentView)
+        // 中身のドラッグはパネル側が先に判定し、スクロールは
+        // パネル側が落ちてから動く (下向きのドラッグでパネルを
+        // 動かせるようにするため)。
+        audioPanelBodyPan.addTarget(self, action: #selector(handleAudioPanelPan(_:)))
+        audioPanelBodyPan.delegate = self
+        audioPanel.addGestureRecognizer(audioPanelBodyPan)
+        audioScrollView.panGestureRecognizer.require(toFail: audioPanelBodyPan)
 
         // サムネイル (16:9)。取れなければ地の上に音符を出す。
-        let thumbnailBox = UIView()
-        thumbnailBox.backgroundColor = AppPalette.panel
-        thumbnailBox.layer.cornerRadius = 12
-        thumbnailBox.clipsToBounds = true
-        thumbnailBox.translatesAutoresizingMaskIntoConstraints = false
+        audioThumbnailBox.backgroundColor = AppPalette.panel
+        audioThumbnailBox.layer.cornerRadius = 12
+        audioThumbnailBox.clipsToBounds = true
+        audioThumbnailBox.translatesAutoresizingMaskIntoConstraints = false
         audioThumbnailView.contentMode = .scaleAspectFill
         audioThumbnailView.clipsToBounds = true
         audioThumbnailView.translatesAutoresizingMaskIntoConstraints = false
@@ -3052,22 +3159,31 @@ final class PlayerViewController: UIViewController {
         audioThumbnailPlaceholder.tintColor = AppPalette.metaText
         audioThumbnailPlaceholder.contentMode = .center
         audioThumbnailPlaceholder.translatesAutoresizingMaskIntoConstraints = false
-        thumbnailBox.addSubview(audioThumbnailView)
-        thumbnailBox.addSubview(audioThumbnailPlaceholder)
-        audioContentView.addSubview(thumbnailBox)
+        audioThumbnailBox.addSubview(audioThumbnailView)
+        audioThumbnailBox.addSubview(audioThumbnailPlaceholder)
+        NSLayoutConstraint.activate([
+            audioThumbnailView.leadingAnchor.constraint(equalTo: audioThumbnailBox.leadingAnchor),
+            audioThumbnailView.trailingAnchor.constraint(equalTo: audioThumbnailBox.trailingAnchor),
+            audioThumbnailView.topAnchor.constraint(equalTo: audioThumbnailBox.topAnchor),
+            audioThumbnailView.bottomAnchor.constraint(equalTo: audioThumbnailBox.bottomAnchor),
+            audioThumbnailPlaceholder.centerXAnchor.constraint(equalTo: audioThumbnailBox.centerXAnchor),
+            audioThumbnailPlaceholder.centerYAnchor.constraint(equalTo: audioThumbnailBox.centerYAnchor),
+            audioThumbnailBox.heightAnchor.constraint(
+                equalTo: audioThumbnailBox.widthAnchor, multiplier: 9.0 / 16.0),
+        ])
 
         audioTitleLabel.textColor = AppPalette.text
         audioTitleLabel.font = .scaledSystemFont(ofSize: 18, weight: .semibold)
         audioTitleLabel.numberOfLines = 2
         audioTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        audioContentView.addSubview(audioTitleLabel)
         audioMetaLabel.textColor = AppPalette.metaText
         audioMetaLabel.font = .scaledSystemFont(ofSize: 13)
         audioMetaLabel.numberOfLines = 2
         audioMetaLabel.translatesAutoresizingMaskIntoConstraints = false
-        audioContentView.addSubview(audioMetaLabel)
 
-        // シークバーと、その両端の時刻表示。
+        // シークバーと、その両端の時刻表示をまとめた入れ物。
+        let seekBox = UIView()
+        seekBox.translatesAutoresizingMaskIntoConstraints = false
         audioSeekSlider.minimumTrackTintColor = AppPalette.accent
         audioSeekSlider.maximumTrackTintColor = AppPalette.pressed
         audioSeekSlider.thumbTintColor = .white
@@ -3076,14 +3192,27 @@ final class PlayerViewController: UIViewController {
         audioSeekSlider.addTarget(self, action: #selector(audioScrubChanged), for: .valueChanged)
         audioSeekSlider.addTarget(self, action: #selector(audioScrubEnded),
                                   for: [.touchUpInside, .touchUpOutside, .touchCancel])
-        audioContentView.addSubview(audioSeekSlider)
+        seekBox.addSubview(audioSeekSlider)
         for label in [audioCurrentTimeLabel, audioDurationTimeLabel] {
             label.textColor = AppPalette.metaText
             label.font = .scaledMonospacedDigitSystemFont(ofSize: 12)
             label.text = "0:00"
             label.translatesAutoresizingMaskIntoConstraints = false
-            audioContentView.addSubview(label)
+            seekBox.addSubview(label)
         }
+        NSLayoutConstraint.activate([
+            audioSeekSlider.topAnchor.constraint(equalTo: seekBox.topAnchor),
+            audioSeekSlider.leadingAnchor.constraint(equalTo: seekBox.leadingAnchor),
+            audioSeekSlider.trailingAnchor.constraint(equalTo: seekBox.trailingAnchor),
+            audioCurrentTimeLabel.topAnchor.constraint(
+                equalTo: audioSeekSlider.bottomAnchor, constant: 4),
+            audioCurrentTimeLabel.leadingAnchor.constraint(equalTo: seekBox.leadingAnchor),
+            audioCurrentTimeLabel.bottomAnchor.constraint(equalTo: seekBox.bottomAnchor),
+            audioDurationTimeLabel.topAnchor.constraint(
+                equalTo: audioSeekSlider.bottomAnchor, constant: 4),
+            audioDurationTimeLabel.trailingAnchor.constraint(equalTo: seekBox.trailingAnchor),
+            audioDurationTimeLabel.bottomAnchor.constraint(equalTo: seekBox.bottomAnchor),
+        ])
 
         // 中央の大きな操作。前後の話は、有ることが分かっている
         // ときだけ出す (情報欄のボタンと同じ出し分け)。
@@ -3129,15 +3258,12 @@ final class PlayerViewController: UIViewController {
         transportRow.alignment = .center
         transportRow.spacing = 16
         transportRow.translatesAutoresizingMaskIntoConstraints = false
-        audioContentView.addSubview(transportRow)
 
-        // 下段の補助の操作 (映像に戻る・再生速度)。
-        let backToVideoButton = UIButton(type: .system)
-        backToVideoButton.setTitle("映像に戻る", for: .normal)
-        backToVideoButton.addTarget(self, action: #selector(toggleAudioOnly), for: .touchUpInside)
+        // 下段の補助の操作 (映像と音声の切り替え・再生速度)。
+        audioFormToggleButton.addTarget(self, action: #selector(toggleAudioForm), for: .touchUpInside)
         audioRateButton.addAction(
             UIAction { [weak self] _ in self?.openPlaybackRateCard() }, for: .touchUpInside)
-        for button in [backToVideoButton, audioRateButton] {
+        for button in [audioFormToggleButton, audioRateButton] {
             button.setTitleColor(AppPalette.text, for: .normal)
             button.titleLabel?.font = .scaledSystemFont(ofSize: 14, weight: .medium)
             button.backgroundColor = AppPalette.pressed
@@ -3145,75 +3271,76 @@ final class PlayerViewController: UIViewController {
             button.translatesAutoresizingMaskIntoConstraints = false
             button.heightAnchor.constraint(equalToConstant: 40).isActive = true
         }
-        let bottomRow = UIStackView(arrangedSubviews: [backToVideoButton, audioRateButton])
+        let bottomRow = UIStackView(arrangedSubviews: [audioFormToggleButton, audioRateButton])
         bottomRow.axis = .horizontal
         bottomRow.distribution = .fillEqually
         bottomRow.spacing = 12
         bottomRow.translatesAutoresizingMaskIntoConstraints = false
-        audioContentView.addSubview(bottomRow)
+
+        // 中身の縦並び。間隔は、以前の全面の画面の並びと同じにする。
+        let stack = UIStackView(arrangedSubviews: [
+            audioThumbnailBox, audioTitleLabel, audioMetaLabel,
+            seekBox, transportRow, bottomRow])
+        stack.axis = .vertical
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        audioContentView.addSubview(stack)
+        stack.setCustomSpacing(20, after: audioThumbnailBox)
+        stack.setCustomSpacing(6, after: audioTitleLabel)
+        stack.setCustomSpacing(28, after: audioMetaLabel)
+        stack.setCustomSpacing(20, after: seekBox)
+        stack.setCustomSpacing(28, after: transportRow)
 
         let guide = audioContentView.safeAreaLayoutGuide
+        let topConstraint = audioPanel.topAnchor.constraint(
+            equalTo: view.topAnchor, constant: 0)
+        audioPanelTopConstraint = topConstraint
         NSLayoutConstraint.activate([
-            audioModeView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            audioModeView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            audioModeView.topAnchor.constraint(equalTo: view.topAnchor),
-            audioModeView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            audioScrollView.leadingAnchor.constraint(equalTo: audioModeView.leadingAnchor),
-            audioScrollView.trailingAnchor.constraint(equalTo: audioModeView.trailingAnchor),
-            audioScrollView.topAnchor.constraint(equalTo: audioModeView.topAnchor),
-            audioScrollView.bottomAnchor.constraint(equalTo: audioModeView.bottomAnchor),
+            topConstraint,
+            audioPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            audioPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            audioPanel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            audioPanelHeaderView.topAnchor.constraint(
+                equalTo: audioPanel.safeAreaLayoutGuide.topAnchor),
+            audioPanelHeaderView.leadingAnchor.constraint(equalTo: audioPanel.leadingAnchor),
+            audioPanelHeaderView.trailingAnchor.constraint(equalTo: audioPanel.trailingAnchor),
+            audioPanelHeaderView.heightAnchor.constraint(equalToConstant: 32),
+            audioScrollView.topAnchor.constraint(equalTo: audioPanelHeaderView.bottomAnchor),
+            audioScrollView.leadingAnchor.constraint(equalTo: audioPanel.leadingAnchor),
+            audioScrollView.trailingAnchor.constraint(equalTo: audioPanel.trailingAnchor),
+            audioScrollView.bottomAnchor.constraint(equalTo: audioPanel.bottomAnchor),
             audioContentView.leadingAnchor.constraint(equalTo: audioScrollView.contentLayoutGuide.leadingAnchor),
             audioContentView.trailingAnchor.constraint(equalTo: audioScrollView.contentLayoutGuide.trailingAnchor),
             audioContentView.topAnchor.constraint(equalTo: audioScrollView.contentLayoutGuide.topAnchor),
             audioContentView.bottomAnchor.constraint(equalTo: audioScrollView.contentLayoutGuide.bottomAnchor),
             audioContentView.widthAnchor.constraint(equalTo: audioScrollView.frameLayoutGuide.widthAnchor),
-            thumbnailBox.topAnchor.constraint(equalTo: guide.topAnchor, constant: 20),
-            thumbnailBox.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            thumbnailBox.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
-            thumbnailBox.heightAnchor.constraint(
-                equalTo: thumbnailBox.widthAnchor, multiplier: 9.0 / 16.0),
-            audioThumbnailView.leadingAnchor.constraint(equalTo: thumbnailBox.leadingAnchor),
-            audioThumbnailView.trailingAnchor.constraint(equalTo: thumbnailBox.trailingAnchor),
-            audioThumbnailView.topAnchor.constraint(equalTo: thumbnailBox.topAnchor),
-            audioThumbnailView.bottomAnchor.constraint(equalTo: thumbnailBox.bottomAnchor),
-            audioThumbnailPlaceholder.centerXAnchor.constraint(equalTo: thumbnailBox.centerXAnchor),
-            audioThumbnailPlaceholder.centerYAnchor.constraint(equalTo: thumbnailBox.centerYAnchor),
-            audioTitleLabel.topAnchor.constraint(equalTo: thumbnailBox.bottomAnchor, constant: 20),
-            audioTitleLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            audioTitleLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
-            audioMetaLabel.topAnchor.constraint(equalTo: audioTitleLabel.bottomAnchor, constant: 6),
-            audioMetaLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            audioMetaLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
-            audioSeekSlider.topAnchor.constraint(equalTo: audioMetaLabel.bottomAnchor, constant: 28),
-            audioSeekSlider.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            audioSeekSlider.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
-            audioCurrentTimeLabel.topAnchor.constraint(equalTo: audioSeekSlider.bottomAnchor, constant: 4),
-            audioCurrentTimeLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            audioDurationTimeLabel.topAnchor.constraint(equalTo: audioSeekSlider.bottomAnchor, constant: 4),
-            audioDurationTimeLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
-            transportRow.topAnchor.constraint(equalTo: audioCurrentTimeLabel.bottomAnchor, constant: 20),
-            transportRow.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
-            bottomRow.topAnchor.constraint(equalTo: transportRow.bottomAnchor, constant: 28),
-            bottomRow.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            bottomRow.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
-            bottomRow.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
+            stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+            stack.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -20),
         ])
 
         // サムネイルを取りに行く (取れなければ音符のまま)。
+        // パネルの中と上の領域で、同じ絵を使う。
         if let record = offlineRecord,
            let url = OfflineVideoLibrary.shared.thumbnailURL(for: record),
            let image = UIImage(contentsOfFile: url.path) {
-            audioThumbnailView.image = image
-            audioThumbnailPlaceholder.isHidden = true
+            applyAudioThumbnail(image)
         } else if !isOfflineMode {
             let videoID = program.id
             Task { [weak self] in
                 guard let data = try? await APIClient.shared.fetchThumbnail(videoID: videoID),
                       let image = UIImage(data: data) else { return }
-                self?.audioThumbnailView.image = image
-                self?.audioThumbnailPlaceholder.isHidden = true
+                self?.applyAudioThumbnail(image)
             }
         }
+    }
+
+    /// 取れたサムネイルを、パネルの中と上の領域の両方へ入れる。
+    private func applyAudioThumbnail(_ image: UIImage) {
+        audioThumbnailView.image = image
+        audioThumbnailPlaceholder.isHidden = true
+        audioAreaThumbnailView.image = image
+        audioAreaThumbnailPlaceholder.isHidden = true
     }
 
     /// 音声モードの ±秒数ボタン (円形の矢印の絵の中央に、
@@ -3237,26 +3364,170 @@ final class PlayerViewController: UIViewController {
         ])
     }
 
-    /// 音声モードの画面の出し分けを、今の状態に合わせる。
-    /// 音声のみの間だけ出す。再生そのものには触らない
-    /// (見た目の切り替えだけで、作り直しはしない)。
-    private func updateAudioModeVisibility() {
-        // 音声モードの画面の用意は、音声のみへ切り替わったときに
-        // 初めて行う (開いたときの用意からは外してある。
-        // 切り分けのための遅らせ)。
-        if audioOnly, !audioModeViewBuilt {
-            buildAudioModeView()
-            audioModeViewBuilt = true
+    /// パネルの上端の位置 (画面の上端からの距離)。上げた状態は
+    /// セーフエリアの上端、下げた状態は映像の下端。
+    private func audioPanelTopOffset(raised: Bool) -> CGFloat {
+        raised ? view.safeAreaInsets.top : videoContainer.frame.maxY
+    }
+
+    /// パネルの出し分けと位置を、今の状態に合わせる。
+    /// 全画面と小さい窓の間は隠す (開閉と上げ下げの状態は保ち、
+    /// 戻ればそのまま出し直す)。パネルの中のサムネイルは、
+    /// 上げた状態のときだけ出す (下げた状態では上の領域の
+    /// サムネイルが担う)。
+    private func applyAudioPanelPlacement(animated: Bool) {
+        guard audioPanelBuilt else { return }
+        audioThumbnailBox.isHidden = !audioPanelRaised
+        guard audioPanelOpen, !isFullscreen, !miniPlayerIsMiniAppearance else {
+            audioPanel.isHidden = true
+            return
         }
-        audioModeView.isHidden = !audioOnly
+        audioPanel.isHidden = false
+        audioPanelTopConstraint?.constant = audioPanelTopOffset(raised: audioPanelRaised)
+        if animated {
+            UIView.animate(withDuration: 0.25) { self.view.layoutIfNeeded() }
+        }
+    }
+
+    /// 音声モードのパネルを開く。入った最初の状態は、パネルが
+    /// 上まで出た「完全な音声モード」(サムネイルの形で、映像の
+    /// 領域は見えない)。設定パネルの「音声のみ」のボタンから
+    /// 呼ばれる。再生は止めない。
+    private func openAudioPanel() {
+        if isFullscreen {
+            exitFullscreen()
+        }
+        if !audioPanelBuilt {
+            buildAudioPanel()
+            audioPanelBuilt = true
+        }
+        let wasOpen = audioPanelOpen
+        audioPanelOpen = true
+        audioPanelRaised = true
+        if !audioOnly {
+            // サムネイルの形 = 音声のみ (配信は従来の音声のみの扱い)。
+            toggleAudioOnly()
+        }
+        if wasOpen {
+            applyAudioPanelPlacement(animated: true)
+        } else {
+            // 閉じた位置 (画面の下端) からせり上がる形で出す。
+            audioPanel.isHidden = false
+            audioThumbnailBox.isHidden = false
+            audioPanelTopConstraint?.constant = view.bounds.height
+            view.layoutIfNeeded()
+            applyAudioPanelPlacement(animated: true)
+        }
+        refreshAudioModeInfo()
+        updateAudioModeProgress()
+        updatePlayPauseIcon()
+    }
+
+    /// 音声モードのパネルを閉じる。音声のみは解除され、通常の
+    /// 映像ありの再生画面へ戻る。再生は止めない (画質の戻しは
+    /// 従来の音声のみの扱いで、位置は引き継がれる)。
+    @objc private func closeAudioPanel() {
+        guard audioPanelOpen else { return }
+        audioPanelOpen = false
         if audioOnly {
+            toggleAudioOnly()
+        }
+        // 下へ滑らせてから隠す。滑り終わる前に開き直された
+        // ときは、隠す片付けをしない。
+        audioPanelTopConstraint?.constant = view.bounds.height
+        UIView.animate(withDuration: 0.25, animations: {
+            self.view.layoutIfNeeded()
+        }) { [weak self] _ in
+            guard let self, !self.audioPanelOpen else { return }
+            self.audioPanel.isHidden = true
+        }
+    }
+
+    /// 下段の切り替え。上の領域を、再生中の映像と大きな
+    /// サムネイル (音声のみ) の形に切り替える。映像の形に
+    /// したら、上げた状態のパネルは下げて映像を見せる。
+    /// 操作の並びはどちらの形でもそのまま保たれる。
+    @objc private func toggleAudioForm() {
+        toggleAudioOnly()
+        if !audioOnly, audioPanelRaised {
+            audioPanelRaised = false
+            applyAudioPanelPlacement(animated: true)
+        }
+    }
+
+    /// パネルの頭のタップ。上げた状態と下げた状態を切り替える。
+    /// 閉じるボタンの上は、ボタンの受け口に任せる。
+    @objc private func audioPanelHeaderTapped(_ gesture: UITapGestureRecognizer) {
+        guard audioPanelOpen else { return }
+        let location = gesture.location(in: audioPanelHeaderView)
+        if audioPanelCloseButton.frame.contains(location) { return }
+        audioPanelRaised.toggle()
+        applyAudioPanelPlacement(animated: true)
+    }
+
+    /// パネルのドラッグ (下スワイプで閉じる操作を含む)。
+    /// 指に付いて動き、離した位置と速さで、上げた状態・
+    /// 下げた状態・閉じるのどれかに決める。
+    @objc private func handleAudioPanelPan(_ gesture: UIPanGestureRecognizer) {
+        let translation = gesture.translation(in: view)
+        switch gesture.state {
+        case .began:
+            audioPanelDragging = true
+            audioPanelDragBaseTop = audioPanelTopConstraint?.constant
+                ?? audioPanelTopOffset(raised: audioPanelRaised)
+        case .changed:
+            let raisedTop = audioPanelTopOffset(raised: true)
+            audioPanelTopConstraint?.constant = min(
+                max(audioPanelDragBaseTop + translation.y, raisedTop),
+                view.bounds.height)
+        case .ended:
+            audioPanelDragging = false
+            let velocity = gesture.velocity(in: view)
+            let currentTop = audioPanelTopConstraint?.constant
+                ?? audioPanelTopOffset(raised: audioPanelRaised)
+            let projected = currentTop + velocity.y * 0.15
+            let raisedTop = audioPanelTopOffset(raised: true)
+            let loweredTop = audioPanelTopOffset(raised: false)
+            if projected > loweredTop + 80 {
+                closeAudioPanel()
+            } else if projected > (raisedTop + loweredTop) / 2 {
+                audioPanelRaised = false
+                applyAudioPanelPlacement(animated: true)
+            } else {
+                audioPanelRaised = true
+                applyAudioPanelPlacement(animated: true)
+            }
+        case .cancelled, .failed:
+            audioPanelDragging = false
+            applyAudioPanelPlacement(animated: true)
+        default:
+            break
+        }
+    }
+
+    /// 音声モードの形 (音声のみかどうか) に連動する表示を、
+    /// 今の状態に合わせる。パネルの用意が済んでいないときは
+    /// 何もしない (用意はパネルを初めて開くときに行う)。
+    /// 再生そのものには触らない。
+    private func updateAudioModeVisibility() {
+        guard audioPanelBuilt else { return }
+        // 上の領域のサムネイルは、音声のみの間だけ出す
+        // (上げた状態ではパネルに覆われ、下げた状態で
+        // 映像の代わりに見える)。
+        audioAreaThumbnailView.isHidden = !audioOnly
+        audioAreaThumbnailPlaceholder.isHidden =
+            !audioOnly || audioAreaThumbnailView.image != nil
+        // 下段の切り替えの文は、押した先の形を出す。
+        audioFormToggleButton.setTitle(
+            audioOnly ? "映像で見る" : "音声のみ", for: .normal)
+        if audioPanelOpen {
             refreshAudioModeInfo()
             updateAudioModeProgress()
             updatePlayPauseIcon()
         }
     }
 
-    /// 音声モードの画面の番組情報と、設定に連動する表示
+    /// 音声モードのパネルの番組情報と、設定に連動する表示
     /// (±秒数の数字、前後の話の出し分け、速度の文) を合わせる。
     private func refreshAudioModeInfo() {
         audioTitleLabel.text = program.title
@@ -3286,8 +3557,8 @@ final class PlayerViewController: UIViewController {
             for: .normal)
     }
 
-    /// 音声モードの画面の進み具合を、今の再生位置に合わせる
-    /// (updateProgress から、音声のみの間だけ呼ばれる)。
+    /// 音声モードのパネルの進み具合を、今の再生位置に合わせる
+    /// (updateProgress から、パネルが開いている間だけ呼ばれる)。
     private func updateAudioModeProgress() {
         let current = currentPosition()
         guard current.isFinite else { return }
@@ -5837,6 +6108,16 @@ final class PlayerViewController: UIViewController {
         // クロップの変形は枠の大きさで決まるため、配置のたびに
         // 掛け直す (回転や全画面の切り替えで大きさが変わるため)。
         applyCropTransform()
+        // 音声モードのパネルが開いている間は、上端の位置を
+        // 今の上げ下げの状態に追随させる (回転や映像の高さの
+        // 変更で、下げた位置がずれるため)。ドラッグ中は触らない。
+        if audioPanelOpen, audioPanelBuilt, !audioPanelDragging, !isFullscreen,
+           let topConstraint = audioPanelTopConstraint {
+            let target = audioPanelTopOffset(raised: audioPanelRaised)
+            if abs(topConstraint.constant - target) > 0.5 {
+                topConstraint.constant = target
+            }
+        }
     }
 
     // MARK: - 再生の仕組みによらない読み取り口
@@ -5971,8 +6252,9 @@ final class PlayerViewController: UIViewController {
                 let duration = effectiveDuration
                 seekSlider.value = duration > 0 ? Float(displayPosition / duration) : 0
             }
-            // 音声モードの画面も、進み具合に追随させる。
-            if audioOnly {
+            // 音声モードのパネルも、進み具合に追随させる
+            // (映像の形で開いている間も同じ)。
+            if audioPanelOpen {
                 updateAudioModeProgress()
             }
             applyCMAutoSkipIfNeeded(current: current)
@@ -6263,7 +6545,7 @@ final class PlayerViewController: UIViewController {
                 fallbackSystemName: playing ? "pause.fill" : "play.fill"),
             for: .normal
         )
-        // 音声モードの画面の再生・停止ボタンも同じ絵に合わせる。
+        // 音声モードのパネルの再生・停止ボタンも同じ絵に合わせる。
         audioPlayPauseButton.setImage(
             UIImage.bundledTemplateIcon(
                 named: playing ? "ic_dplayer_pause" : "ic_dplayer_play", pointSize: 44,
@@ -6868,7 +7150,7 @@ final class PlayerViewController: UIViewController {
             self.prevEpisodeButton.isHidden = latest.previous_episode_id == nil
             self.nextEpisodeButton.isHidden = latest.next_episode_id == nil
             self.actionButtonStack.setNeedsLayout()
-            // 音声モードの画面の前後の話の出し分けも合わせる。
+            // 音声モードのパネルの前後の話の出し分けも合わせる。
             self.updateAudioModeVisibility()
         }
     }
@@ -7892,7 +8174,7 @@ final class PlayerViewController: UIViewController {
     }
 
     /// 設定「スキップ送り / 戻し」の秒数だけ戻る。ボタンは無く、
-    /// ロック画面などのリモート操作と、音声モードの画面の
+    /// ロック画面などのリモート操作と、音声モードのパネルの
     /// ボタンから呼ばれる。
     @objc private func skipBack() {
         guard hasActiveEngine else { return }
@@ -8247,6 +8529,9 @@ final class PlayerViewController: UIViewController {
         // 設定パネルが開いていれば、全画面の置き方 (映像への重ね) へ
         // 切り替える。波形の帯の出し分けも全画面の条件で見直す。
         applySettingsPanelPlacement()
+        // 音声モードのパネルは全画面では隠す (開閉の状態は保ち、
+        // 全画面を終えたら出し直す)。
+        applyAudioPanelPlacement(animated: false)
         updateExcitementStripVisibility()
         updateFullscreenEnterButton()
         setControlsVisible(true)
@@ -8284,6 +8569,8 @@ final class PlayerViewController: UIViewController {
         // 下寄せ、横向きでは映像の下へ固定) へ戻す。波形の帯の
         // 出し分けも通常画面の条件で見直す。
         applySettingsPanelPlacement()
+        // 音声モードのパネルが開いていれば出し直す。
+        applyAudioPanelPlacement(animated: false)
         updateExcitementStripVisibility()
         updateFullscreenEnterButton()
         setNeedsStatusBarAppearanceUpdate()
@@ -8450,7 +8737,7 @@ final class PlayerViewController: UIViewController {
         // 小窓再生は映像を出す仕組みのため、音声のみの間は
         // 自動開始を止める (映像の無い小窓が出てしまわないように)。
         pipController?.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
-        // 音声モードの画面の出し分けも合わせる (見た目だけの
+        // 音声モードのパネルの出し分けも合わせる (見た目だけの
         // 切り替えで、再生はそのまま続く)。
         updateAudioModeVisibility()
     }
@@ -9248,6 +9535,10 @@ extension PlayerViewController: MiniPlayerPlayable {
             // 操作帯の重ね物は、広げた状態の出し分けへ戻す。
             applyControlsVisibility(animated: false)
         }
+        // 音声モードのパネルは、小さい窓の間は隠す (上げた状態
+        // のままだと、窓の範囲にパネルが入り込んでしまうため。
+        // 開閉の状態は保ち、広げたら出し直す)。
+        applyAudioPanelPlacement(animated: false)
     }
 }
 
@@ -9290,6 +9581,33 @@ extension PlayerViewController: UIGestureRecognizerDelegate {
     /// 判定で落ちて、その触り全体が反応しなくなる (実機で
     /// 何度も試すことになっていた一因)。
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === audioPanelHeaderPan {
+            // 音声モードのパネルの頭のドラッグは、縦向きの
+            // 動きだけを受ける。
+            let velocity = audioPanelHeaderPan.velocity(in: view)
+            return abs(velocity.y) > abs(velocity.x)
+        }
+        if gestureRecognizer === audioPanelBodyPan {
+            // 音声モードのパネルの中身のドラッグは、中身の
+            // スクロールと取り合う。頭の範囲は頭用が担うため
+            // 受けない。下向きはスクロールを先頭まで戻し
+            // 切ったときだけ受け、上向きは中身が収まっていて
+            // スクロールが要らないときだけ受ける (背の低い
+            // 画面で中身をスクロールする操作を奪わないため)。
+            let location = audioPanelBodyPan.location(in: audioPanel)
+            if audioPanelHeaderView.frame.contains(location) {
+                return false
+            }
+            let velocity = audioPanelBodyPan.velocity(in: view)
+            guard abs(velocity.y) > abs(velocity.x) else { return false }
+            let atTop = audioScrollView.contentOffset.y <= 0.5
+            if velocity.y > 0 {
+                return atTop
+            }
+            let scrollable = audioScrollView.contentSize.height
+                > audioScrollView.bounds.height + 0.5
+            return atTop && !scrollable
+        }
         if gestureRecognizer === videoDoubleTapGesture {
             // 小さい窓の間は、入れ物側のダブルタップ (大きさの
             // 切り替え) が担うため、こちらは受けない。
