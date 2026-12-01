@@ -598,6 +598,34 @@ final class PlayerViewController: UIViewController {
     /// 解決と詰め替え) に数秒かかる実測があるため、通常の開始では
     /// 働かない程度の余裕を持たせる。
     private static let fmp4StartWatchdogDelay: TimeInterval = 12
+    /// 通常画質 (AVPlayer で TS の HLS を受ける) 経路の開始の見張り。
+    /// この経路は、開始の締めで再生を1回指示するだけで、開始を
+    /// 見張る仕組みが無かった。再生部品が最初の読み込みで
+    /// 「再生待ち」のまま固まると (サーバー側の区切りの用意に
+    /// 数秒かかる環境で起きる)、位置の定期観測も時刻が進まない
+    /// ため回らず、途中の止まりへの見張り (updateStallRecovery)
+    /// も「始まった」印が条件で働かないため、利用者が再生を
+    /// 押し直すまで始まらなかった。fMP4 経路と VLC 経路には
+    /// 実時間の見張りがあるため、同じ固まり方をしても自動で
+    /// 立ち直る (実機でも、通信節約オンでは自動で再生される
+    /// ことが確認されている)。こちらにも実時間の見張りを置き、
+    /// 位置が進んでいなければ再生の指示を出し直す。
+    private var avStartWatchdog: Timer?
+    /// この試みの開始位置 (秒)。進み具合の判定の基準で、
+    /// 開始前の移動や確定した続き位置への補正で置き直す
+    /// (fMP4 経路の fmp4AttemptStartPosition と同じ考え方)。
+    private var avStartAttemptPosition: Double = 0
+    /// 再生の指示を出し直した回数 (出し直しは上限まで)。
+    private var avStartKickCount = 0
+    /// 見張りの間隔 (秒)。最初の区切りの用意にかかる数秒を
+    /// 見込んだ値で、通常の開始では働かない。
+    private static let avStartWatchdogDelay: TimeInterval = 5
+    /// 再生の指示の出し直しの上限。超えたら失敗として知らせる。
+    private static let avStartMaxKicks = 3
+    /// 「始まった」とみなす進み幅 (秒)。
+    private static let avStartProgressThreshold: TimeInterval = 0.5
+    /// 診断の記録用: AVPlayer 経路の再生の世代番号。
+    private var avDiagnosticsGeneration = 0
     /// 開始の後に、利用者が自分で位置を動かしたかどうか。動かして
     /// いたら、遅れて返ってきた続きの位置の確認では移らない。
     private var userSeekedSinceStart = false
@@ -1363,6 +1391,12 @@ final class PlayerViewController: UIViewController {
             vlcPendingStartPosition = nil
         }
 #endif
+        // 通常画質経路の開始の見張りでは、進み具合の判定の基準を
+        // 補正先へ合わせる (補正で飛んだ分を「始まった」ことに
+        // しないため。fMP4 経路の基準の置き直しと同じ考え方)。
+        if player != nil {
+            avStartAttemptPosition = target
+        }
         seek(to: target)
     }
 
@@ -4836,6 +4870,10 @@ final class PlayerViewController: UIViewController {
         fmp4StartWatchdog?.invalidate()
         fmp4StartWatchdog = nil
         fmp4PlaybackProgressed = false
+        // 通常画質経路の開始の見張りも、新しい開始では止める
+        // (締めで、この開始用に仕掛け直す)。
+        avStartWatchdog?.invalidate()
+        avStartWatchdog = nil
         // 新しい開始では、再生はまだ始まっていないものとして扱う
         // (開始前の移動の控えと、その反映の判定に使う)。
         playbackDidStart = false
@@ -5220,10 +5258,72 @@ final class PlayerViewController: UIViewController {
         } else {
             playAtCurrentRate()
         }
+        // 通常画質 (AVPlayer) 経路では、開始の見張りを仕掛ける
+        // (fMP4 経路は専用の見張りが、VLC 経路は再生部品側の
+        // 見張りがあるため、対象は通常画質の開始だけ)。
+        armAVStartWatchdog(startCount: startPlaybackCount, at: seconds)
         updatePlayPauseIcon()
         updateNowPlaying()
         startKeepAlive()
         scheduleHideControls()
+    }
+
+    /// 通常画質 (AVPlayer) 経路の開始の見張りを仕掛ける。
+    /// 見張りは実時間のタイマーで、位置が進んでいるかどうかを
+    /// 見る。進んでいなければ、再生の指示を出し直す (利用者が
+    /// 再生ボタンを押し直すのと同じ立て直し)。出し直しは上限
+    /// までで、それでも進まなければ失敗として知らせる。
+    /// 利用者が止めている間は働かせない (始まらないのが正常)。
+    /// 見張りはタイマーだけなので、待っている間も画面の操作は
+    /// 止まらない。
+    private func armAVStartWatchdog(startCount: Int, at seconds: Double) {
+        avStartWatchdog?.invalidate()
+        avStartWatchdog = nil
+        avStartKickCount = 0
+        // 判定の基準は、開始前に利用者が指定した移動先があれば
+        // そちら (開始位置そのものより、実際に落ち着く先で見る)。
+        avStartAttemptPosition = pendingPreStartSeek ?? seconds
+        // 対象は、標準の再生部品で再生していて、fMP4 経路の
+        // 開始でないものだけ (fMP4 経路は専用の見張りがいる)。
+        guard player != nil,
+              fmp4StartContext?.startCount != startCount else { return }
+        scheduleAVStartWatchdog(startCount: startCount)
+    }
+
+    private func scheduleAVStartWatchdog(startCount: Int) {
+        avStartWatchdog?.invalidate()
+        avStartWatchdog = Timer.scheduledTimer(
+            withTimeInterval: Self.avStartWatchdogDelay, repeats: false
+        ) { [weak self] _ in
+            guard let self, !self.didLeaveScreen,
+                  self.startPlaybackCount == startCount else { return }
+            self.avStartWatchdog = nil
+            // 進み具合は、見張りの時点の位置で確かめる (位置が
+            // 進んでいたら、開始は成り立っている)。
+            let current = self.currentPosition()
+            if current.isFinite,
+               current > self.avStartAttemptPosition + Self.avStartProgressThreshold {
+                return
+            }
+            // 利用者が止めている場合は、始まらないのが正常な
+            // ため働かせない。
+            guard self.playbackIntentPlaying else { return }
+            if self.avStartKickCount < Self.avStartMaxKicks {
+                self.avStartKickCount += 1
+                // 診断の記録: 開始で固まったことと、立て直しの
+                // 回数を残す。
+                PlaybackDiagnostics.shared.log(
+                    "avStartKick",
+                    "count=\(self.avStartKickCount) position=\(PlaybackDiagnostics.secondsText(current))")
+                self.playAtCurrentRate()
+                self.scheduleAVStartWatchdog(startCount: startCount)
+            } else {
+                // 立て直しても進まなかった場合は、真っ黒のまま
+                // 無言にせず、失敗を知らせる (他の経路の開始
+                // 失敗と同じ文面)。
+                self.messageLabel.text = "再生を開始できませんでした。"
+            }
+        }
     }
 
     /// 端末内モードの開始。端末内の MP4 を標準の再生部品で再生する。
@@ -5373,6 +5473,17 @@ final class PlayerViewController: UIViewController {
     /// 中継の URL を非同期に解決してから材料を作って渡す (用意が
     /// できなかった場合は、呼び出し側が失敗として知らせる)。
     private func startAVPlayback(asset: AVURLAsset, at seconds: Double) {
+        // 診断の記録: この再生の開始を残す。VLC 経路と同じく、
+        // URL はそのまま残さず、経路の種類 (中継の有無) と画質、
+        // 開始位置だけにする (中継は端末内のサーバー経由のため、
+        // 宛先が端末内かどうかで見分ける)。
+        avDiagnosticsGeneration += 1
+        let assetURL = asset.url
+        let isRelay = !assetURL.isFileURL
+            && (assetURL.host == "127.0.0.1" || assetURL.host == "localhost")
+        PlaybackDiagnostics.shared.beginSession(
+            generation: avDiagnosticsGeneration,
+            detail: "route=av quality=\(quality) at=\(PlaybackDiagnostics.secondsText(seconds)) relay=\(isRelay ? "yes" : "no")\(assetURL.isFileURL ? " offline=yes" : "")")
         let item = AVPlayerItem(asset: asset)
         // 字幕データの受け取り口を、この再生項目へ付ける。
         attachCaptionMetadataOutput(to: item)
@@ -5437,6 +5548,24 @@ final class PlayerViewController: UIViewController {
             // 画面内のボタンとロック画面の表示を追随させる。
             timeControlObservation = newPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
                 guard let self else { return }
+                // 診断の記録: 再生状態の移り変わりを残す (開始で
+                // 「再生待ち」のまま固まる形の切り分け用。待ちの
+                // 理由が取れればそれも残す)。
+                let status = newPlayer.timeControlStatus
+                let statusName = status == .playing ? "playing"
+                    : status == .waitingToPlayAtSpecifiedRate ? "waiting" : "paused"
+                var diagDetail = "status=\(statusName)"
+                    + " rate=\(String(format: "%.2f", newPlayer.rate))"
+                    + " position=\(PlaybackDiagnostics.secondsText(newPlayer.currentTime().seconds))"
+                if status == .waitingToPlayAtSpecifiedRate,
+                   let reason = newPlayer.reasonForWaitingToPlay {
+                    let reasonName = reason == .toMinimizeStalls ? "toMinimizeStalls"
+                        : reason == .noNetwork ? "noNetwork"
+                        : reason == .evaluatingBufferRate ? "evaluatingBufferRate"
+                        : reason.rawValue
+                    diagDetail += " reason=\(reasonName)"
+                }
+                PlaybackDiagnostics.shared.log("avState", diagDetail)
                 self.updatePlayPauseIcon()
                 self.updateNowPlaying()
                 // 再生が実際に始まった合図。始まる前に利用者が指定した
@@ -5459,6 +5588,8 @@ final class PlayerViewController: UIViewController {
                         if self.fmp4StartContext?.startCount == self.startPlaybackCount {
                             self.fmp4AttemptStartPosition = pendingSeek
                         }
+                        // 通常画質経路の開始の見張りも同じ扱いにする。
+                        self.avStartAttemptPosition = pendingSeek
                         self.seek(to: pendingSeek)
                     }
                     if self.messageLabel.text == "再生を開始できませんでした。" {
@@ -5923,6 +6054,10 @@ final class PlayerViewController: UIViewController {
 
     /// AVPlayer 経路の後片付け。
     private func teardownAVPlayback() {
+        // 開始の見張りも止める (片付けた再生への立て直しが
+        // 残らないようにするため)。
+        avStartWatchdog?.invalidate()
+        avStartWatchdog = nil
         // 小窓再生の受け口も外す。最中なら先に終える (映像の層が
         // 無くなるため、そのままでは小窓だけ残ってしまう)。
         if let pipController {
@@ -6031,6 +6166,10 @@ final class PlayerViewController: UIViewController {
         fmp4StartContext = nil
         fmp4StartWatchdog?.invalidate()
         fmp4StartWatchdog = nil
+        // 通常画質経路の開始の見張りも止める (離れたあとに
+        // 古い開始の見張りが動かないようにするため)。
+        avStartWatchdog?.invalidate()
+        avStartWatchdog = nil
         commentOverlay.stop()
         cancelAutoplayCountdown()
         chaseFollowActive = false
