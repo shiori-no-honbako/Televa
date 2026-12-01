@@ -319,9 +319,6 @@ final class LivePlayerViewController: UIViewController {
     private let commentOverlay = JikkyoCommentOverlayView()
     /// コメント表示のオン/オフ (操作帯の中。録画と同じ置き場所・設定)。
     private let commentButton = RippleButton()
-    /// 小窓再生のボタン (操作帯の中、コメントと設定の間。
-    /// 生放送 HLS の画面と同じ置き場所)。
-    private let pipButton = RippleButton()
     /// 流れる表示の仮想の時計 (秒)。再生中だけ進む (止まっている間は
     /// コメントも止めるため)。liveCommentNow() で読む。
     private var liveCommentClockOffset: Double = 0
@@ -446,7 +443,10 @@ final class LivePlayerViewController: UIViewController {
             forName: UIApplication.willEnterForegroundNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            self?.scheduleHideControls()
+            guard let self else { return }
+            self.scheduleHideControls()
+            // 小窓再生の最中に戻ってきたら、映像を画面の中へ戻す。
+            self.restorePiPToInlineIfNeeded()
         }
         startStream()
         // 実況コメントの接続は、画面が開ききってから始める
@@ -505,6 +505,15 @@ final class LivePlayerViewController: UIViewController {
         if leftScreenDuringPiP {
             leftScreenDuringPiP = false
             Self.retainedForPiP = nil
+        }
+        // 小窓再生が続いたまま、この画面が再び見えるように
+        // なったら、小窓を終えて映像を画面の中へ戻す。戻す
+        // 操作の受け口の処理と重ならないよう、このターンの
+        // 終わりに回す。
+        if pipInProgress {
+            DispatchQueue.main.async { [weak self] in
+                self?.restorePiPToInlineIfNeeded()
+            }
         }
         // 別の画面から戻ってきたとき用に、消去タイマーを仕掛け直す
         // (録画再生と同じ。再生中でなければ判定で仕掛けられない)。
@@ -711,17 +720,12 @@ final class LivePlayerViewController: UIViewController {
         // 箱の幅だけが譲るようにしておく (録画の操作帯と同じ決まり。
         // 通常は 40 のまま)。
         for button in [restartButton, liveSyncButton, captureButton, captionButton,
-                       commentButton, pipButton, settingsButton, fullscreenEnterButton] {
+                       commentButton, settingsButton, fullscreenEnterButton] {
             let width = button.widthAnchor.constraint(equalToConstant: 40)
             width.priority = .defaultHigh
             width.isActive = true
             button.heightAnchor.constraint(equalToConstant: 40).isActive = true
         }
-        // 小窓再生ボタン。生放送 HLS の画面と同じ絵・文言で、
-        // コメントボタンと設定ボタンの間に置く。用意ができて
-        // いない間は出さない (出し分けは updatePiPButton)。
-        pipButton.addTarget(self, action: #selector(togglePiP), for: .touchUpInside)
-        updatePiPButton()
         // 撮影ボタン (カメラ)。切り替えの並びの先頭に置く。
         // 撮影の結果・失敗は、映像の上の知らせで伝える。
         captureButton.setImage(
@@ -759,7 +763,7 @@ final class LivePlayerViewController: UIViewController {
             captureNoticeLabel.leadingAnchor.constraint(equalTo: captureNoticeView.leadingAnchor, constant: 12),
             captureNoticeLabel.trailingAnchor.constraint(equalTo: captureNoticeView.trailingAnchor, constant: -12),
         ])
-        let controlsRow = UIStackView(arrangedSubviews: [liveTimeLabel, UIView(), restartButton, liveSyncButton, captureButton, captionButton, commentButton, pipButton, settingsButton, fullscreenEnterButton])
+        let controlsRow = UIStackView(arrangedSubviews: [liveTimeLabel, UIView(), restartButton, liveSyncButton, captureButton, captionButton, commentButton, settingsButton, fullscreenEnterButton])
         controlsRow.axis = .horizontal
         // 本家はボタンの箱 (40pt) がそのまま並んで間隔を決める
         // ため、並び自体の間隔は置かない。
@@ -2827,6 +2831,9 @@ final class LivePlayerViewController: UIViewController {
         // ないため、時刻と長さは 0 を返し、移動はできない
         // ものとして扱う。
         let pipDrawable = VLCPiPDrawable(hostView: videoView)
+        // 小窓再生の自動開始は、音声のみの間だけ止める (映像の
+        // 無い小窓が出てしまわないように)。
+        pipDrawable.canAutoStartProvider = { [weak self] in self?.audioOnly == false }
         pipDrawable.timeProvider = { 0 }
         pipDrawable.durationProvider = { 0 }
         pipDrawable.playingProvider = { [weak self] in self?.vlcPlayer?.isPlaying ?? false }
@@ -2840,7 +2847,6 @@ final class LivePlayerViewController: UIViewController {
             if pipDrawable.isPending || pipDrawable.isActive {
                 self.pipInProgress = true
             }
-            self.updatePiPButton()
         }
         pipDrawable.onRestoreInterface = { [weak self, weak pipDrawable] in
             guard let self, let pipDrawable,
@@ -2851,7 +2857,6 @@ final class LivePlayerViewController: UIViewController {
             guard let self, let pipDrawable,
                   self.vlcPiPDrawable === pipDrawable else { return }
             self.pipInProgress = false
-            self.updatePiPButton()
             // 小窓再生の最中に画面を離れていて、画面へ戻る形で
             // 終わらなかった場合は、遅らせていた後片付けを
             // ここで行う (生放送 HLS の画面と同じ扱い)。
@@ -2878,7 +2883,6 @@ final class LivePlayerViewController: UIViewController {
             guard let self, let pipDrawable,
                   self.vlcPiPDrawable === pipDrawable else { return }
             self.pipInProgress = false
-            self.updatePiPButton()
             self.messageLabel.text = "小窓再生を開始できませんでした。"
             // 開始待ちの間に画面を離れていた場合は、保持を解いて
             // 後片付けする (小窓は始まらなかったため、終わりの
@@ -3024,41 +3028,22 @@ final class LivePlayerViewController: UIViewController {
 
     // MARK: - 小窓再生 (PiP)
 
-    /// 小窓再生ボタンの出し分けと見た目を合わせる。
-    /// 小窓再生の用意ができているときで、音声のみでないとき
-    /// だけ出す (生放送 HLS の画面と同じ扱い)。
-    /// 絵は開始・終了とも同じ絵。
-    private func updatePiPButton() {
-        var available = false
+    /// 小窓再生の最中にアプリへ戻ってきて、この画面が見えている
+    /// ときは、小窓を終えて映像を画面の中へ戻す (録画再生と同じ
+    /// 出入りの形。小窓再生はボタンではなく出入りが自動)。
+    /// 別の画面が出ているときや、画面を離れたまま小窓再生が
+    /// 続いているときは、小窓のままにする。
+    private func restorePiPToInlineIfNeeded() {
+        guard view.window != nil,
+              navigationController?.topViewController === self
+                || miniPlayerIsMiniAppearance else { return }
 #if canImport(VLCKit)
-        available = vlcPiPDrawable?.isReady == true
-#endif
-        available = available && !audioOnly
-        pipButton.isHidden = !available
-        pipButton.setImage(
-            UIImage.bundledTemplateIcon(named: "ic_dplayer_pip", pointSize: 24,
-                                        fallbackSystemName: pipInProgress ? "pip.exit" : "pip.enter"),
-            for: .normal)
-        pipButton.tintColor = .white
-        pipButton.accessibilityLabel = pipInProgress ? "小窓再生を終了する" : "小窓再生にする"
-    }
-
-    @objc private func togglePiP() {
-#if canImport(VLCKit)
-        guard let vlcPiPDrawable else { return }
-        if vlcPiPDrawable.isActive || vlcPiPDrawable.isPending {
-            // 開始の手続きだけを取り消した場合は、終わりの
-            // 知らせが来ないため、ここで最中の扱いを解く。
-            let wasPendingOnly = vlcPiPDrawable.isPending && !vlcPiPDrawable.isActive
+        if let vlcPiPDrawable,
+           vlcPiPDrawable.isActive || vlcPiPDrawable.isPending {
+            // 終わりの知らせ側で、再生が止まったままにならない
+            // ようにする既存の処理がそのまま働く。
             vlcPiPDrawable.stop()
-            if wasPendingOnly {
-                pipInProgress = false
-                updatePiPButton()
-            }
-        } else {
-            vlcPiPDrawable.start()
         }
-        scheduleHideControls()
 #endif
     }
 
@@ -3481,9 +3466,6 @@ final class LivePlayerViewController: UIViewController {
         videoView.isHidden = audioOnly
         applyCaptionDisplayState()
         applyCommentDisplayState()
-        // 小窓再生は映像を出す仕組みのため、音声のみの間は
-        // ボタンを出さない (出し分けは updatePiPButton)。
-        updatePiPButton()
         startStream()
         if wasPlaying {
             playPauseButton.setImage(

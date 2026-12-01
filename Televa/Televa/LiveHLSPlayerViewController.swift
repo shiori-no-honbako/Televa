@@ -154,7 +154,6 @@ final class LiveHLSPlayerViewController: UIViewController {
     private let liveSyncButton = RippleButton()
     private let captionButton = RippleButton()
     private let commentButton = RippleButton()
-    private let pipButton = RippleButton()
     private let settingsButton = RippleButton()
     private let fullscreenButton = RippleButton()
     /// 撮影ボタン (カメラ)。並びは従来の生放送画面と同じく、
@@ -452,6 +451,15 @@ final class LiveHLSPlayerViewController: UIViewController {
         if selectedPanelTab != selectedBeforeRefresh {
             applyPanelTab(selectedPanelTab, save: false)
         }
+        // 小窓再生が続いたまま、この画面が再び見えるように
+        // なったら、小窓を終えて映像を画面の中へ戻す。戻す
+        // 操作の受け口の処理と重ならないよう、このターンの
+        // 終わりに回す。
+        if pipInProgress {
+            DispatchQueue.main.async { [weak self] in
+                self?.restorePiPToInlineIfNeeded()
+            }
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -584,7 +592,10 @@ final class LiveHLSPlayerViewController: UIViewController {
             forName: UIApplication.willEnterForegroundNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            self?.scheduleHideControls()
+            guard let self else { return }
+            self.scheduleHideControls()
+            // 小窓再生の最中に戻ってきたら、映像を画面の中へ戻す。
+            self.restorePiPToInlineIfNeeded()
         }
         startPlayback()
     }
@@ -731,8 +742,6 @@ final class LiveHLSPlayerViewController: UIViewController {
         updateCaptionButton()
         commentButton.addTarget(self, action: #selector(toggleComments), for: .touchUpInside)
         updateCommentButton()
-        pipButton.addTarget(self, action: #selector(togglePiP), for: .touchUpInside)
-        updatePiPButton()
         settingsButton.setImage(
             UIImage.bundledTemplateIcon(named: "ic_dplayer_setting", pointSize: 24,
                                         fallbackSystemName: "gearshape.fill"),
@@ -743,7 +752,7 @@ final class LiveHLSPlayerViewController: UIViewController {
         fullscreenButton.addTarget(self, action: #selector(toggleFullscreen), for: .touchUpInside)
         updateFullscreenButton()
         for button in [restartButton, liveSyncButton, captureButton, captionButton,
-                       commentButton, pipButton, settingsButton, fullscreenButton] {
+                       commentButton, settingsButton, fullscreenButton] {
             button.translatesAutoresizingMaskIntoConstraints = false
             // 幅は通常 44。時刻表示と場所を取り合うときは、時刻を
             // 潰さず幅だけが譲る (下限 30 は残す)。高さは 44 のまま。
@@ -757,7 +766,7 @@ final class LiveHLSPlayerViewController: UIViewController {
         }
         let controlsRow = UIStackView(arrangedSubviews: [
             liveTimeLabel, UIView(), restartButton, liveSyncButton, captureButton,
-            captionButton, commentButton, pipButton, settingsButton, fullscreenButton,
+            captionButton, commentButton, settingsButton, fullscreenButton,
         ])
         controlsRow.axis = .horizontal
         // 間隔は置かない (従来版・録画の操作帯と同じく、ボタンの箱
@@ -2252,7 +2261,6 @@ final class LiveHLSPlayerViewController: UIViewController {
             }
             self.pipController = nil
         }
-        updatePiPButton()
         // 止める自体はその場で行う (音と映像はすぐ止まる)。
         player?.pause()
         videoContentView.playerLayer = nil
@@ -2490,34 +2498,23 @@ final class LiveHLSPlayerViewController: UIViewController {
         commentButton.accessibilityLabel = on ? "コメント表示オン" : "コメント表示オフ"
     }
 
-    /// 小窓再生ボタンの出し分けと見た目を合わせる。
-    /// 受け口がある (映像の層から小窓再生を用意できた) ときだけ出す。
-    /// 小窓再生は映像の層を出す仕組みのため、音声のみの間は
-    /// ボタンを出さない (録画と同じ扱い)。
-    /// 絵は開始・終了とも同じ絵 (録画と同じ)。
-    private func updatePiPButton() {
-        let available = pipController != nil && !audioOnly
-        pipButton.isHidden = !available
-        pipButton.setImage(
-            UIImage.bundledTemplateIcon(named: "ic_dplayer_pip", pointSize: 24,
-                                        fallbackSystemName: pipInProgress ? "pip.exit" : "pip.enter"),
-            for: .normal)
-        pipButton.tintColor = .white
-        pipButton.accessibilityLabel = pipInProgress ? "小窓再生を終了する" : "小窓再生にする"
-    }
-
-    @objc private func togglePiP() {
-        guard let pipController else { return }
-        if pipController.isPictureInPictureActive {
-            pipController.stopPictureInPicture()
-        } else {
-            pipController.startPictureInPicture()
-        }
-        scheduleHideControls()
+    /// 小窓再生の最中にアプリへ戻ってきて、この画面が見えている
+    /// ときは、小窓を終えて映像を画面の中へ戻す (録画再生と同じ
+    /// 出入りの形。小窓再生はボタンではなく出入りが自動)。
+    /// 別の画面が出ているときや、画面を離れたまま小窓再生が
+    /// 続いているときは、小窓のままにする。
+    private func restorePiPToInlineIfNeeded() {
+        guard view.window != nil,
+              navigationController?.topViewController === self
+                || miniPlayerIsMiniAppearance,
+              let pipController, pipController.isPictureInPictureActive else { return }
+        // 戻す操作の受け口は呼ばれない終わり方だが、再生は
+        // そのまま画面の中で続く (止まることはない)。
+        pipController.stopPictureInPicture()
     }
 
     /// 小窓再生の受け口を用意する。映像の層ができたときに呼ぶ。
-    /// 対応していない端末では用意しない (ボタンも出ない)。
+    /// 対応していない端末では用意しない。
     /// アプリを閉じたときに自動で小窓になる動きは、今まで
     /// (AVPlayerViewController のとき) と同じになるよう、
     /// 自動開始を有効にしておく。ただし音声のみの間は、映像の
@@ -2529,7 +2526,6 @@ final class LiveHLSPlayerViewController: UIViewController {
         controller.delegate = self
         controller.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
         pipController = controller
-        updatePiPButton()
     }
 
     // MARK: - 全画面
@@ -3115,10 +3111,8 @@ final class LiveHLSPlayerViewController: UIViewController {
         // 字幕も同じく、音声のみの間は出さず、戻したら再開する。
         applyCaptionDisplayState()
         // 小窓再生は映像の層を出す仕組みのため、音声のみの間は
-        // ボタンを出さず、自動開始も止める (映像の無い小窓が
-        // 出てしまわないように)。
+        // 自動開始を止める (映像の無い小窓が出てしまわないように)。
         pipController?.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
-        updatePiPButton()
         // 撮影は映像が得られないため、ボタンの出し分けも合わせる。
         updateCaptureButton()
     }
@@ -4129,7 +4123,6 @@ extension LiveHLSPlayerViewController: AVPictureInPictureControllerDelegate {
         _ pictureInPictureController: AVPictureInPictureController
     ) {
         pipInProgress = true
-        updatePiPButton()
         // 小窓再生の間は撮影できないため、ボタンの出し分けも合わせる。
         updateCaptureButton()
     }
@@ -4138,7 +4131,6 @@ extension LiveHLSPlayerViewController: AVPictureInPictureControllerDelegate {
         _ pictureInPictureController: AVPictureInPictureController
     ) {
         pipInProgress = false
-        updatePiPButton()
         updateCaptureButton()
         // 小窓再生の最中に画面を離れていて、画面へ戻る形で終わら
         // なかった場合は、遅らせていた後片付けをここで行う
@@ -4159,7 +4151,6 @@ extension LiveHLSPlayerViewController: AVPictureInPictureControllerDelegate {
         failedToStartPictureInPictureWithError error: Error
     ) {
         pipInProgress = false
-        updatePiPButton()
         updateCaptureButton()
         messageLabel.text = "小窓再生を開始できませんでした。"
     }
