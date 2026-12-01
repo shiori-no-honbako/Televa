@@ -4532,7 +4532,7 @@ final class PlayerViewController: UIViewController {
         pipDrawable.seekableProvider = { [weak self] in self?.vlcPlayer?.isSeekable ?? false }
         pipDrawable.playAction = { [weak self] in
             guard let self else { return }
-            self.playAtCurrentRate()
+            self.resumeByUserPlayAction()
             self.chaseUserPaused = false
             self.updatePlayPauseIcon()
         }
@@ -6926,7 +6926,7 @@ final class PlayerViewController: UIViewController {
     private func beginNowPlaying() {
         NowPlayingManager.shared.begin(owner: self, handlers: .init(
             play: { [weak self] in
-                self?.playAtCurrentRate()
+                self?.resumeByUserPlayAction()
                 self?.chaseUserPaused = false
             },
             pause: { [weak self] in
@@ -6982,6 +6982,28 @@ final class PlayerViewController: UIViewController {
 
     // MARK: - 操作
 
+    /// 利用者の再生操作で再生を始める (画面の再生ボタン、小窓の
+    /// 再生ボタン、ロック画面の再生が対象)。
+    /// VLC 経路で再生部品が止まった状態 (.stopped) のときは、
+    /// 止まった部品へ play() を送らず、作り直して開き直す。
+    /// 止まった部品を使い回すと、壊れたメディアや時間軸がそのまま
+    /// 残ることがあるため (開始前に止まった場合に、再生を押し直す
+    /// と壊れたままの部品の使い回しになっていた実例がある)。
+    /// 再生中・一時停止からの再開は対象ではなく、従来どおり
+    /// play() で始める。
+    /// 小窓再生の最中は対象にしない。作り直すと小窓自体が
+    /// 終わってしまうため、従来どおり play() で再開する。
+    private func resumeByUserPlayAction() {
+#if canImport(VLCKit)
+        if let vlcPlayer, vlcPlayer.state == .stopped,
+           !pipInProgress, !didLeaveScreen {
+            rebuildStoppedVLCPlayback()
+            return
+        }
+#endif
+        playAtCurrentRate()
+    }
+
     @objc private func togglePlayPause() {
         // 中継の用意ができずに開始できなかった場合は、再生ボタンで
         // 始め直す (開始位置は、失敗したときに控えたものを使う)。
@@ -6997,7 +7019,7 @@ final class PlayerViewController: UIViewController {
             // 勝手に再開しない。
             chaseUserPaused = true
         } else {
-            playAtCurrentRate()
+            resumeByUserPlayAction()
             chaseUserPaused = false
         }
         updatePlayPauseIcon()
@@ -7817,6 +7839,31 @@ extension PlayerViewController {
             pauseEngine()
             updatePlayPauseIcon()
         }
+    }
+
+    /// 止まった状態の VLC 再生を、位置を引き継いで作り直す
+    /// (利用者の再生操作で、止まった部品を開き直す場合の受け皿。
+    /// 入口は resumeByUserPlayAction)。
+    /// セッションも作り直す (切れたセッションの作り直しと同じ
+    /// 扱い)。引き継ぐ位置は今の位置だが、末尾まで再生し終わった
+    /// 後の止まりでは先頭から始める (止まった部品への play() が
+    /// 先頭から開き直す動きに合わせる)。
+    /// この経路は再生を始める操作から来るため、作り直した後は
+    /// 再生が始まる (止めたままにはしない)。
+    private func rebuildStoppedVLCPlayback() {
+        let position = currentPosition()
+        let duration = effectiveDuration
+        let target = (duration.isFinite && duration > 0 && position >= duration - 5)
+            ? 0 : position
+        pendingPreStartSeek = nil
+        // 古いセッション向けの合図は止める (新しい開始の締めで、
+        // 新しいセッション向けに仕掛け直される)。
+        stopKeepAlive()
+        sessionID = UUID().uuidString
+        // 前の失敗表示は消し、開始側の読み込み表示に任せる。
+        messageLabel.text = nil
+        cancelMidStopNotice()
+        startPlayback(at: target.isFinite ? target : 0, isSessionRecovery: true)
     }
 
     private func handleVLCStateChanged(_ newState: VLCMediaPlayerState) {
