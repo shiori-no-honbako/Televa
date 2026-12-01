@@ -2916,6 +2916,11 @@ final class LivePlayerViewController: UIViewController {
         // 合わせる (Web 版と同じ考え方)。
         liveCommentDelaySeconds = Double(networkCaching) / 1000
         media.addOption(":network-caching=\(networkCaching)")
+        // 映像へのタップをマウスの左クリックとして扱い、再生/
+        // 一時停止を切り替える再生部品側の仕様を止める (描画用の
+        // ビューにタッチを受けさせない直しの保険。使う再生部品が
+        // この指定を知らなければ、黙って無視されるだけ)。
+        media.addOption(":mouse-pause-policy=disabled")
         if audioOnly {
             media.addOption(":no-video")
         }

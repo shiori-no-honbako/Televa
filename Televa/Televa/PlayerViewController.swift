@@ -4571,6 +4571,11 @@ final class PlayerViewController: UIViewController {
         // 受け取りの溜めは録画用の多めの値にする (先読みを厚くして
         // 止まりにくくするため。値の根拠は vlcRecordedNetworkCaching の定義側)。
         media.addOption(":network-caching=\(Self.vlcRecordedNetworkCaching)")
+        // 映像へのタップをマウスの左クリックとして扱い、再生/
+        // 一時停止を切り替える再生部品側の仕様を止める (描画用の
+        // ビューにタッチを受けさせない直しの保険。使う再生部品が
+        // この指定を知らなければ、黙って無視されるだけ)。
+        media.addOption(":mouse-pause-policy=disabled")
         // 続きの開始位置は、再生が始まってから移るのではなく、最初から
         // 再生部品へ渡す (先頭から一瞬再生されてから飛ぶ、という
         // 動きがなくなる)。字幕は、中継が区切りファイルから取り出す
