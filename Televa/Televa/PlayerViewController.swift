@@ -5416,6 +5416,15 @@ final class PlayerViewController: UIViewController {
                         "seekMoved",
                         "length=\(PlaybackDiagnostics.secondsText(vlcLengthSeconds)) position=\(PlaybackDiagnostics.secondsText(current))")
                     diagPendingSeekFrom = nil
+                    // シークの完了後は、描画用のビューの大きさが
+                    // 映像の枠とずれたまま (拡大して端が切れた
+                    // 表示) 残ることがあるため、映像の枠へ合わせ
+                    // 直す (合わせ直しの中身と理由は VLCPiPDrawable
+                    // 側の resyncRenderingLayoutAfterSeek の
+                    // コメント参照)。開始直後の続き位置への移動も、
+                    // この地点を通るため同じように拾える。
+                    PlaybackDiagnostics.shared.log("layoutResync", "reason=seek")
+                    vlcPiPDrawable?.resyncRenderingLayoutAfterSeek()
                 }
                 // 診断の記録: 書き戻しの関門の開閉と、映像出力の
                 // 有無の変化 (変わったときだけ残す)。
