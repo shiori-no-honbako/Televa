@@ -3447,30 +3447,32 @@ final class PlayerViewController: UIViewController {
         }
     }
 
-    /// 上げた形のときの、パネルの中身の空きの決め直し
-    /// (配置のたびに呼ばれる)。番組情報とシークバーの間に
-    /// 空きを入れ、シークバーが画面の6割ほどの高さに来るよう
-    /// にして、残りの空きは操作の並びの下に入れ、下段の
+    /// パネルの中身の空きの決め直し (配置のたびに呼ばれる)。
+    /// 上げた形・下げた形のどちらでも、番組情報とシークバーの
+    /// 間に空きを入れ、シークバーが画面の6割ほどの高さに来る
+    /// ようにして、残りの空きは操作の並びの下に入れ、下段の
     /// ボタンをパネルの下端近くに置く (YouTube の外出先の
-    /// 置き方)。下げた形・全画面・小さい窓の間は、空きを
-    /// 入れない。中身が収まりきらないときも入れない
-    /// (その場合は今までどおりスクロールで届かせる)。
+    /// 置き方)。両方の形で同じ物差し (画面上の位置) を使う
+    /// ため、形を切り替えても操作のまとまりの画面上の位置は
+    /// 動かない。全画面・小さい窓の間は空きを入れない。
+    /// 中身が収まりきらないときも入れない (その場合は
+    /// 今までどおりスクロールで届かせる)。
     private func updateAudioPanelSpacers() {
         guard audioPanelBuilt,
               let infoHeight = audioInfoSpacerHeight,
               let bottomHeight = audioBottomSpacerHeight else { return }
-        let raisedForm = audioPanelOpen && audioPanelRaised
+        let panelShown = audioPanelOpen
             && !isFullscreen && !miniPlayerIsMiniAppearance
-        guard raisedForm,
+        guard panelShown,
               audioPanelStack.bounds.width > 0,
               audioPanelHeaderView.bounds.height > 0 else {
             if infoHeight.constant != 0 { infoHeight.constant = 0 }
             if bottomHeight.constant != 0 { bottomHeight.constant = 0 }
             return
         }
-        // 上げた形でのパネルの高さと、スクロールに使える高さ
+        // 今の形でのパネルの高さと、スクロールに使える高さ
         // (アニメーションの途中でも、最終形の値で計算する)。
-        let panelTop = audioPanelTopOffset(raised: true)
+        let panelTop = audioPanelTopOffset(raised: audioPanelRaised)
         let panelHeight = view.bounds.height - panelTop
         let scrollHeight = panelHeight
             - audioPanel.safeAreaInsets.top
