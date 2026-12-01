@@ -257,6 +257,28 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
         }
     }
 
+    /// シークが完了して再生位置が動き出したときに、描画用の
+    /// ビューの大きさを映像の枠へ合わせ直す (元の画面から呼ぶ)。
+    /// シークの完了後にも、描画用のビューやその中の表示の層の
+    /// 大きさが、映像の枠とずれたまま (拡大して端が切れた表示)
+    /// 残ることがある。録画の再生では、シークの完了後に大きさを
+    /// 合わせ直す処理がどこにも無く、ずれた大きさは、全画面への
+    /// 切り替えなどでレイアウトがたまたま走るまで残ってしまう
+    /// (小窓再生から戻るときと同じ形の問題で、そちらの直しは
+    /// restoreRenderingLayout の呼び出し側にある)。ここでは
+    /// そちらと同じ合わせ直しを、即時に1回、少し置いて
+    /// (0.5秒後) もう1回の二段構えで行う。置いた後の再実行は、
+    /// その間に小窓再生が始まっていたら (描き先が小窓側へ
+    /// 移っているため)、また後片付けが済んでいたら行わない。
+    func resyncRenderingLayoutAfterSeek() {
+        restoreRenderingLayout()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, !self.disposed,
+                  !self.isActive, !self.isPending else { return }
+            self.restoreRenderingLayout()
+        }
+    }
+
     // MARK: - VLCPictureInPictureDrawable
 
     func mediaController() -> any VLCPictureInPictureMediaControlling {
