@@ -8143,7 +8143,15 @@ final class PlayerViewController: UIViewController {
         // 移動の前後で、再生・停止の状態を保つ。再生中に移動したら、
         // 移動先でも再生を再開する (移動後に止まったままになることが
         // あるため)。止まっているときに移動したら、止まったままにする。
-        let wasPlaying = isUserInitiated && isCurrentlyPlaying()
+        // 「再生中だったか」は、利用者の操作による移動かどうか
+        // ではなく、再生部品が実際に再生していたかで決める。
+        // 開始位置への移動のような内部の移動でも、再生中に
+        // 行われたなら移動先で再生を続ける必要がある (操作に
+        // よる移動かどうかで落とすと、内部の移動のたびに
+        // 移動先で止まったままになってしまうため)。止めて
+        // いる間の移動では再生部品自体が止まっているため、
+        // ここは false になり、止めたままになる。
+        let wasPlaying = isCurrentlyPlaying()
 #if canImport(VLCKit)
         if vlcPlayer != nil {
             vlcResumeAfterSeek = wasPlaying
