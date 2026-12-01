@@ -779,13 +779,16 @@ final class PlayerViewController: UIViewController {
     /// サムネイル (上げた状態のときだけパネルの中に出す)、
     /// 番組情報、シークバー、大きな操作 (前の話・−秒数・
     /// 再生/一時停止・＋秒数・次の話)、下段の補助の操作
-    /// (映像と音声の切り替え・再生速度) を置く。上の領域は、
-    /// 音声のみの間は大きなサムネイルに替わり、映像の形では
-    /// 再生中の映像が出る。パネルの開閉と形の切り替えでは、
-    /// 再生を止めたり作り直したりしない。
+    /// (映像と音声の切り替え・再生速度) を置く。形の軸は
+    /// 1つだけで、上げた形 (サムネイル) = 音声のみ、下げた形
+    /// = 映像あり。上げ下げの操作 (下段のボタン・頭のタップ・
+    /// スワイプ) はすべて形の切り替えとして扱い、パネルの
+    /// 高さだけが音声のみの状態とずれる組み合わせは作らない。
+    /// 形の切り替えでは、音声のみの扱いに従って画質が
+    /// 切り替わり、再生は位置を引き継いで作り直される。
     private let audioPanel = UIView()
     /// パネルの頭 (つまみと閉じるボタン)。ここのドラッグと
-    /// タップで、パネルの上げ下げをする。
+    /// タップで、形の切り替えをする。
     private let audioPanelHeaderView = UIView()
     private let audioPanelCloseButton = UIButton(type: .system)
     /// パネルの中身のスクロール (背の低い横向きでも、下段の
@@ -823,7 +826,9 @@ final class PlayerViewController: UIViewController {
     private var audioPanelBuilt = false
     /// 音声モードのパネルが開いているかどうかと、上げた状態
     /// (完全な音声モード) かどうか。開閉は openAudioPanel /
-    /// closeAudioPanel に一本化する。
+    /// closeAudioPanel に一本化する。上げた状態は音声のみと
+    /// 常に一致する (形の軸は1つ)。単独で切り替えず、
+    /// setAudioForm で音声のみと一緒に動かす。
     private var audioPanelOpen = false
     private var audioPanelRaised = false
     /// パネルの上端の決まり (画面の上端からの距離で制御する)。
@@ -3096,7 +3101,7 @@ final class PlayerViewController: UIViewController {
         view.insertSubview(audioPanel, belowSubview: settingsCoverView)
 
         // 頭。中央につまみ、右に閉じるボタンを置く。ここの
-        // ドラッグとタップでパネルを上げ下げする。
+        // ドラッグとタップで形を切り替える。
         audioPanelHeaderView.translatesAutoresizingMaskIntoConstraints = false
         audioPanel.addSubview(audioPanelHeaderView)
         let grabber = UIView()
@@ -3446,31 +3451,44 @@ final class PlayerViewController: UIViewController {
         }
     }
 
-    /// 下段の切り替え。上の領域を、再生中の映像と大きな
-    /// サムネイル (音声のみ) の形に切り替える。映像の形に
-    /// したら、上げた状態のパネルは下げて映像を見せる。
-    /// 操作の並びはどちらの形でもそのまま保たれる。
+    /// 下段の切り替え。形の軸は1つだけで、上げた形
+    /// (サムネイル) = 音声のみ、下げた形 = 映像あり。
+    /// 下段のボタン・頭のタップ・スワイプは、すべてここを
+    /// 通して形を切り替える。操作の並びはどちらの形でも
+    /// そのまま保たれる。
     @objc private func toggleAudioForm() {
-        toggleAudioOnly()
-        if !audioOnly, audioPanelRaised {
-            audioPanelRaised = false
-            applyAudioPanelPlacement(animated: true)
-        }
+        setAudioForm(audioOnly: !audioOnly)
     }
 
-    /// パネルの頭のタップ。上げた状態と下げた状態を切り替える。
-    /// 閉じるボタンの上は、ボタンの受け口に任せる。
+    /// 形を指定して切り替える。音声のみの状態とパネルの
+    /// 高さを必ず一緒に動かし、高さだけが音声のみの状態と
+    /// ずれる組み合わせを作らない。サムネイルの形では
+    /// パネルが上がり、映像の形ではパネルが下がって映像が
+    /// 見える。
+    private func setAudioForm(audioOnly newValue: Bool) {
+        if newValue != audioOnly {
+            toggleAudioOnly()
+        }
+        audioPanelRaised = newValue
+        applyAudioPanelPlacement(animated: true)
+    }
+
+    /// パネルの頭のタップ。形の切り替えとして扱う
+    /// (高さだけは動かさない)。閉じるボタンの上は、
+    /// ボタンの受け口に任せる。
     @objc private func audioPanelHeaderTapped(_ gesture: UITapGestureRecognizer) {
         guard audioPanelOpen else { return }
         let location = gesture.location(in: audioPanelHeaderView)
         if audioPanelCloseButton.frame.contains(location) { return }
-        audioPanelRaised.toggle()
-        applyAudioPanelPlacement(animated: true)
+        toggleAudioForm()
     }
 
-    /// パネルのドラッグ (下スワイプで閉じる操作を含む)。
-    /// 指に付いて動き、離した位置と速さで、上げた状態・
-    /// 下げた状態・閉じるのどれかに決める。
+    /// パネルのドラッグ。指に付いて動き、離した位置と速さで
+    /// 行き先を決める。行き先は形の切り替えとして扱う。
+    /// 上げた形から中ほどより下まで下げたら映像の形になり、
+    /// 下げた形から中ほどより上まで上げたらサムネイルの形
+    /// (音声のみ) になる。下げた形でさらに下げたら、パネルを
+    /// 閉じる (×ボタンと同じ)。
     @objc private func handleAudioPanelPan(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: view)
         switch gesture.state {
@@ -3491,13 +3509,18 @@ final class PlayerViewController: UIViewController {
             let projected = currentTop + velocity.y * 0.15
             let raisedTop = audioPanelTopOffset(raised: true)
             let loweredTop = audioPanelTopOffset(raised: false)
-            if projected > loweredTop + 80 {
+            let middleTop = (raisedTop + loweredTop) / 2
+            if audioPanelRaised {
+                if projected > middleTop {
+                    setAudioForm(audioOnly: false)
+                } else {
+                    applyAudioPanelPlacement(animated: true)
+                }
+            } else if projected > loweredTop + 80 {
                 closeAudioPanel()
-            } else if projected > (raisedTop + loweredTop) / 2 {
-                audioPanelRaised = false
-                applyAudioPanelPlacement(animated: true)
+            } else if projected < middleTop {
+                setAudioForm(audioOnly: true)
             } else {
-                audioPanelRaised = true
                 applyAudioPanelPlacement(animated: true)
             }
         case .cancelled, .failed:
