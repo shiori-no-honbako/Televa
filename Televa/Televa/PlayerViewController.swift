@@ -5607,11 +5607,7 @@ final class PlayerViewController: UIViewController {
                     + " position=\(PlaybackDiagnostics.secondsText(newPlayer.currentTime().seconds))"
                 if status == .waitingToPlayAtSpecifiedRate,
                    let reason = newPlayer.reasonForWaitingToPlay {
-                    let reasonName = reason == .toMinimizeStalls ? "toMinimizeStalls"
-                        : reason == .noNetwork ? "noNetwork"
-                        : reason == .evaluatingBufferRate ? "evaluatingBufferRate"
-                        : reason.rawValue
-                    diagDetail += " reason=\(reasonName)"
+                    diagDetail += " reason=\(reason.rawValue)"
                 }
                 PlaybackDiagnostics.shared.log("avState", diagDetail)
                 self.updatePlayPauseIcon()
