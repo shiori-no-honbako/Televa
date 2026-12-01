@@ -3278,8 +3278,10 @@ final class PlayerViewController: UIViewController {
             audioDurationTimeLabel.bottomAnchor.constraint(equalTo: seekBox.bottomAnchor),
         ])
 
-        // 中央の大きな操作。前後の話は、有ることが分かっている
-        // ときだけ出す (情報欄のボタンと同じ出し分け)。
+        // 中央の大きな操作。並びは常に5つの枠 (前の話／戻す／
+        // 再生／送る／次の話) で組み、再生ボタンが常に真ん中に
+        // 来るようにする。前後の話が無いときは、その枠のボタン
+        // をグレーアウトで出す (下の用意を参照)。
         audioPlayPauseButton.tintColor = .white
         audioPlayPauseButton.setImage(
             UIImage.bundledTemplateIcon(named: "ic_dplayer_play", pointSize: 44,
@@ -3302,8 +3304,16 @@ final class PlayerViewController: UIViewController {
         audioNextEpisodeButton.tintColor = .white
         audioNextEpisodeButton.accessibilityLabel = "次の話"
         audioNextEpisodeButton.addTarget(self, action: #selector(goToNextEpisode), for: .touchUpInside)
-        audioPrevEpisodeButton.isHidden = true
-        audioNextEpisodeButton.isHidden = true
+        // 前後の話が無いときも、ボタンは枠ごと出してグレーアウト
+        // にする (隠すと並び全体の幅が変わり、再生ボタンが真ん中
+        // からずれてしまうため。YouTube の外出先も同じ形)。
+        // 有無の反映は refreshAudioModeInfo で行う。ここでは、
+        // まだ有無が分かっていない初期状態として、押せない側に
+        // 倒しておく。
+        audioPrevEpisodeButton.isEnabled = false
+        audioPrevEpisodeButton.alpha = 0.3
+        audioNextEpisodeButton.isEnabled = false
+        audioNextEpisodeButton.alpha = 0.3
         for (button, size) in [(audioPlayPauseButton, CGFloat(72)),
                                (audioSkipBackButton, CGFloat(56)),
                                (audioSkipForwardButton, CGFloat(56)),
@@ -3326,10 +3336,9 @@ final class PlayerViewController: UIViewController {
         transportRow.spacing = 12
         transportRow.translatesAutoresizingMaskIntoConstraints = false
         // 横並びの枠は中身の幅に合わせ、入れ物の中央に置く。
-        // 前の話・次の話が無いときは、残りの3つが12の間隔の
-        // まま中央にまとまる (枠を幅いっぱいにすると、余った
-        // 幅が間の隙間に回り、戻す・進めるが離れて見えるため)。
-        // 全部出すときは中身が324になり、今までと同じ並びになる。
+        // 並びは常に5つの枠で組むため中身の幅は変わらず、
+        // 再生ボタンは常に入れ物の真ん中 (= パネルの真ん中)
+        // に来る。
         let transportContainer = UIView()
         transportContainer.translatesAutoresizingMaskIntoConstraints = false
         transportContainer.addSubview(transportRow)
@@ -3722,8 +3731,12 @@ final class PlayerViewController: UIViewController {
         let seconds = SettingsStore.shared.skipSeconds
         audioSkipBackSecondsLabel.text = "\(seconds)"
         audioSkipForwardSecondsLabel.text = "\(seconds)"
-        audioPrevEpisodeButton.isHidden = previousEpisodeID == nil
-        audioNextEpisodeButton.isHidden = nextEpisodeID == nil
+        // 前後の話が無いときは、隠さずグレーアウトで出す
+        // (並びの幅を変えず、再生ボタンを真ん中に保つため)。
+        audioPrevEpisodeButton.isEnabled = previousEpisodeID != nil
+        audioPrevEpisodeButton.alpha = previousEpisodeID != nil ? 1 : 0.3
+        audioNextEpisodeButton.isEnabled = nextEpisodeID != nil
+        audioNextEpisodeButton.alpha = nextEpisodeID != nil ? 1 : 0.3
         audioRateButton.setTitle(
             "再生速度 \(SettingsStore.playbackRateText(SettingsStore.shared.playbackRate))",
             for: .normal)
