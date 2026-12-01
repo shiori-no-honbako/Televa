@@ -59,6 +59,10 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
     var onStoppedAfterActive: (() -> Void)?
     /// 開始の見張りが切れて、開始できなかったとき。
     var onStartFailed: (() -> Void)?
+    /// 小窓の自動開始を許可するかどうかを返す受け口。元の画面が
+    /// 用意する (音声のみの間は、映像の無い小窓が出てしまわない
+    /// よう、許可しない側に倒す)。
+    var canAutoStartProvider: () -> Bool = { true }
 
     /// 窓を操作する口。用意ができたときに pictureInPictureReady
     /// 経由で届く。持ち主は再生部品側のため、こちらは弱く持つ。
@@ -401,11 +405,13 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
         }
     }
 
-    /// 小窓の自動開始はしない (ボタンからの開始だけにする)。
+    /// アプリが後ろへ行ったときに、小窓を自動で始めるかどうか。
+    /// 標準の再生部品の経路と同じく自動開始を有効にし、許可の
+    /// 判定は元の画面へ委ねる (音声のみの間は止める)。
     /// この受け口を用意しないと、再生部品側が自動開始ありと
-    /// 解釈してしまうため、明示的に用意して切っておく。
+    /// 解釈してしまうため、明示的に用意する。
     @objc func canStartPictureInPictureAutomaticallyFromInline() -> Bool {
-        false
+        readOnMain { self.canAutoStartProvider() }
     }
 
     // MARK: - VLCPictureInPictureMediaControlling
