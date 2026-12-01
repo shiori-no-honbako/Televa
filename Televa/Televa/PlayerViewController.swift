@@ -1270,22 +1270,34 @@ final class PlayerViewController: UIViewController {
         }
     }
 
+    /// 位置の検証に使う、録画自体の長さ (秒)。録画の長さ
+    /// (recorded_video.duration) が取れればそれを使い、取れない
+    /// (0以下の) ときは番組表の長さに落とす。一部のみ録画された
+    /// 番組では番組表の長さと実際の録画に差があり (例: 番組表
+    /// 360秒・実録画321秒)、番組表を物差しにすると、実在しない
+    /// 位置への移動を通してしまうため。
+    private var recordedDurationSeconds: Double {
+        let recorded = program.recorded_video.duration
+        return recorded > 0 ? recorded : program.duration
+    }
+
     /// 今までの元データ (サーバーが一元管理する視聴状態) からの開始位置。
-    /// 一覧の応答に含まれる見た割合 × 尺 が「到達した最大位置」にあたる
-    /// (ログイン不要で取れる)。
+    /// 一覧の応答に含まれる見た割合 × 録画の長さ が「到達した最大位置」
+    /// にあたる (ログイン不要で取れる)。
     private func initialStartPosition() -> Double {
         guard let ratio = program.watched_ratio, ratio > 0 else { return 0 }
-        return startPosition(savedPosition: ratio * program.duration)
+        return startPosition(savedPosition: ratio * recordedDurationSeconds)
     }
 
     /// 保存された前回位置から、再開する位置を計算する。
     /// 前回見た位置から、設定の秒数だけ巻き戻して始める (改造側の仕様確認済み)。
     /// - 下限は録画開始マージン + 2秒 (Web 版が履歴なしのときに始める位置と同じ)。
     /// - 最後まで見終わっている (残り10秒以内) ものと、録画中のものは先頭から。
+    /// - 上限の物差しは録画自体の長さ (recordedDurationSeconds)。
     private func startPosition(savedPosition saved: Double) -> Double {
         guard !program.isRecording else { return 0 }
         let floor = program.recordingStartMargin + 2
-        guard saved > floor, saved < program.duration - 10 else { return 0 }
+        guard saved > floor, saved < recordedDurationSeconds - 10 else { return 0 }
         let target = max(saved - Double(SettingsStore.shared.resumeRewindSeconds), floor)
         if target > floor {
             messageLabel.text = "前回視聴した続きから再生します。"
