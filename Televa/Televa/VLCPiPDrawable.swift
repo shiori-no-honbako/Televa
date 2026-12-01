@@ -228,8 +228,15 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
             view.isUserInteractionEnabled = false
             view.frame = hostView.bounds
             view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            // 既に描画用のビューを受け取っていたかどうか。再び
+            // 呼ばれた場合は、再生の途中で表示部品が作り直された
+            // 印になる (診断の切り分けに使う)。
+            let isReAdd = self.renderingView != nil
             hostView.addSubview(view)
             self.renderingView = view
+            PlaybackDiagnostics.shared.log(
+                "addSubview",
+                "again=\(isReAdd ? "yes" : "no") \(self.renderingStateText())")
         }
         if Thread.isMainThread {
             attach()
@@ -316,6 +323,11 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
                   let hostView = self.hostView,
                   let renderingView = self.renderingView,
                   renderingView.superview === hostView else { return }
+            // 合わせ直しの直前の状態を残す (合わせ直した後の
+            // layoutResync の行と比べるため)。
+            PlaybackDiagnostics.shared.log(
+                "renderingState",
+                "reason=seek \(self.renderingStateText())")
             for subview in renderingView.subviews {
                 subview.frame = renderingView.bounds
             }
@@ -337,6 +349,32 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
     private static func rectText(_ rect: CGRect) -> String {
         String(format: "%.0f,%.0f,%.0fx%.0f",
                rect.origin.x, rect.origin.y, rect.size.width, rect.size.height)
+    }
+
+    /// 描画用のビュー (外側) と内側のビューの状態を、記録用の
+    /// 文字列にする。拡大の経路の切り分けに使う材料で、外側の
+    /// フレーム、倍率 (contentScaleFactor)、画面 (ウィンドウ)
+    /// に入っているかどうか、内側の各ビューのクラス名と
+    /// フレームを含む。内側のフレームを外側の大きさで割った
+    /// 比が倍率と一致すれば、外側が画面に入る前に内側の
+    /// フレームが決まった経路で確定する。
+    private func renderingStateText() -> String {
+        guard let renderingView else { return "renderingView=nil" }
+        let scale = String(format: "%.2f", renderingView.contentScaleFactor)
+        let inWindow = renderingView.window != nil ? "yes" : "no"
+        return "frame=\(Self.rectText(renderingView.frame)) scale=\(scale)"
+            + " window=\(inWindow) subviews=[\(Self.subviewsText(renderingView))]"
+    }
+
+    /// 描画用のビューと内側のビューの状態を、診断の記録へ
+    /// 1行残す (元の画面から、再生の開始時などに呼ぶ)。
+    func logRenderingState(reason: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.disposed else { return }
+            PlaybackDiagnostics.shared.log(
+                "renderingState",
+                "reason=\(reason) \(self.renderingStateText())")
+        }
     }
 
     // MARK: - VLCPictureInPictureDrawable

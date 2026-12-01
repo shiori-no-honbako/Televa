@@ -5403,6 +5403,10 @@ final class PlayerViewController: UIViewController {
                         PlaybackDiagnostics.shared.log(
                             "firstTimeUpdate",
                             "position=\(PlaybackDiagnostics.secondsText(current)) length=\(PlaybackDiagnostics.secondsText(vlcLengthSeconds))")
+                        // 診断の記録: 再生の開始時点の描画用のビュー
+                        // と内側のビューの状態を残す (シーク後の
+                        // 合わせ直し直前の記録と比べるため)。
+                        vlcPiPDrawable?.logRenderingState(reason: "start")
                     }
                     vlcSawTimeUpdate = true
                 }
