@@ -371,6 +371,15 @@ final class PlayerViewController: UIViewController {
     private var vlcStartWatchdog: Timer?
     /// VLCKit 経路で、一度でも再生が始まったかどうか (見張りの判定用)。
     private var vlcDidStartPlaying = false
+    /// VLCKit 経路で、位置が読める時刻の更新が一度でも届いたかどうか。
+    /// 再生が始まった合図と合わせて「一度も始まっていない」ことの
+    /// 判定に使う (開始前に止まった場合の扱い)。
+    private var vlcSawTimeUpdate = false
+    /// VLCKit 経路で、開始に失敗した作り直しを既に試したかどうか。
+    /// 作り直しは1回まで (直らない状態で繰り返さないため)。
+    /// 新しい開始で戻すが、セッションの作り直しによる開始では
+    /// 引き継ぐ (作り直しの作り直しを繰り返さないため)。
+    private var vlcStartFailureRetried = false
     /// VLCKit の状態の知らせの受け口 (プレイヤーごとに作る)。
     /// delegate は弱い参照のため、画面側で保持する。受け口が送り主の
     /// プレイヤーを控えていて、知らせはそこで照合してから扱う。
@@ -3839,6 +3848,14 @@ final class PlayerViewController: UIViewController {
             keepAliveRecoveryAttempted = false
             keepAliveDeadNotified = false
         }
+#if canImport(VLCKit)
+        // 開始に失敗した作り直しを試した印も、新しい開始では戻す
+        // (セッションの作り直しによる開始では引き継ぐ。作り直しが
+        // 繰り返し起きないようにするため)。
+        if !isSessionRecovery {
+            vlcStartFailureRetried = false
+        }
+#endif
         // 端末内モードでは配信セッションを使わず、端末内の MP4 を
         // 再生する (入口を分ける。配信モードから同じ画面の中で
         // 切り替える作りにはしない)。
@@ -4494,6 +4511,7 @@ final class PlayerViewController: UIViewController {
         vlcStartWatchdog?.invalidate()
         vlcStartWatchdog = nil
         vlcDidStartPlaying = false
+        vlcSawTimeUpdate = false
         vlcSawError = false
         vlcSeekWatchTarget = nil
         vlcSeekWatchStartedAt = nil
@@ -5328,6 +5346,12 @@ final class PlayerViewController: UIViewController {
             updateStallRecovery(current: current)
 #if canImport(VLCKit)
             if vlcPlayer != nil {
+                // 位置が読める時刻の更新が届いた印 (開始前に
+                // 止まった場合に「一度も始まっていない」ことの
+                // 判定に使う。比べ方は開始位置の受け皿と同じ)。
+                if let vlcPlayer, vlcPlayer.time.intValue > 0 {
+                    vlcSawTimeUpdate = true
+                }
                 applyVLCStartPositionFallbackIfNeeded()
                 updateVLCSeekWatchdog(current: current)
             }
@@ -7709,6 +7733,31 @@ extension PlayerViewController {
         midStopNoticeWorkItem = nil
     }
 
+    /// 開始に失敗した VLC 再生を、位置を引き継いで作り直す
+    /// (再生が一度も始まっていないのに止まった場合の受け皿)。
+    /// 引き継ぐ位置は、再生が始まった合図での移動の優先順位と
+    /// 同じく、利用者が指定した移動先、開始位置の補正 (サーバーで
+    /// 確定した続き位置)、開始位置の控えの順で決める。セッションも
+    /// 作り直す (切れたセッションの作り直しと同じ扱い)。止めて
+    /// いた場合は、作り直した後も止めたままにする。
+    private func rebuildVLCPlaybackAfterStartFailure() {
+        let intentPlaying = playbackIntentPlaying
+        let position = pendingPreStartSeek ?? vlcPendingStartCorrection
+            ?? vlcPendingStartPosition ?? currentPosition()
+        pendingPreStartSeek = nil
+        // 古いセッション向けの合図は止める (新しい開始の締めで、
+        // 新しいセッション向けに仕掛け直される)。
+        stopKeepAlive()
+        sessionID = UUID().uuidString
+        // 前の失敗表示は消し、開始側の読み込み表示に任せる。
+        messageLabel.text = nil
+        startPlayback(at: position.isFinite ? position : 0, isSessionRecovery: true)
+        if !intentPlaying {
+            pauseEngine()
+            updatePlayPauseIcon()
+        }
+    }
+
     private func handleVLCStateChanged(_ newState: VLCMediaPlayerState) {
         // 小窓再生の窓側へ、再生の状態が変わったことを知らせ
         // 直す (窓側の表示が今の状態に追いつくように)。
@@ -7811,6 +7860,28 @@ extension PlayerViewController {
                             // は、切れたセッションとして作り直す。
                             self.rebuildDeadSession()
                         }
+                    }
+                }
+            } else if !vlcDidStartPlaying, !vlcSawTimeUpdate {
+                // 再生が一度も始まっていない止まりは、再生の終了
+                // ではなく開始の失敗として扱う。再生部品が、開く
+                // ときの確認 (末尾の分割ファイルを取りに行く動き)
+                // のまま再生を始めずに止まることがあり、その場合
+                // はどの分岐にも入らず、真っ黒なまま無言になって
+                // いた。再生部品を作り直して1回だけ自動でやり直す
+                // (止まった部品へ再生を押し直すと、壊れたままの
+                // 部品の使い回しになってしまうため)。
+                // 利用者が止めている間は、始まらないのが正常な
+                // ため対象にしない。
+                if playbackIntentPlaying, !didLeaveScreen {
+                    if !vlcStartFailureRetried {
+                        vlcStartFailureRetried = true
+                        rebuildVLCPlaybackAfterStartFailure()
+                    } else {
+                        // 作り直しても始まらなかった場合は、開始の
+                        // 失敗として知らせる (真っ黒のまま無言に
+                        // しない)。開始の見張りと同じ文面。
+                        messageLabel.text = "再生を開始できませんでした。"
                     }
                 }
             } else if currentPosition() >= effectiveDuration - 5 {
