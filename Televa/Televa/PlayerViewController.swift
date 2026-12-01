@@ -7742,7 +7742,7 @@ final class PlayerViewController: UIViewController {
             indicator.heightAnchor.constraint(equalToConstant: 92),
             indicator.centerYAnchor.constraint(equalTo: videoContainer.centerYAnchor),
             NSLayoutConstraint(item: indicator, attribute: .centerX, relatedBy: .equal,
-                               toItem: videoContainer, attribute: .width,
+                               toItem: videoContainer, attribute: .trailing,
                                multiplier: sideMultiplier, constant: 0),
             icon.centerXAnchor.constraint(equalTo: indicator.centerXAnchor),
             icon.topAnchor.constraint(equalTo: indicator.topAnchor, constant: 18),
