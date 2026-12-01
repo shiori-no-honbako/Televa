@@ -536,6 +536,12 @@ enum SettingsGroupedListForm {
             }
         }
         groups.removeAll { $0.isEmpty }
+        // 項目がすべて隠れているグループは、まとまりごと除く
+        // (分類一覧から開いた「このアプリの設定」で、アカウントの
+        // 画面へ移したログインのまとまりがこれに当たる)。項目本体は
+        // 積み重ねの中で潰れても、受け皿と境目の線だけが残ると、
+        // 線に挟まれた大きな空白になるため。
+        groups.removeAll { group in group.allSatisfy { $0.isHidden } }
 
         for child in children {
             stack.removeArrangedSubview(child)
@@ -557,18 +563,16 @@ enum SettingsGroupedListForm {
             isFirstBlock = false
             // グループの中身は地を持たない縦並び。項目どうしの間は
             // 線なしの空きだけにする (印は組み直し済みの判定用)。
+            // 間隔は積み重ね自体の間隔で空ける。固定の高さの余白
+            // ビューを項目の間に差し込むと、項目が隠れたときに
+            // 余白だけが残ってしまうため (積み重ねの間隔は、隠れた
+            // 項目の分は自動で詰まる)。
             let groupStack = UIStackView()
             groupStack.axis = .vertical
-            groupStack.spacing = 0
+            groupStack.spacing = 14
             groupStack.tag = settingsGroupSurfaceTag
             groupStack.translatesAutoresizingMaskIntoConstraints = false
-            for (index, item) in group.enumerated() {
-                if index > 0 {
-                    let spacer = UIView()
-                    spacer.translatesAutoresizingMaskIntoConstraints = false
-                    spacer.heightAnchor.constraint(equalToConstant: 14).isActive = true
-                    groupStack.addArrangedSubview(spacer)
-                }
+            for item in group {
                 groupStack.addArrangedSubview(item)
             }
             stack.addArrangedSubview(groupStack)
@@ -576,8 +580,9 @@ enum SettingsGroupedListForm {
     }
 
     /// 区切りの境目の線 (高さ 25px の帯の中央に 0.5px の線)。
-    /// 線の色は入力欄の枠と同じ fieldBorder。項目が隠れる出し分け
-    /// には関わらない (境目の線は常に出す)。
+    /// 線の色は入力欄の枠と同じ fieldBorder。線は、表示される
+    /// グループどうしの境目にだけ出す (項目がすべて隠れている
+    /// グループは apply の側で除かれるため、その境目の線も出ない)。
     private static func makeSeparatorBlock() -> UIView {
         let block = UIView()
         block.translatesAutoresizingMaskIntoConstraints = false
