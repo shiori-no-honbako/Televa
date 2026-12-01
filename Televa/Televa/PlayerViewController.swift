@@ -1209,9 +1209,16 @@ final class PlayerViewController: UIViewController {
     /// (開始位置の指定と、こちらの補正で一元化する)。
     private func applyStartPositionCorrection(_ target: Double) {
 #if canImport(VLCKit)
-        if vlcPlayer != nil, !vlcDidStartPlaying {
-            vlcPendingStartCorrection = target
-            return
+        if vlcPlayer != nil {
+            if !vlcDidStartPlaying {
+                vlcPendingStartCorrection = target
+                return
+            }
+            // 再生が始まっている場合は、その場で補正を効かせる。
+            // 仮の開始位置の控えが残っていると、位置が読めるように
+            // なった最初の更新で受け皿が効いて、仮の位置へ戻って
+            // しまうため、ここで破棄する (確定した位置が正)。
+            vlcPendingStartPosition = nil
         }
 #endif
         seek(to: target)
