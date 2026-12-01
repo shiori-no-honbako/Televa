@@ -5384,8 +5384,13 @@ final class PlayerViewController: UIViewController {
     private func applyCMAutoSkipIfNeeded(current: Double) {
         let previous = lastObservedPosition
         lastObservedPosition = current
+        // 時間軸がずれている間は、位置を信用できないため発動
+        // しない (書き戻しの関門と同じ物差し)。位置の見張り自体
+        // は続けるため、ずれが直った直後に「開始を跨いだ」と
+        // 誤って発動することはない。
         guard SettingsStore.shared.cmAutoSkip,
-              isCurrentlyPlaying(), !isScrubbing else { return }
+              isCurrentlyPlaying(), !isScrubbing,
+              !isTimelineUntrusted else { return }
         for section in program.cmSections {
             // 開始を跨いでいて、区間の中にいて、位置の進みが連続している
             // (シークの飛びではない) ときだけ発動する。0.5秒間隔のチェックで
@@ -5421,6 +5426,8 @@ final class PlayerViewController: UIViewController {
     /// 数値が次の開始位置を決める形で、事故が増えていく)。
     /// あわせて、開始位置の控えが残っている間 (開始位置への移動が
     /// まだ落ち着いていない間) の位置も書き戻さない。
+    /// 位置が既知の長さを超えている間も、あり得ない位置として
+    /// 書き戻さない (時間軸のずれの出方の一つ)。
     private var isPositionWriteBackAllowed: Bool {
 #if canImport(VLCKit)
         // 開始位置への移動が落ち着くまでは書き戻さない。
@@ -5432,6 +5439,18 @@ final class PlayerViewController: UIViewController {
         guard playerLength.isFinite, playerLength > 0 else { return true }
         let knownLength = recordedDurationSeconds
         guard knownLength > 0 else { return true }
+        // 位置が既知の長さを超えている間も、ずれている扱いに
+        // する。境目は長さの判定と同じ (既知の長さの 2% と 10 秒
+        // の大きい方) で、末尾付近のわずかな行き過ぎでは閉じない。
+        // 録画中の追いかけ再生では、画面を開いた時点の長さより
+        // 先へ進むのが正常なため、対象にしない。
+        if !recordingInProgress {
+            let position = currentPosition()
+            if position.isFinite,
+               position > knownLength + max(knownLength * 0.02, 10) {
+                return false
+            }
+        }
         // 見るのは「既知の長さより大きく短い」場合だけ。時間軸の
         // ずれでは、長さは開始位置の分 (数十秒から数百秒) だけ
         // 短くなる。一方、再生側の長さが既知の長さより長くなる
@@ -5442,6 +5461,24 @@ final class PlayerViewController: UIViewController {
         // 配信の分割ファイルの長さの合計と録画の長さの差は実測で
         // 1% 未満に収まるため、この境目で分けられる。
         return knownLength - playerLength <= max(knownLength * 0.02, 10)
+    }
+
+    /// 時間軸がずれている間かどうか。物差しは書き戻しの関門と
+    /// 共通 (関門が閉じている間が、ずれている間)。
+    /// ずれている間は、位置を信用できないため、シークの計算に
+    /// 再生部品の長さを使わず、位置を元に自動で動く処理
+    /// (CM 自動スキップ、ダイジェスト再生の自動移動) も止める。
+    private var isTimelineUntrusted: Bool { !isPositionWriteBackAllowed }
+
+    /// シークの計算に使う全体の長さ。ずれている間は、再生部品が
+    /// 返す長さではなく既知の録画の長さを使う (ずれた長さで目標を
+    /// 丸めたり割合を計算したりすると、ずれた時間軸の上でさらに
+    /// 遠くへ飛んでしまうため)。ずれていない間は従来どおり
+    /// effectiveDuration と同じ。
+    private var seekDurationSeconds: Double {
+        guard isTimelineUntrusted else { return effectiveDuration }
+        let known = recordedDurationSeconds
+        return known > 0 ? known : program.duration
     }
 
     /// 共通の視聴履歴への定期的な書き戻し。Web 版のリズムに合わせ、
@@ -6419,7 +6456,10 @@ final class PlayerViewController: UIViewController {
     /// 再生位置が見どころ区間の外にあれば、次の区間の開始へ飛ばす。
     /// 区間がもう無ければ、ダイジェスト再生を終える。
     private func applyDigestSkipIfNeeded(current: Double) {
-        guard digestPlaybackEnabled, !highlightSegments.isEmpty else { return }
+        // 時間軸がずれている間は、位置を元に自動で飛ばさない
+        // (CM 自動スキップと同じ扱い)。
+        guard digestPlaybackEnabled, !highlightSegments.isEmpty,
+              !isTimelineUntrusted else { return }
         let now = Date().timeIntervalSince1970
         guard now - lastDigestCheckAt >= 0.3 else { return }
         lastDigestCheckAt = now
