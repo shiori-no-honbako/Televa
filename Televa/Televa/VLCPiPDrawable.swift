@@ -406,12 +406,15 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
     }
 
     /// アプリが後ろへ行ったときに、小窓を自動で始めるかどうか。
-    /// 標準の再生部品の経路と同じく自動開始を有効にし、許可の
-    /// 判定は元の画面へ委ねる (音声のみの間は止める)。
+    /// 【切り分けのため一時的に無効化中】0.146 で録画を開くと
+    /// 落ちる症状の切り分けのため、従来どおり自動では始めない
+    /// 形に戻してある。許可の判定の受け口 (canAutoStartProvider)
+    /// は残してあり、戻すときは readOnMain 経由で受け口の結果を
+    /// 返す形に戻すこと。
     /// この受け口を用意しないと、再生部品側が自動開始ありと
     /// 解釈してしまうため、明示的に用意する。
     @objc func canStartPictureInPictureAutomaticallyFromInline() -> Bool {
-        readOnMain { self.canAutoStartProvider() }
+        false
     }
 
     // MARK: - VLCPictureInPictureMediaControlling
