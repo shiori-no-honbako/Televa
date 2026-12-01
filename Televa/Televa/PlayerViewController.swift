@@ -3812,6 +3812,13 @@ final class PlayerViewController: UIViewController {
         playbackDidStart = false
         seekDisplayTarget = nil
         seekDisplayDeadline = nil
+        // 新しい開始では、「開始後に利用者が自分で位置を動かした」
+        // 印も戻す。開始位置の受け皿と補正の判定は、この開始を
+        // 起点に見る。作り直しの開始 (画質の切り替え・追いかけ
+        // 再生の復帰・セッションの作り直し等) で前の再生での移動の
+        // 印が残っていると、作り直し先の開始位置へ移れなくなって
+        // しまうため。
+        userSeekedSinceStart = false
         // セッションの作り直しによる開始では、作り直しを試した印を
         // 引き継ぐ (作り直しが繰り返し起きないようにするため)。
         // それ以外の開始 (利用者の操作や画質の切り替えなど) では
