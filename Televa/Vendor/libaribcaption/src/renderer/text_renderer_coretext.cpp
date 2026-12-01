@@ -254,12 +254,14 @@ auto TextRendererCoreText::DrawChar(TextRenderContext& render_ctx, int target_x,
     }
 
     // Draw stroke border if required
+    // The glyph outline path is kept so the fill below can reuse it.
+    ScopedCFRef<CGPathRef> glyph_path;
     if (style & CharStyle::kCharStyleStroke && stroke_width > 0.0f) {
         CGAffineTransform path_matrix = CGAffineTransformMakeTranslation(origin.x, origin.y);
-        ScopedCFRef<CGPathRef> path(CTFontCreatePathForGlyph(ctfont, glyphs[0], &path_matrix));
+        glyph_path.reset(CTFontCreatePathForGlyph(ctfont, glyphs[0], &path_matrix));
         // Bitmap/color glyphs (e.g. Apple Color Emoji) have no outline path
-        if (path) {
-            CGContextAddPath(ctx.get(), path.get());
+        if (glyph_path) {
+            CGContextAddPath(ctx.get(), glyph_path.get());
 
             ScopedCFRef<CGColorRef> cg_stroke_color = RGBAToCGColor(stroke_color);
             CGContextSetStrokeColorWithColor(ctx.get(), cg_stroke_color.get());
@@ -273,7 +275,16 @@ auto TextRendererCoreText::DrawChar(TextRenderContext& render_ctx, int target_x,
     // Draw character (fill)
     ScopedCFRef<CGColorRef> cg_fill_color = RGBAToCGColor(color);
     CGContextSetFillColorWithColor(ctx.get(), cg_fill_color.get());
-    CTFontDrawGlyphs(ctfont, &glyphs[0], &origin, 1, ctx.get());
+    if (glyph_path) {
+        // Fill a stroked character through its outline path. Filling with
+        // CTFontDrawGlyphs right after the stroke pass leaves the fill only
+        // on the glyph's edge and the interior transparent, so the path
+        // (which the stroke pass just painted correctly) is filled instead.
+        CGContextAddPath(ctx.get(), glyph_path.get());
+        CGContextFillPath(ctx.get());
+    } else {
+        CTFontDrawGlyphs(ctfont, &glyphs[0], &origin, 1, ctx.get());
+    }
 
     CGContextRestoreGState(ctx.get());
 
