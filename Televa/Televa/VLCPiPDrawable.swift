@@ -200,9 +200,19 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
     /// 再生部品が描画用のビューを渡してくる。元の画面の映像の
     /// 枠の中へ、その大きさいっぱいで入れる。
     /// 再生部品側のスレッドから呼ばれることがあるため、実際の
-    /// 追加はメイン側で行う。
+    /// 追加はメイン側で行う。ただし、既にメイン上で呼ばれて
+    /// いるときは、その場で追加する。再生部品 (libVLC) は、
+    /// 描画用のビュー (外側) の中に表示用のビュー (内側) を
+    /// 足した直後に、その内側のフレームを決める。その計算は、
+    /// 外側のビューが画面 (ウィンドウ) に入っている前提の
+    /// 倍率 (contentScaleFactor) を使う。メイン上なのに非同期で
+    /// 追加を後回しにすると、外側が画面に入る前の状態で内側の
+    /// フレームが決まってしまい、数倍の大きさで固定されて
+    /// 拡大表示のまま残ることがある (libVLC の公開ソースで
+    /// 経路を確認済み。倍率がずれる点は実機の記録で切り分け中)。
+    /// そのため、メイン上で呼ばれたときは同期的に追加する。
     func addSubview(_ view: UIView) {
-        DispatchQueue.main.async { [weak self] in
+        let attach = { [weak self] in
             guard let self, !self.disposed, let hostView = self.hostView else { return }
             // 描画用のビューは、タッチの受け付けを止めて入れる。
             // このビューは再生部品 (libVLC) が用意するもので、
@@ -220,6 +230,11 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
             view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             hostView.addSubview(view)
             self.renderingView = view
+        }
+        if Thread.isMainThread {
+            attach()
+        } else {
+            DispatchQueue.main.async(execute: attach)
         }
     }
 
