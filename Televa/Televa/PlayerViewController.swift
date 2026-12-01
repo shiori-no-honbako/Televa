@@ -3256,7 +3256,10 @@ final class PlayerViewController: UIViewController {
             audioSkipForwardButton, audioNextEpisodeButton])
         transportRow.axis = .horizontal
         transportRow.alignment = .center
-        transportRow.spacing = 16
+        // 間隔は12にする。前後の話まで全部出すと、ボタンの幅の
+        // 合計 (276) と間隔 (12×4) で324になり、画面幅375ptから
+        // 左右の余白 (24×2) を引いた327の中に収まる。
+        transportRow.spacing = 12
         transportRow.translatesAutoresizingMaskIntoConstraints = false
 
         // 下段の補助の操作 (映像と音声の切り替え・再生速度)。
