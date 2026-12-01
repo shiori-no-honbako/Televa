@@ -4999,8 +4999,13 @@ final class PlayerViewController: UIViewController {
             // 送るのは、いまの位置と、まだ送れていない到達最大位置の
             // 大きい方。定期報告が失敗したあと巻き戻して離れても、
             // 到達した最大位置が失われないようにするため。
-            let reportTarget = max(current, maxUnreportedPosition)
-            if !isOfflineMode, current.isFinite, reportTarget > lastReportedPosition {
+            // ただし、書き戻してよい状態でないときは、いまの位置は
+            // 信用できないため対象から外し、定期報告で控えた到達
+            // 最大位置 (書き戻しの関門を通った値) だけを送る。
+            let reportTarget = isPositionWriteBackAllowed
+                ? max(current, maxUnreportedPosition)
+                : maxUnreportedPosition
+            if !isOfflineMode, reportTarget.isFinite, reportTarget > lastReportedPosition {
                 // 送れたときだけ「報告済みの位置」を進める。定期報告が
                 // 失敗していた場合も、ここで最後の位置が送り直される。
                 let videoID = program.id
@@ -5017,7 +5022,10 @@ final class PlayerViewController: UIViewController {
             }
             // 共通の視聴履歴にも最後の位置を書き戻す (Web 版が破棄時に
             // 履歴の位置を更新するのと同じ)。視聴状態への報告とは別系統。
-            if current.isFinite, WatchedHistorySync.isEnabled, !recordingInProgress {
+            // 書き戻してよい状態でないときは、いまの位置は保存しない
+            // (定期の書き戻しと同じ関門)。
+            if current.isFinite, WatchedHistorySync.isEnabled, !recordingInProgress,
+               isPositionWriteBackAllowed {
                 // まだ送られていない古い定期保存が、この最後の保存より
                 // 後から送られて上書きしないよう、世代を進めて無効にする。
                 historySyncEpoch += 1
@@ -5380,6 +5388,38 @@ final class PlayerViewController: UIViewController {
             videoID: record.videoID, position: current, updatedAt: Date())
     }
 
+    /// 位置を書き戻してよい状態かどうか。視聴履歴への書き戻しと、
+    /// 視聴状態への到達位置の報告の、共通の関門。
+    /// 再生部品が返す長さが既知の録画の長さと大きくずれている間は、
+    /// 再生部品の時間軸自体がずれている (開始位置への移動で原点が
+    /// 移る等) 可能性が高く、そのときの位置を書き戻すと、ずれた
+    /// 数値が保存されて次回の開始位置になってしまう (一度ずれた
+    /// 数値が次の開始位置を決める形で、事故が増えていく)。
+    /// あわせて、開始位置の控えが残っている間 (開始位置への移動が
+    /// まだ落ち着いていない間) の位置も書き戻さない。
+    private var isPositionWriteBackAllowed: Bool {
+#if canImport(VLCKit)
+        // 開始位置への移動が落ち着くまでは書き戻さない。
+        if vlcPlayer != nil, vlcPendingStartPosition != nil { return false }
+#endif
+        let playerLength = currentItemDurationSeconds
+        // 再生側の長さが定まらない間 (録画中の追いかけ再生など) は
+        // 物差しが無いため、従来どおり書き戻す。
+        guard playerLength.isFinite, playerLength > 0 else { return true }
+        let knownLength = recordedDurationSeconds
+        guard knownLength > 0 else { return true }
+        // 見るのは「既知の長さより大きく短い」場合だけ。時間軸の
+        // ずれでは、長さは開始位置の分 (数十秒から数百秒) だけ
+        // 短くなる。一方、再生側の長さが既知の長さより長くなる
+        // のは、追いかけ再生で録画が伸びた分が、画面を開いた
+        // 時点の番組情報の控えに反映されていない場合であり、
+        // 位置の物差しは絶対値のままなので書き戻してよい。
+        // 許す短さの境目は、既知の長さの 2% と 10 秒の大きい方。
+        // 配信の分割ファイルの長さの合計と録画の長さの差は実測で
+        // 1% 未満に収まるため、この境目で分けられる。
+        return knownLength - playerLength <= max(knownLength * 0.02, 10)
+    }
+
     /// 共通の視聴履歴への定期的な書き戻し。Web 版のリズムに合わせ、
     /// 再生中は10秒間隔で位置を更新する (登録は30秒後のタイマー側)。
     /// 30秒より前は、履歴に項目がある場合だけ更新し、無い場合は
@@ -5395,7 +5435,11 @@ final class PlayerViewController: UIViewController {
     /// 書き戻しを1回分動かす。動いている間は重ねて動かさない
     /// (次の間隔で、その時点の位置で送り直される)。
     /// lastHistorySyncAt は、動かした時点で進める。
+    /// 定期の書き戻し・登録・録画終了時の書き戻しはすべてここを
+    /// 通るため、書き戻しの関門 (isPositionWriteBackAllowed) は
+    /// ここに置く。
     private func runHistorySync(current: Double, registerIfNeeded: Bool) {
+        guard isPositionWriteBackAllowed else { return }
         guard !historySyncInFlight else { return }
         historySyncInFlight = true
         lastHistorySyncAt = Date().timeIntervalSince1970
@@ -5418,6 +5462,11 @@ final class PlayerViewController: UIViewController {
     /// (10秒以上進んだら最大5秒に1回、それ以外も20秒に1回は送る)。
     /// サーバーは到達した最大位置だけを残すので、戻し見をしても状態は後退しない。
     private func reportWatchedPositionIfNeeded(current: Double) {
+        // 書き戻してよい状態でないときは、到達した最大位置への
+        // 蓄えも含めて何もしない。ずれた位置を蓄えると、後の定期
+        // 報告や、画面を離れるときの最後の報告で送られてしまう
+        // ため (録画の長さを超える到達位置が残った実例がある)。
+        guard isPositionWriteBackAllowed else { return }
         // 到達した最大位置は、送れたかどうかによらず控えておく。
         // 報告が失敗したあと巻き戻すと、いまの位置だけでは最大位置が
         // 分からなくなり、二度と送られなくなってしまうため。
