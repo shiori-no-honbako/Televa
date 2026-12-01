@@ -343,6 +343,9 @@ class RippleSurfaceView: UIView {
 /// その項目の選択肢の一覧に切り替わる。選択肢には現在の選択へ
 /// チェック印が付き、選ぶか頭の戻る印で項目の一覧へ戻る。
 /// 選択肢の材料は、行が持つメニュー (UIMenu) の中身をそのまま使う。
+/// 項目の一部を「その他」のようなグループに括ることもでき、
+/// グループの行を押すと中身がその項目の一覧に切り替わり、
+/// 頭の戻る印で項目の一覧へ戻る。
 /// 置き場所 (通常画面では映像の下に固定、全画面では映像への重ね) と
 /// 中身は、使う側の画面が決める。ここは並びと見た目だけを持つ。
 final class PlayerSettingsPanelView: UIView {
@@ -358,6 +361,14 @@ final class PlayerSettingsPanelView: UIView {
         /// 行全体が次のパネルへ進む動作。右に現在の状態と進む印を出す
         /// (L字画面のクロップの調整パネルへの入口など)。
         case disclosure(text: String, handler: () -> Void)
+        /// 行全体がボタンの動作で、押したらその場で完結するもの
+        /// (音声のみへの切り替えなど)。右に状態の文を出せるが、
+        /// 次へ進むわけではないため進む印は付けない。
+        case button(text: String?, handler: () -> Void)
+        /// 行を押すと、パネルの中身がこの行の項目の一覧へ
+        /// 切り替わる (「その他」の括り)。頭は行の題名になり、
+        /// 戻る印で項目の一覧へ戻る。
+        case group(rows: [Row])
     }
 
     struct Row {
@@ -401,6 +412,9 @@ final class PlayerSettingsPanelView: UIView {
     private var rows: [Row] = []
     /// 選択肢を表示中の行。nil なら項目の一覧を出している。
     private var optionsRow: Row?
+    /// グループ (「その他」など) を表示中の行。nil なら
+    /// 1段目の項目の一覧を出している。
+    private var groupRow: Row?
     private(set) var rowCount = 0
 
     /// 中身の高さ (見出し + 行の合計)。置き場所側で高さを決めるために使う。
@@ -484,19 +498,41 @@ final class PlayerSettingsPanelView: UIView {
     }
 
     @objc private func backTapped() {
-        showList()
+        if optionsRow != nil {
+            // 選択肢からは、開いた元の側 (グループの中か
+            // 1段目か) へ戻る。
+            showParentList()
+        } else {
+            showList()
+        }
     }
 
     /// 行を丸ごと組み直す。開くときと、操作で状態が変わったときに呼ぶ。
-    /// 選択肢を表示中でも、項目の一覧へ戻してから組み直す。
+    /// グループを表示中なら、組み直した同じグループで出し直す
+    /// (グループの中の操作で組み直されても、1段目へ戻されない
+    /// ようにするため)。選択肢を表示中だった場合は、その親の
+    /// 一覧へ戻してから組み直す。
     func setRows(_ rows: [Row]) {
         self.rows = rows
+        if let groupRow,
+           let fresh = rows.first(where: { $0.key == groupRow.key }),
+           case .group = fresh.control {
+            showGroup(fresh)
+        } else {
+            showList()
+        }
+    }
+
+    /// 開き直したとき用に、表示を1段目へ戻しておく。
+    func resetNavigation() {
+        groupRow = nil
         optionsRow = nil
         showList()
     }
 
     /// 項目の一覧を出す (頭は「設定」に戻し、戻る印は隠す)。
     private func showList() {
+        groupRow = nil
         optionsRow = nil
         titleLabel.text = "設定"
         backButton.isHidden = true
@@ -506,6 +542,33 @@ final class PlayerSettingsPanelView: UIView {
                 stack.addArrangedSubview(
                     makeRowView(row, isLast: index == rows.count - 1))
             }
+        }
+    }
+
+    /// グループの項目の一覧を出す。頭はグループの題名になり、
+    /// 戻る印を出す。
+    private func showGroup(_ row: Row) {
+        guard case .group(let subRows) = row.control else { return }
+        groupRow = row
+        optionsRow = nil
+        titleLabel.text = row.title
+        backButton.isHidden = false
+        titleLeadingConstraint?.constant = 48
+        rebuildStack {
+            for (index, subRow) in subRows.enumerated() {
+                stack.addArrangedSubview(
+                    makeRowView(subRow, isLast: index == subRows.count - 1))
+            }
+        }
+    }
+
+    /// 選択肢から戻る先の一覧を出す (グループの中から開いた
+    /// 選択肢ならグループへ、それ以外は1段目へ)。
+    private func showParentList() {
+        if let groupRow {
+            showGroup(groupRow)
+        } else {
+            showList()
         }
     }
 
@@ -672,6 +735,57 @@ final class PlayerSettingsPanelView: UIView {
                 button.leadingAnchor.constraint(equalTo: container.leadingAnchor),
                 button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             ])
+        case .button(let text, let handler):
+            // 行全体を受ける透明なボタン。状態の文があるときは
+            // 右に置く (次へ進むわけではないため、進む印は付けない)。
+            if let text {
+                let stateLabel = UILabel()
+                stateLabel.text = text
+                stateLabel.font = .scaledSystemFont(ofSize: 12)
+                stateLabel.textColor = AppPalette.metaText
+                stateLabel.translatesAutoresizingMaskIntoConstraints = false
+                container.addSubview(stateLabel)
+                NSLayoutConstraint.activate([
+                    stateLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+                    stateLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                    stateLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 12),
+                ])
+            }
+            let button = UIButton(type: .system)
+            button.accessibilityLabel = row.title
+            button.addAction(UIAction { _ in handler() }, for: .touchUpInside)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.topAnchor.constraint(equalTo: container.topAnchor),
+                button.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                button.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            ])
+        case .group:
+            // 進む印を右に置き、行全体でグループの項目の一覧へ
+            // 進む (値の行と同じ形で、現在値は出さない)。
+            let chevron = UIImageView(image: UIImage(
+                systemName: "chevron.right",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
+            chevron.tintColor = AppPalette.metaText
+            chevron.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(chevron)
+            let button = UIButton(type: .system)
+            button.accessibilityLabel = row.title
+            button.addAction(UIAction { [weak self] _ in
+                self?.showGroup(row)
+            }, for: .touchUpInside)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(button)
+            NSLayoutConstraint.activate([
+                chevron.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+                chevron.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                button.topAnchor.constraint(equalTo: container.topAnchor),
+                button.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                button.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                button.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            ])
         }
         if !isLast {
             let divider = UIView()
@@ -729,13 +843,14 @@ final class PlayerSettingsPanelView: UIView {
         // 選択肢の動作は、行のボタンへそのまま持たせる (押せば
         // メニューで選んだときと同じ受け口が動く)。先に一覧へ
         // 戻す動作を足し、実行の順は「戻る → 選んだ動作」にする。
+        // 戻る先は、開いた元の側 (グループの中か1段目か)。
         let button = UIButton(type: .system)
         button.accessibilityLabel = action.title
         if action.state == .on {
             button.accessibilityTraits.insert(.selected)
         }
         button.addAction(UIAction { [weak self] _ in
-            self?.showList()
+            self?.showParentList()
         }, for: .touchUpInside)
         button.addAction(action, for: .touchUpInside)
         button.translatesAutoresizingMaskIntoConstraints = false

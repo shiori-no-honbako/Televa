@@ -2771,6 +2771,9 @@ final class LiveHLSPlayerViewController: UIViewController {
             return
         }
         settingsPanelOpen = true
+        // 開くときは、グループや選択肢の表示は1段目へ戻してから
+        // 組み直す (閉じたときの表示のまま開かないように)。
+        settingsPanel.resetNavigation()
         refreshSettingsPanelRows()
         settingsPanel.isHidden = false
         applySettingsPanelPlacement()
