@@ -5523,14 +5523,17 @@ final class PlayerViewController: UIViewController {
         // 位置が既知の長さを超えている間も、ずれている扱いに
         // する。境目は長さの判定と同じ (既知の長さの 2% と 10 秒
         // の大きい方) で、末尾付近のわずかな行き過ぎでは閉じない。
-        // 録画中の追いかけ再生では、画面を開いた時点の長さより
-        // 先へ進むのが正常なため、対象にしない。
-        if !recordingInProgress {
-            let position = currentPosition()
-            if position.isFinite,
-               position > knownLength + max(knownLength * 0.02, 10) {
-                return false
-            }
+        // あわせて、再生側の長さも超えていることを条件にする。
+        // 追いかけ再生では、画面を開いた時点の既知の長さより先へ
+        // 進むのが正常だが、その場合は再生側の長さも一緒に伸びて
+        // いて位置はその内側にあるため、誤って閉じることはない
+        // (録画が終わった後も、既知の長さは開いた時点の控えの
+        // ままなので、この条件が無いと誤って閉じてしまう)。
+        let position = currentPosition()
+        if position.isFinite,
+           position > knownLength + max(knownLength * 0.02, 10),
+           position > playerLength + max(playerLength * 0.02, 10) {
+            return false
         }
         // 見るのは「既知の長さより大きく短い」場合だけ。時間軸の
         // ずれでは、長さは開始位置の分 (数十秒から数百秒) だけ
