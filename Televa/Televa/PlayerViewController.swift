@@ -855,14 +855,20 @@ final class PlayerViewController: UIViewController {
     /// パネルの中身の縦並び (上げた形での置き場所の計算で、
     /// 高さを測るために持つ)。
     private let audioPanelStack = UIStackView()
-    /// 番組情報とシークバーの間の空き。上げた形のときだけ
-    /// 広げて、操作のまとまりを下へ寄せる。
+    /// 番組情報とシークバーの間の空き。広げて、操作のまとまりを
+    /// 下へ寄せる (置き場所の決め方は updateAudioPanelSpacers)。
     private let audioInfoSpacer = UIView()
     private var audioInfoSpacerHeight: NSLayoutConstraint?
-    /// 操作の並びと下段のボタンの間の空き。上げた形のとき
-    /// だけ広げて、下段をパネルの下端近くに置く。
+    /// シークバーと操作の並びの間の空き。並びの画面上の高さを
+    /// 物差しに合わせるために広げる。
+    private let audioTransportSpacer = UIView()
+    private var audioTransportSpacerHeight: NSLayoutConstraint?
+    /// 操作の並びと下段のボタンの間の空き。残りの空きをここへ
+    /// 入れて、下段をパネルの下端近くに置く。
     private let audioBottomSpacer = UIView()
     private var audioBottomSpacerHeight: NSLayoutConstraint?
+    /// 操作の並びの入れ物 (置き場所の計算で、位置を測るために持つ)。
+    private let audioTransportContainer = UIView()
     /// 音声モードのパネルの用意が済んでいるかどうか
     /// (用意はパネルを初めて開くときにだけ行う)。
     private var audioPanelBuilt = false
@@ -3339,7 +3345,7 @@ final class PlayerViewController: UIViewController {
         // 並びは常に5つの枠で組むため中身の幅は変わらず、
         // 再生ボタンは常に入れ物の真ん中 (= パネルの真ん中)
         // に来る。
-        let transportContainer = UIView()
+        let transportContainer = audioTransportContainer
         transportContainer.translatesAutoresizingMaskIntoConstraints = false
         transportContainer.addSubview(transportRow)
         NSLayoutConstraint.activate([
@@ -3366,22 +3372,24 @@ final class PlayerViewController: UIViewController {
         bottomRow.spacing = 12
         bottomRow.translatesAutoresizingMaskIntoConstraints = false
 
-        // 上げた形で操作のまとまりを下へ寄せるための空き
-        // (高さは updateAudioPanelSpacers で決める。通常は0)。
-        for spacer in [audioInfoSpacer, audioBottomSpacer] {
+        // 操作のまとまりを下へ寄せるための空き (高さは
+        // updateAudioPanelSpacers で決める。通常は0)。
+        for spacer in [audioInfoSpacer, audioTransportSpacer, audioBottomSpacer] {
             spacer.isUserInteractionEnabled = false
             spacer.translatesAutoresizingMaskIntoConstraints = false
         }
         audioInfoSpacerHeight = audioInfoSpacer.heightAnchor.constraint(equalToConstant: 0)
         audioInfoSpacerHeight?.isActive = true
+        audioTransportSpacerHeight = audioTransportSpacer.heightAnchor.constraint(equalToConstant: 0)
+        audioTransportSpacerHeight?.isActive = true
         audioBottomSpacerHeight = audioBottomSpacer.heightAnchor.constraint(equalToConstant: 0)
         audioBottomSpacerHeight?.isActive = true
 
         // 中身の縦並び。間隔は、以前の全面の画面の並びと同じにする。
         let stack = audioPanelStack
         for arranged in [audioThumbnailBox, audioTitleLabel, audioMetaLabel,
-                         audioInfoSpacer, seekBox, transportContainer,
-                         audioBottomSpacer, bottomRow] {
+                         audioInfoSpacer, seekBox, audioTransportSpacer,
+                         transportContainer, audioBottomSpacer, bottomRow] {
             stack.addArrangedSubview(arranged)
         }
         stack.axis = .vertical
@@ -3493,18 +3501,24 @@ final class PlayerViewController: UIViewController {
     }
 
     /// パネルの中身の空きの決め直し (配置のたびに呼ばれる)。
-    /// 上げた形・下げた形のどちらでも、番組情報とシークバーの
-    /// 間に空きを入れ、シークバーが画面の6割ほどの高さに来る
-    /// ようにして、残りの空きは操作の並びの下に入れ、下段の
-    /// ボタンをパネルの下端近くに置く (YouTube の外出先の
-    /// 置き方)。両方の形で同じ物差し (画面上の位置) を使う
-    /// ため、形を切り替えても操作のまとまりの画面上の位置は
-    /// 動かない。全画面・小さい窓の間は空きを入れない。
-    /// 中身が収まりきらないときも入れない (その場合は
-    /// 今までどおりスクロールで届かせる)。
+    /// 上げた形・下げた形のどちらでも、空きを3か所 (番組情報と
+    /// シークバーの間、シークバーと操作の並びの間、操作の並び
+    /// の下) へ配り、操作のまとまりの画面上の高さを YouTube の
+    /// 外出先の物差しに合わせる。物差しは、利用者の画面写真
+    /// から測った画面の高さに対する割合で、シークバーの位置が
+    /// 約63%、操作の並びの中央が約76.5%、下段のボタンが約90%。
+    /// シークバーは入れ物の上端を画面の61.5%に置くことで、
+    /// 中のスライダーが約63%に来る。操作の並びは中央の位置で
+    /// 合わせる。下段は、残りの空きを全部下に入れてパネルの
+    /// 下端近くに置くことで、約90%に来る。両方の形で同じ
+    /// 物差し (画面上の位置) を使うため、形を切り替えても
+    /// 操作のまとまりの画面上の位置は動かない。全画面・小さい
+    /// 窓の間は空きを入れない。中身が収まりきらないときも
+    /// 入れない (その場合は今までどおりスクロールで届かせる)。
     private func updateAudioPanelSpacers() {
         guard audioPanelBuilt,
               let infoHeight = audioInfoSpacerHeight,
+              let transportHeight = audioTransportSpacerHeight,
               let bottomHeight = audioBottomSpacerHeight else { return }
         let panelShown = audioPanelOpen
             && !isFullscreen && !miniPlayerIsMiniAppearance
@@ -3512,6 +3526,7 @@ final class PlayerViewController: UIViewController {
               audioPanelStack.bounds.width > 0,
               audioPanelHeaderView.bounds.height > 0 else {
             if infoHeight.constant != 0 { infoHeight.constant = 0 }
+            if transportHeight.constant != 0 { transportHeight.constant = 0 }
             if bottomHeight.constant != 0 { bottomHeight.constant = 0 }
             return
         }
@@ -3526,7 +3541,8 @@ final class PlayerViewController: UIViewController {
         let fitted = audioPanelStack.systemLayoutSizeFitting(
             CGSize(width: audioPanelStack.bounds.width,
                    height: UIView.layoutFittingCompressedSize.height))
-        let natural = fitted.height - infoHeight.constant - bottomHeight.constant
+        let natural = fitted.height - infoHeight.constant
+            - transportHeight.constant - bottomHeight.constant
         // 中身が使える高さ (上下の余白 8 + 20 を引く)。
         let available = scrollHeight
             - audioContentView.safeAreaInsets.top
@@ -3534,18 +3550,37 @@ final class PlayerViewController: UIViewController {
         let extra = available - natural
         guard extra > 0.5 else {
             if infoHeight.constant != 0 { infoHeight.constant = 0 }
+            if transportHeight.constant != 0 { transportHeight.constant = 0 }
             if bottomHeight.constant != 0 { bottomHeight.constant = 0 }
             return
         }
-        // シークバーの上端が、画面の6割ほどの高さに来るよう
-        // 間の空きを決める。届かない・行き過ぎる場合は、
-        // 入れられる範囲に収める。
+        // シークバーの入れ物の上端が、画面の61.5%ほどの高さに
+        // 来るよう、番組情報との間の空きを決める。届かない・
+        // 行き過ぎる場合は、入れられる範囲に収める。
         let seekTop = audioSeekBox.convert(audioSeekBox.bounds, to: audioPanel).minY
-        let seekTarget = view.bounds.height * 0.6 - panelTop
+        let seekTarget = view.bounds.height * 0.615 - panelTop
         let infoTarget = min(max(infoHeight.constant + seekTarget - seekTop, 0), extra)
-        let bottomTarget = extra - infoTarget
+        // 操作の並びの中央が、画面の76.5%ほどの高さに来るよう、
+        // シークバーとの間の空きを決める。今の並びの位置は
+        // 配置済みの状態で測り、この呼び出しで決める情報側の
+        // 空きの増減も見込んで計算する (並びは情報側の空きの
+        // 分だけ一緒に動くため)。
+        let transportRect = audioTransportContainer.convert(
+            audioTransportContainer.bounds, to: audioPanel)
+        let transportCenterTarget = view.bounds.height * 0.765 - panelTop
+        let transportDelta = (infoTarget - infoHeight.constant)
+            + (transportCenterTarget - transportRect.midY)
+        let transportTarget = min(
+            max(transportHeight.constant + transportDelta, 0),
+            extra - infoTarget)
+        // 残りは全部、操作の並びの下へ入れる (下段のボタンを
+        // パネルの下端近くに置く)。
+        let bottomTarget = extra - infoTarget - transportTarget
         if abs(infoHeight.constant - infoTarget) > 0.5 {
             infoHeight.constant = infoTarget
+        }
+        if abs(transportHeight.constant - transportTarget) > 0.5 {
+            transportHeight.constant = transportTarget
         }
         if abs(bottomHeight.constant - bottomTarget) > 0.5 {
             bottomHeight.constant = bottomTarget
