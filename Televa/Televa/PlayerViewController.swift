@@ -4524,7 +4524,10 @@ final class PlayerViewController: UIViewController {
         // もここで用意する。
         let pipDrawable = VLCPiPDrawable(hostView: surfaceView)
         pipDrawable.timeProvider = { [weak self] in self?.currentPosition() ?? 0 }
-        pipDrawable.durationProvider = { [weak self] in self?.effectiveDuration ?? 0 }
+        // 長さの渡し先 (窓側の移動の計算と長さ表示) も、シークの
+        // 物差しに合わせる (時間軸がずれている間は既知の録画の
+        // 長さになる。ずれていない間は従来どおり)。
+        pipDrawable.durationProvider = { [weak self] in self?.seekDurationSeconds ?? 0 }
         pipDrawable.playingProvider = { [weak self] in self?.isCurrentlyPlaying() ?? false }
         pipDrawable.seekableProvider = { [weak self] in self?.vlcPlayer?.isSeekable ?? false }
         pipDrawable.playAction = { [weak self] in
@@ -4760,8 +4763,21 @@ final class PlayerViewController: UIViewController {
     /// 場合を含む) は、今までどおり番組の長さを使った割合で指定
     /// する (時刻での指定は、長さの定まらない流れでは黙って
     /// 失敗するため)。
+    /// 時間軸がずれている間は、再生部品の長さ自体を信用できない
+    /// ため、時刻での指定 (再生部品の長さで目標が丸まる) は使わず、
+    /// 既知の録画の長さを物差しにした割合で指定する。ずれた長さで
+    /// 目標を丸めると、ずれた時間軸の末尾へ飛んでしまうため。
     private func vlcSeek(to seconds: Double) {
         guard let vlcPlayer else { return }
+        if isTimelineUntrusted {
+            let denom = seekDurationSeconds
+            guard denom > 0 else { return }
+            let clamped = max(0, min(seconds, denom))
+            // VLCKit 4 では位置の型が Double (3系は Float)。
+            vlcPlayer.position = clamped / denom
+            armVLCSeekWatch(target: clamped)
+            return
+        }
         let length = vlcLengthSeconds
         if length.isFinite, length > 0 {
             let clamped = max(0, min(seconds, length))
@@ -7004,7 +7020,10 @@ final class PlayerViewController: UIViewController {
         if isUserInitiated {
             userSeekedSinceStart = true
         }
-        let clamped = max(0, min(seconds, effectiveDuration))
+        // 目標の丸めは、シークの物差し (seekDurationSeconds) で
+        // 行う。時間軸がずれている間は既知の録画の長さが物差しに
+        // なるため、ずれた長さの末尾に丸められることはない。
+        let clamped = max(0, min(seconds, seekDurationSeconds))
         // 再生が始まる前の移動は、再生部品へ送っても届かず捨てられて
         // しまうため、移動先を控えておく。再生が始まったときに反映し、
         // 開始位置の復元 (受け皿・補正) より優先する。
@@ -7100,7 +7119,9 @@ final class PlayerViewController: UIViewController {
     }
 
     @objc private func scrubChanged() {
-        let target = Double(seekSlider.value) * effectiveDuration
+        // バーの割合から目標を出す計算も、シークの物差しを使う
+        // (時間軸がずれている間は既知の録画の長さが物差し)。
+        let target = Double(seekSlider.value) * seekDurationSeconds
         timeCurrentText = TimeFormat.hms(target)
         refreshTimeDisplay()
         updateSeekPreview(target: target)
@@ -7110,7 +7131,7 @@ final class PlayerViewController: UIViewController {
         isScrubbing = false
         updateExcitementStripVisibility()
         seekPreviewView.isHidden = true
-        let target = Double(seekSlider.value) * effectiveDuration
+        let target = Double(seekSlider.value) * seekDurationSeconds
         seek(to: target)
         if wasPlayingBeforeScrub {
             playAtCurrentRate()
