@@ -683,6 +683,19 @@ final class PlayerViewController: UIViewController {
     private let playPauseButton = RippleButton()
     /// 映像のダブルタップ (左半分で戻し、右半分で送りのシーク)。
     private let videoDoubleTapGesture = UITapGestureRecognizer()
+    /// 映像の長押し (再生中だけ、押している間は2倍速にする。
+    /// YouTube と同じ形)。
+    private let videoLongPressGesture = UILongPressGestureRecognizer()
+    /// 長押しの2倍速が効いている間は true。離したら長押し前の
+    /// 速度 (保存値) へ戻す。一時的な速度なので、保存値そのものは
+    /// 書き換えない。
+    private var holdSpeedActive = false
+    /// 長押しを始めた時点の保存速度 (戻す先の控え)。
+    private var rateBeforeHold: Double?
+    /// 「2倍速」の表示 (映像の上部中央に出す小さな囲み。
+    /// 操作は受けない)。
+    private let holdSpeedIndicator = UIView()
+    private let holdSpeedLabel = UILabel()
     /// ダブルタップシークの量の表示 (タップした側に出して、
     /// 短時間で消える。操作は受けない)。
     private let seekIndicatorBackView = UIView()
@@ -1475,6 +1488,8 @@ final class PlayerViewController: UIViewController {
         navigationController?.setNavigationBarHidden(false, animated: animated)
         hideTimer?.invalidate()
         hideTimer = nil
+        // 長押しの2倍速のまま離れないよう、速度を戻しておく。
+        endHoldSpeed()
         // 速度のカードを開いたまま離れる場合は、閉じておく。
         if rateCardVisible {
             rateCardVisible = false
@@ -1580,8 +1595,18 @@ final class PlayerViewController: UIViewController {
         videoDoubleTapGesture.numberOfTapsRequired = 2
         videoDoubleTapGesture.delegate = self
         surfaceView.addGestureRecognizer(videoDoubleTapGesture)
+        // 長押しは、再生中だけ押している間は2倍速にする
+        // (YouTube と同じ形。判定は gestureRecognizerShouldBegin)。
+        videoLongPressGesture.addTarget(self, action: #selector(handleVideoLongPress(_:)))
+        videoLongPressGesture.minimumPressDuration = 0.3
+        videoLongPressGesture.delegate = self
+        surfaceView.addGestureRecognizer(videoLongPressGesture)
         let tap = UITapGestureRecognizer(target: self, action: #selector(toggleControls))
         tap.require(toFail: videoDoubleTapGesture)
+        // 長押しが成立した押しでは、1回タップの出し入れが
+        // 発動しないよう、長押しの失敗も待つ (短い押しでは
+        // 指を離した時点で長押しが失敗になるため、待ちは増えない)。
+        tap.require(toFail: videoLongPressGesture)
         surfaceView.addGestureRecognizer(tap)
         // ダブルタップシークの量の表示を用意する (映像の上・操作帯の
         // 下。左右それぞれ、映像の半分の中央に出す)。
@@ -1589,6 +1614,8 @@ final class PlayerViewController: UIViewController {
                            symbolName: "gobackward", sideMultiplier: 0.25)
         buildSeekIndicator(seekIndicatorForwardView, label: seekIndicatorForwardLabel,
                            symbolName: "goforward", sideMultiplier: 0.75)
+        // 長押しの2倍速の表示を用意する (映像の上部中央)。
+        buildHoldSpeedIndicator()
         // 全画面のスワイプ (上へ引くと全画面、全画面で下へ引くと戻る)。
         fullscreenSwipePan.addTarget(self, action: #selector(handleFullscreenSwipe(_:)))
         fullscreenSwipePan.delegate = self
@@ -2768,6 +2795,21 @@ final class PlayerViewController: UIViewController {
     /// (次回も同じ速度で始まる。Web 版 (改造) の効き方と同じ)。
     private func setPlaybackRate(_ rate: Double) {
         SettingsStore.shared.playbackRate = rate
+        applyRateToEngines(rate)
+        scheduleHideControls()
+        // 設定パネルを開いていれば、値の表示も追いつかせる。
+        refreshSettingsPanelRows()
+        // 音声モードの画面の速度の表示も追いつかせる。
+        if audioOnly {
+            refreshAudioModeInfo()
+        }
+    }
+
+    /// 速度を再生の仕組みへ効かせる (保存はしない)。長押しの
+    /// 2倍速のような一時的な速度はこちらを使う。止まっている
+    /// 仕組みには効かせない (再開時は playAtCurrentRate が
+    /// 保存値に合わせる)。
+    private func applyRateToEngines(_ rate: Double) {
 #if canImport(VLCKit)
         if let vlcPlayer, vlcPlayer.isPlaying {
             vlcPlayer.rate = Float(rate)
@@ -2777,13 +2819,6 @@ final class PlayerViewController: UIViewController {
             player.rate = Float(rate)
         }
         updateNowPlaying()
-        scheduleHideControls()
-        // 設定パネルを開いていれば、値の表示も追いつかせる。
-        refreshSettingsPanelRows()
-        // 音声モードの画面の速度の表示も追いつかせる。
-        if audioOnly {
-            refreshAudioModeInfo()
-        }
     }
 
     // MARK: - 再生速度のカード
@@ -3297,6 +3332,9 @@ final class PlayerViewController: UIViewController {
 
     /// 再生を止める (再生の仕組みによらない)。
     private func pauseEngine() {
+        // 止めるなら、長押しの2倍速も終える (表示と状態の片付け
+        // だけ。速度は保存値が正で、再開時に合わせ直される)。
+        cancelHoldSpeed()
         playbackIntentPlaying = false
 #if canImport(VLCKit)
         // 利用者が止めたら、移動後の自動再開の印は消す
@@ -7741,6 +7779,97 @@ final class PlayerViewController: UIViewController {
         }
     }
 
+    /// 「2倍速」の表示を用意する (映像の上部中央の小さな囲み。
+    /// 左上の「⌄」と右上の時計の間に出すため、どちらにも重ならない)。
+    private func buildHoldSpeedIndicator() {
+        holdSpeedIndicator.backgroundColor = UIColor.black.withAlphaComponent(0.55)
+        holdSpeedIndicator.layer.cornerRadius = 14
+        holdSpeedIndicator.alpha = 0
+        holdSpeedIndicator.isUserInteractionEnabled = false
+        holdSpeedIndicator.translatesAutoresizingMaskIntoConstraints = false
+        holdSpeedLabel.text = "2倍速"
+        holdSpeedLabel.textColor = .white
+        holdSpeedLabel.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+        holdSpeedLabel.translatesAutoresizingMaskIntoConstraints = false
+        holdSpeedIndicator.addSubview(holdSpeedLabel)
+        videoContainer.addSubview(holdSpeedIndicator)
+        NSLayoutConstraint.activate([
+            holdSpeedIndicator.topAnchor.constraint(
+                equalTo: videoContainer.topAnchor, constant: 12),
+            holdSpeedIndicator.centerXAnchor.constraint(
+                equalTo: videoContainer.centerXAnchor),
+            holdSpeedLabel.leadingAnchor.constraint(
+                equalTo: holdSpeedIndicator.leadingAnchor, constant: 12),
+            holdSpeedLabel.trailingAnchor.constraint(
+                equalTo: holdSpeedIndicator.trailingAnchor, constant: -12),
+            holdSpeedLabel.topAnchor.constraint(
+                equalTo: holdSpeedIndicator.topAnchor, constant: 6),
+            holdSpeedLabel.bottomAnchor.constraint(
+                equalTo: holdSpeedIndicator.bottomAnchor, constant: -6),
+        ])
+    }
+
+    private func setHoldSpeedIndicatorVisible(_ visible: Bool) {
+        UIView.animate(withDuration: 0.15) {
+            self.holdSpeedIndicator.alpha = visible ? 1 : 0
+        }
+    }
+
+    /// 小窓再生 (PiP) の最中かどうか (経路ごとに見て合わせる)。
+    private var isAnyPiPActive: Bool {
+        if pipController?.isPictureInPictureActive == true { return true }
+#if canImport(VLCKit)
+        if vlcPiPDrawable?.isActive == true { return true }
+#endif
+        return false
+    }
+
+    /// 映像の長押し。再生中だけ、押している間は2倍速にし、
+    /// 離したら長押し前の速度へ戻す (YouTube と同じ形)。
+    /// 一時的な速度なので、保存値は書き換えない。受けるか
+    /// どうかの判定は gestureRecognizerShouldBegin で行う。
+    @objc private func handleVideoLongPress(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            beginHoldSpeed()
+        case .ended, .cancelled, .failed:
+            endHoldSpeed()
+        default:
+            break
+        }
+    }
+
+    private func beginHoldSpeed() {
+        guard !holdSpeedActive, isCurrentlyPlaying() else { return }
+        let savedRate = SettingsStore.shared.playbackRate
+        // すでに2倍以上なら、押しても速度を下げない。
+        guard savedRate < 2.0 else { return }
+        rateBeforeHold = savedRate
+        holdSpeedActive = true
+        applyRateToEngines(2.0)
+        setHoldSpeedIndicatorVisible(true)
+    }
+
+    /// 長押しの2倍速を終える。長押し前の速度へ戻し、表示を消す。
+    private func endHoldSpeed() {
+        guard holdSpeedActive else { return }
+        holdSpeedActive = false
+        setHoldSpeedIndicatorVisible(false)
+        let restoreRate = rateBeforeHold ?? SettingsStore.shared.playbackRate
+        rateBeforeHold = nil
+        applyRateToEngines(restoreRate)
+    }
+
+    /// 2倍速の状態だけを片付ける (再生が止まったときなど、
+    /// 速度を効かせ直す意味が無い場面用。速度は保存値が正で、
+    /// 再開時は playAtCurrentRate が合わせる)。
+    private func cancelHoldSpeed() {
+        guard holdSpeedActive else { return }
+        holdSpeedActive = false
+        rateBeforeHold = nil
+        setHoldSpeedIndicatorVisible(false)
+    }
+
     /// 設定「スキップ送り / 戻し」の秒数だけ戻る。ボタンは無く、
     /// ロック画面などのリモート操作と、音声モードの画面の
     /// ボタンから呼ばれる。
@@ -9144,6 +9273,26 @@ extension PlayerViewController: UIGestureRecognizerDelegate {
             // 小さい窓の間は、入れ物側のダブルタップ (大きさの
             // 切り替え) が担うため、こちらは受けない。
             return !miniPlayerIsMiniAppearance
+        }
+        if gestureRecognizer === videoLongPressGesture {
+            // 長押しの2倍速は、再生中だけ受ける。一時停止中・
+            // 小さい窓の間・音声モードの間・小窓再生 (PiP) の
+            // 間は対象外。すでに2倍以上のときは、押しても
+            // 下げないため受けない。全画面のスワイプが始まって
+            // いる指も受けない (引く動きの途中では発動させない)。
+            guard hasActiveEngine, isCurrentlyPlaying(),
+                  !miniPlayerIsMiniAppearance, !audioOnly,
+                  !isAnyPiPActive,
+                  SettingsStore.shared.playbackRate < 2.0,
+                  fullscreenSwipePan.state != .began,
+                  fullscreenSwipePan.state != .changed
+            else { return false }
+            return true
+        }
+        if gestureRecognizer === fullscreenSwipePan, holdSpeedActive {
+            // 長押しの2倍速が効いている指では、全画面の
+            // スワイプを始めない (その指は2倍速が使っている)。
+            return false
         }
         guard gestureRecognizer === fullscreenSwipePan else { return true }
         let velocity = fullscreenSwipePan.velocity(in: view)
