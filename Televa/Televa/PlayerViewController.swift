@@ -6883,66 +6883,90 @@ final class PlayerViewController: UIViewController {
     /// 状態の持ち方は今までと変えない。最下部はプレイヤーの再起動。
     private func buildSettingsPanelRows() -> [PlayerSettingsPanelView.Row] {
         let store = SettingsStore.shared
-        let rows: [PlayerSettingsPanelView.Row] = [
-            .init(key: "quality", title: "画質", control: .value(
+        let qualityRow = PlayerSettingsPanelView.Row(
+            key: "quality", title: "画質", control: .value(
                 text: SettingsStore.qualityDisplayName(
                     quality, dataSaverMode: store.dataSaverMode(media: .video, profile: profile)),
-                menu: makeQualityMenu())),
-            .init(key: "profile", title: "モバイル回線向け画質", control: .toggle(
+                menu: makeQualityMenu()))
+        let profileRow = PlayerSettingsPanelView.Row(
+            key: "profile", title: "モバイル回線向け画質", control: .toggle(
                 isOn: profile == .cellular,
                 onChange: { [weak self] on in
                     guard let self, on != (self.profile == .cellular) else { return }
                     self.toggleProfile()
                     self.refreshSettingsPanelRows()
-                })),
-            .init(key: "rate", title: "再生速度", control: .disclosure(
+                }))
+        let rateRow = PlayerSettingsPanelView.Row(
+            key: "rate", title: "再生速度", control: .disclosure(
                 text: SettingsStore.playbackRateText(store.playbackRate),
-                handler: { [weak self] in self?.openPlaybackRateCard() })),
-            .init(key: "audioOnly", title: "音声のみ再生", control: .toggle(
-                isOn: audioOnly,
-                onChange: { [weak self] on in
-                    guard let self, on != self.audioOnly else { return }
-                    self.toggleAudioOnly()
-                    self.refreshSettingsPanelRows()
-                })),
-            .init(key: "repeat", title: "リピート再生", control: .toggle(
+                handler: { [weak self] in self?.openPlaybackRateCard() }))
+        // 音声のみはトグルではなくボタン。押すと設定パネルを
+        // 閉じて、音声モードのパネルがサムネイルの形 (パネルが
+        // 上まで出た状態) で開く。戻る操作はパネル側の切り替えと
+        // 閉じる操作が担う。
+        let audioOnlyRow = PlayerSettingsPanelView.Row(
+            key: "audioOnly", title: "音声のみ再生", control: .button(
+                text: nil,
+                handler: { [weak self] in
+                    guard let self else { return }
+                    self.closeSettingsPanel()
+                    self.openAudioPanel()
+                }))
+        let repeatRow = PlayerSettingsPanelView.Row(
+            key: "repeat", title: "リピート再生", control: .toggle(
                 isOn: store.repeatPlayback,
                 onChange: { on in
                     SettingsStore.shared.repeatPlayback = on
-                })),
-            .init(key: "comments", title: "実況コメント表示", control: .toggle(
+                }))
+        let commentsRow = PlayerSettingsPanelView.Row(
+            key: "comments", title: "実況コメント表示", control: .toggle(
                 isOn: store.showComments,
                 onChange: { [weak self] on in
                     guard let self, on != SettingsStore.shared.showComments else { return }
                     self.toggleComments()
-                })),
-            .init(key: "captions", title: "字幕表示", control: .toggle(
+                }))
+        let captionsRow = PlayerSettingsPanelView.Row(
+            key: "captions", title: "字幕表示", control: .toggle(
                 isOn: store.showCaptions,
                 onChange: { [weak self] on in
                     guard let self, on != SettingsStore.shared.showCaptions else { return }
                     self.toggleCaptions()
-                })),
-            .init(key: "sleepTimer", title: "おやすみタイマー", control: .value(
+                }))
+        let sleepTimerRow = PlayerSettingsPanelView.Row(
+            key: "sleepTimer", title: "おやすみタイマー", control: .value(
                 text: sleepTimerValueText,
-                menu: makeSleepTimerMenu())),
-            .init(key: "captureSaveMode", title: "キャプチャの保存先", control: .value(
+                menu: makeSleepTimerMenu()))
+        let captureSaveModeRow = PlayerSettingsPanelView.Row(
+            key: "captureSaveMode", title: "キャプチャの保存先", control: .value(
                 text: SyncedSettingsStore.shared.current.captureSaveMode.title,
-                menu: makeCaptureSaveModeMenu())),
-            .init(key: "captureCaptionMode", title: "キャプチャの字幕", control: .value(
+                menu: makeCaptureSaveModeMenu()))
+        let captureCaptionModeRow = PlayerSettingsPanelView.Row(
+            key: "captureCaptionMode", title: "キャプチャの字幕", control: .value(
                 text: SyncedSettingsStore.shared.current.captureCaptionMode.title,
-                menu: makeCaptureCaptionModeMenu())),
-            .init(key: "lshapedCrop", title: "L字画面のクロップ", control: .disclosure(
+                menu: makeCaptureCaptionModeMenu()))
+        let lshapedCropRow = PlayerSettingsPanelView.Row(
+            key: "lshapedCrop", title: "L字画面のクロップ", control: .disclosure(
                 text: SettingsStore.shared.lshapedScreenCropEnabled ? "オン" : "オフ",
-                handler: { [weak self] in self?.openCropPanel() })),
-            .init(key: "restart", title: "プレイヤーを再起動", control: .action(
-                handler: { [weak self] in self?.restartPlayer() })),
-        ]
+                handler: { [weak self] in self?.openCropPanel() }))
+        let restartRow = PlayerSettingsPanelView.Row(
+            key: "restart", title: "プレイヤーを再起動", control: .action(
+                handler: { [weak self] in self?.restartPlayer() }))
+        // 1段目は、よく使うものだけに絞る (YouTube の再生設定と
+        // 同じ形)。残りは「その他」に括り、並び順は従来のまま
+        // 保つ。
+        var topRows = [qualityRow, rateRow, captionsRow, audioOnlyRow]
+        var moreRows = [profileRow, repeatRow, commentsRow, sleepTimerRow,
+                        captureSaveModeRow, captureCaptionModeRow,
+                        lshapedCropRow, restartRow]
         if isOfflineMode {
             // 端末内モードでは、画質・プロファイル・音声のみの行は
-            // 出さない (配信セッションが無いため)。
-            return rows.filter { !["quality", "profile", "audioOnly"].contains($0.key) }
+            // 出さない (配信セッションが無いため)。括り方は同じ。
+            topRows.removeAll { ["quality", "audioOnly"].contains($0.key) }
+            moreRows.removeAll { $0.key == "profile" }
         }
-        return rows
+        topRows.append(PlayerSettingsPanelView.Row(
+            key: "more", title: "その他", control: .group(rows: moreRows)))
+        return topRows
     }
 
     /// ダウンロードボタンの表示を、いまの状態に合わせる。
