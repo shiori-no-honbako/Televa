@@ -2603,7 +2603,7 @@ final class LivePlayerViewController: UIViewController {
         let qualityRow = PlayerSettingsPanelView.Row(
             key: "quality", title: "画質", control: .value(
                 text: SettingsStore.qualityDisplayName(
-                    quality, dataSaverMode: store.dataSaverMode(media: .live, profile: profile)),
+                    quality, dataSaverMode: store.dataSaverMode(media: .tv, profile: profile)),
                 menu: makeQualityMenu()))
         let profileRow = PlayerSettingsPanelView.Row(
             key: "profile", title: "モバイル回線向け画質", control: .toggle(
