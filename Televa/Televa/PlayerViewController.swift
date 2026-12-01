@@ -674,14 +674,27 @@ final class PlayerViewController: UIViewController {
     private let bottomGradient = GradientView(direction: .bottom)
     /// 操作類の入れ物。グラデーションと一緒に透明度で出し入れする。
     private let controlsContainer = UIView()
-    /// 映像の真ん中に置く操作の並び (前の場面へ・少し戻る・再生/一時停止・
-    /// 少し進む・次の場面へ)。本家 Web 版の中央の並びと同じ置き場所で、
-    /// 下の帯とは別に、操作帯と一緒に透明度で出し入れする。
+    /// 映像の真ん中に置く操作の並び (前の場面へ・再生/一時停止・
+    /// 次の場面へ)。秒数の移動は映像のダブルタップで行うため、
+    /// ここには置かない。下の帯とは別に、操作帯と一緒に透明度で
+    /// 出し入れする。
     private let centerTransport = UIStackView()
     // 操作ボタンはすべて共通部品の波紋つきボタン (押したときの反応)。
     private let playPauseButton = RippleButton()
-    private let skipBackButton = RippleButton()
-    private let skipForwardButton = RippleButton()
+    /// 映像のダブルタップ (左半分で戻し、右半分で送りのシーク)。
+    private let videoDoubleTapGesture = UITapGestureRecognizer()
+    /// ダブルタップシークの量の表示 (タップした側に出して、
+    /// 短時間で消える。操作は受けない)。
+    private let seekIndicatorBackView = UIView()
+    private let seekIndicatorForwardView = UIView()
+    private let seekIndicatorBackLabel = UILabel()
+    private let seekIndicatorForwardLabel = UILabel()
+    /// ダブルタップシークの積み上げの控え。短い間隔で同じ向きへ
+    /// 続けると、移動量が積み上がる (YouTube と同じ)。
+    private var doubleTapSeekDirection = 0
+    private var doubleTapSeekTarget: Double?
+    private var doubleTapSeekAccumulated: Double = 0
+    private var doubleTapSeekLastAt: Date?
     private let prevChapterButton = RippleButton()
     private let nextChapterButton = RippleButton()
     private let seekSlider = PlayerSeekSlider()
@@ -1045,14 +1058,6 @@ final class PlayerViewController: UIViewController {
     private var autoplayTimer: Timer?
     private var autoplayRemainingSeconds = 0
     private var autoplayNextProgram: RecordedProgram?
-    /// 長押しの高速シーク (送り・戻し)。
-    private let fastSeekBackController = FastSeekController(direction: -1)
-    private let fastSeekForwardController = FastSeekController(direction: 1)
-    /// 高速シーク中の消音の持ち主 (送り・戻しで共有し、同時に
-    /// 長押ししても消音が残らないようにする)。
-    private let fastSeekMuteKeeper = FastSeekMuteKeeper()
-    /// VLCKit 経路で高速シークのために音を消す前の音量の控え。
-    private var savedVLCVolume: Int32?
     /// AVPlayer 経路で、再生が終わったことを知るための見張りの控え。
     private var itemEndObserver: NSObjectProtocol?
     /// 追いかけ再生の先端追従が効いているか (録画中の番組を開いたときだけ)。
@@ -1132,14 +1137,13 @@ final class PlayerViewController: UIViewController {
             self?.refreshDownloadButton()
         }
         // 再生画面まわりの用意。前の話・次の話 (と自動再生) は改造版
-        // サーバーが要るため個別トグルの対象。それ以外 (長押しの
-        // 高速シーク、ハイライト横断再生の用意、追いかけ再生の先端
-        // 追従) はアプリだけで完結するため常時有効。
+        // サーバーが要るため個別トグルの対象。それ以外 (ハイライト
+        // 横断再生の用意、追いかけ再生の先端追従) はアプリだけで
+        // 完結するため常時有効。
         // 端末内モードでは前後の話は出さないため、取りにも行かない。
         if AppEdition.episodeNavigationEnabled, !isOfflineMode {
             loadEpisodeNeighbors()
         }
-        setupFastSeek()
         setupHighlightReel()
         // フォアグラウンドへ戻ったときも、消去タイマーを仕掛け直す
         // (ロック画面やコントロールセンターで操作して戻った場合は、
@@ -1514,8 +1518,22 @@ final class PlayerViewController: UIViewController {
         commentOverlay.accessibilityLabel = "コメント表示"
         videoContainer.addSubview(commentOverlay)
         // 映像をタップしたら操作帯を出し入れする (Web 版と同じ作り)。
+        // 2回タップは、左半分で戻し・右半分で送りのシークに割り当てる
+        // (YouTube と同じ形)。1回タップは、2回タップでないことが
+        // 分かってから反応する (わずかな待ちが入る)。
+        videoDoubleTapGesture.addTarget(self, action: #selector(handleVideoDoubleTap(_:)))
+        videoDoubleTapGesture.numberOfTapsRequired = 2
+        videoDoubleTapGesture.delegate = self
+        surfaceView.addGestureRecognizer(videoDoubleTapGesture)
         let tap = UITapGestureRecognizer(target: self, action: #selector(toggleControls))
+        tap.require(toFail: videoDoubleTapGesture)
         surfaceView.addGestureRecognizer(tap)
+        // ダブルタップシークの量の表示を用意する (映像の上・操作帯の
+        // 下。左右それぞれ、映像の半分の中央に出す)。
+        buildSeekIndicator(seekIndicatorBackView, label: seekIndicatorBackLabel,
+                           symbolName: "gobackward", sideMultiplier: 0.25)
+        buildSeekIndicator(seekIndicatorForwardView, label: seekIndicatorForwardLabel,
+                           symbolName: "goforward", sideMultiplier: 0.75)
         // 全画面のスワイプ (上へ引くと全画面、全画面で下へ引くと戻る)。
         fullscreenSwipePan.addTarget(self, action: #selector(handleFullscreenSwipe(_:)))
         fullscreenSwipePan.delegate = self
@@ -1523,34 +1541,22 @@ final class PlayerViewController: UIViewController {
         surfaceView.addGestureRecognizer(fullscreenSwipePan)
 
         // 真ん中の並びの絵の大きさは本家の比率に寄せる (再生/一時停止が
-        // 一番大きく、少し戻る/少し進む、場面移動の順に小さく)。
+        // 一番大きく、場面移動は小さく)。
         // 当たり判定は絵より広く取る (再生/一時停止 64x64、それ以外 52x52)。
-        // 再生・一時停止と秒数の移動は、本家の再生部品 (DPlayer) が
-        // 内蔵している絵に差し替える (大きさは従来のまま)。
-        // 秒数の移動の絵は、本家では数字の無い二重の三角で、秒数は
-        // 絵に含まれていない (本家は10秒固定の作り)。アプリは
-        // 設定の秒数だけ実際に移動し、絵は本家に合わせて数字なしに
-        // 統一する (設定値と絵の数字が食い違うことが無くなる)。
+        // 再生・一時停止は、本家の再生部品 (DPlayer) が内蔵している
+        // 絵に差し替える (大きさは従来のまま)。
+        // 秒数の移動はボタンではなく、映像のダブルタップで行う
+        // (YouTube と同じ形。秒数は設定「スキップ送り / 戻し」)。
         playPauseButton.setImage(
             UIImage.bundledTemplateIcon(named: "ic_dplayer_play", pointSize: 40,
                                         fallbackSystemName: "play.fill"),
             for: .normal)
         playPauseButton.addTarget(self, action: #selector(togglePlayPause), for: .touchUpInside)
-        skipBackButton.setImage(
-            UIImage.bundledTemplateIcon(named: "ic_dplayer_backward", pointSize: 30,
-                                        fallbackSystemName: "gobackward.10"),
-            for: .normal)
-        skipBackButton.addTarget(self, action: #selector(skipBack), for: .touchUpInside)
-        skipForwardButton.setImage(
-            UIImage.bundledTemplateIcon(named: "ic_dplayer_forward", pointSize: 30,
-                                        fallbackSystemName: "goforward.10"),
-            for: .normal)
-        skipForwardButton.addTarget(self, action: #selector(skipForward), for: .touchUpInside)
         // 前後の場面への移動は、本家の操作帯にも中央の並びにも
         // 対応するボタンが無く、絵の揃いにも無いため、今の絵のまま。
         configure(prevChapterButton, symbol: "backward.end.fill", pointSize: 26, action: #selector(prevChapter))
         configure(nextChapterButton, symbol: "forward.end.fill", pointSize: 26, action: #selector(nextChapter))
-        for button in [playPauseButton, skipBackButton, skipForwardButton, prevChapterButton, nextChapterButton] {
+        for button in [playPauseButton, prevChapterButton, nextChapterButton] {
             button.tintColor = .white
             let hitSize: CGFloat = button === playPauseButton ? 64 : 52
             button.widthAnchor.constraint(equalToConstant: hitSize).isActive = true
@@ -1692,13 +1698,11 @@ final class PlayerViewController: UIViewController {
         // 狭い画面ではボタンの箱の幅が譲る側で、時刻は潰さない。
         playbackTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        // 真ん中の並び: [前の場面へ] [少し戻る] [再生/一時停止] [少し進む]
-        // [次の場面へ]。本家 Web 版の中央の並びと同じ顔ぶれで、映像の
-        // 真ん中に置く (下の帯には置かない)。
+        // 真ん中の並び: [前の場面へ] [再生/一時停止] [次の場面へ]。
+        // 秒数の移動はダブルタップに寄せたため、中央には置かない。
+        // 映像の真ん中に置く (下の帯には置かない)。
         centerTransport.addArrangedSubview(prevChapterButton)
-        centerTransport.addArrangedSubview(skipBackButton)
         centerTransport.addArrangedSubview(playPauseButton)
-        centerTransport.addArrangedSubview(skipForwardButton)
         centerTransport.addArrangedSubview(nextChapterButton)
         centerTransport.axis = .horizontal
         centerTransport.spacing = 28
@@ -5039,8 +5043,6 @@ final class PlayerViewController: UIViewController {
         fmp4StartWatchdog = nil
         commentOverlay.stop()
         cancelAutoplayCountdown()
-        fastSeekBackController.invalidate()
-        fastSeekForwardController.invalidate()
         chaseFollowActive = false
         stopSleepTimerTicker()
         stopKeepAlive()
@@ -6576,64 +6578,6 @@ final class PlayerViewController: UIViewController {
         }
     }
 
-    // MARK: 長押しの高速シーク
-
-    /// 送り・戻しボタンへ長押しの高速シークを取り付ける (拡張版だけ)。
-    private func setupFastSeek() {
-        fastSeekBackController.attach(to: skipBackButton)
-        fastSeekForwardController.attach(to: skipForwardButton)
-        // 消音は持ち主へ一元化する (送り・戻しが同時に進んでも、
-        // 最後の1つが終わるまで音は戻らない)。
-        fastSeekMuteKeeper.isMutedProvider = { [weak self] in self?.isEngineMuted ?? false }
-        fastSeekMuteKeeper.setMutedHandler = { [weak self] muted in self?.setEngineMuted(muted) }
-        for controller in [fastSeekBackController, fastSeekForwardController] {
-            controller.muteKeeper = fastSeekMuteKeeper
-            controller.positionProvider = { [weak self] in self?.currentPosition() ?? 0 }
-            controller.seekHandler = { [weak self] position in self?.seek(to: position) }
-            controller.isMutedProvider = { [weak self] in self?.isEngineMuted ?? false }
-            controller.setMutedHandler = { [weak self] muted in self?.setEngineMuted(muted) }
-            controller.onStart = { [weak self] direction in
-                self?.showPlayerNotice(direction > 0 ? "高速早送り中 (長押し)" : "高速巻き戻し中 (長押し)")
-            }
-            controller.onKeepControlsVisible = { [weak self] in
-                guard let self else { return }
-                self.hideTimer?.invalidate()
-                self.hideTimer = nil
-                self.setControlsVisible(true)
-            }
-            controller.onEnd = { [weak self] in self?.scheduleHideControls() }
-        }
-    }
-
-    /// いま音が消えているかどうか (再生の仕組みによらない読み取り口)。
-    private var isEngineMuted: Bool {
-#if canImport(VLCKit)
-        if let vlcPlayer {
-            return (vlcPlayer.audio?.volume ?? 100) == 0
-        }
-#endif
-        return player?.isMuted ?? false
-    }
-
-    /// 音を消す・戻す (再生の仕組みによらない操作口)。
-    /// VLCKit 経路には音を消す専用の入り口が無いため、音量を 0 にして
-    /// 戻すときは元の音量へ戻す。
-    private func setEngineMuted(_ muted: Bool) {
-#if canImport(VLCKit)
-        if let vlcPlayer {
-            if muted {
-                savedVLCVolume = vlcPlayer.audio?.volume ?? 100
-                vlcPlayer.audio?.volume = 0
-            } else {
-                vlcPlayer.audio?.volume = savedVLCVolume ?? 100
-                savedVLCVolume = nil
-            }
-            return
-        }
-#endif
-        player?.isMuted = muted
-    }
-
     // MARK: 再生の終わり (次の話の自動再生・追いかけ再生の先端到達)
 
     /// 再生できる範囲の末端 (秒)。録画中の追いかけ再生では、番組全体の
@@ -7181,15 +7125,101 @@ final class PlayerViewController: UIViewController {
         }
     }
 
-    @objc private func skipBack() {
-        guard hasActiveEngine else { return }
-        seek(to: currentPosition() - Double(SettingsStore.shared.seekBackwardSeconds))
+    /// ダブルタップシークの量の表示を用意する (buildLayout から
+    /// 呼ぶ)。映像の半分の中央に、丸い囲みと矢印と秒数のラベルを
+    /// 置く (操作は受けない)。
+    private func buildSeekIndicator(_ indicator: UIView, label: UILabel,
+                                    symbolName: String, sideMultiplier: CGFloat) {
+        indicator.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        indicator.layer.cornerRadius = 46
+        indicator.isUserInteractionEnabled = false
+        indicator.alpha = 0
+        indicator.translatesAutoresizingMaskIntoConstraints = false
+        let icon = UIImageView(image: UIImage(
+            systemName: symbolName,
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .semibold)))
+        icon.tintColor = .white
+        icon.contentMode = .center
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        label.textColor = .white
+        label.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+        label.textAlignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        indicator.addSubview(icon)
+        indicator.addSubview(label)
+        videoContainer.addSubview(indicator)
+        NSLayoutConstraint.activate([
+            indicator.widthAnchor.constraint(equalToConstant: 92),
+            indicator.heightAnchor.constraint(equalToConstant: 92),
+            indicator.centerYAnchor.constraint(equalTo: videoContainer.centerYAnchor),
+            NSLayoutConstraint(item: indicator, attribute: .centerX, relatedBy: .equal,
+                               toItem: videoContainer, attribute: .width,
+                               multiplier: sideMultiplier, constant: 0),
+            icon.centerXAnchor.constraint(equalTo: indicator.centerXAnchor),
+            icon.topAnchor.constraint(equalTo: indicator.topAnchor, constant: 18),
+            icon.widthAnchor.constraint(equalToConstant: 36),
+            icon.heightAnchor.constraint(equalToConstant: 36),
+            label.centerXAnchor.constraint(equalTo: indicator.centerXAnchor),
+            label.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 2),
+        ])
+    }
+
+    /// 映像のダブルタップ。左半分で戻し、右半分で送り (YouTube と
+    /// 同じ形)。設定「スキップ送り / 戻し」の秒数ずつ動き、短い
+    /// 間隔で同じ向きへ続けると、移動量が積み上がる。タップした
+    /// 側に、合計の秒数を短時間だけ出す。
+    @objc private func handleVideoDoubleTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        guard hasActiveEngine, !miniPlayerIsMiniAppearance else { return }
+        let location = gesture.location(in: surfaceView)
+        let direction = location.x >= surfaceView.bounds.midX ? 1 : -1
+        let step = Double(SettingsStore.shared.skipSeconds)
+        let now = Date()
+        let chaining = doubleTapSeekDirection == direction
+            && doubleTapSeekTarget != nil
+            && doubleTapSeekLastAt.map { now.timeIntervalSince($0) <= 0.8 } == true
+        let base = chaining ? (doubleTapSeekTarget ?? currentPosition()) : currentPosition()
+        let accumulated = chaining ? doubleTapSeekAccumulated + step : step
+        let target = base + Double(direction) * step
+        doubleTapSeekDirection = direction
+        doubleTapSeekTarget = target
+        doubleTapSeekAccumulated = accumulated
+        doubleTapSeekLastAt = now
+        seek(to: target)
+        showDoubleTapSeekIndicator(direction: direction, totalSeconds: accumulated)
         scheduleHideControls()
     }
 
+    /// ダブルタップシークの量の表示を、タップした側に出して
+    /// 短時間で消す。反対側が出ていれば消す。
+    private func showDoubleTapSeekIndicator(direction: Int, totalSeconds: Double) {
+        let indicator = direction > 0 ? seekIndicatorForwardView : seekIndicatorBackView
+        let label = direction > 0 ? seekIndicatorForwardLabel : seekIndicatorBackLabel
+        let other = direction > 0 ? seekIndicatorBackView : seekIndicatorForwardView
+        other.layer.removeAllAnimations()
+        other.alpha = 0
+        label.text = "\(Int(totalSeconds.rounded()))秒"
+        indicator.layer.removeAllAnimations()
+        indicator.alpha = 1
+        UIView.animate(withDuration: 0.25, delay: 0.55, options: [.beginFromCurrentState]) {
+            indicator.alpha = 0
+        }
+    }
+
+    /// 設定「スキップ送り / 戻し」の秒数だけ戻る。ボタンは無く、
+    /// ロック画面などのリモート操作と、音声モードの画面の
+    /// ボタンから呼ばれる。
+    @objc private func skipBack() {
+        guard hasActiveEngine else { return }
+        seek(to: currentPosition() - Double(SettingsStore.shared.skipSeconds))
+        scheduleHideControls()
+    }
+
+    /// 設定「スキップ送り / 戻し」の秒数だけ進む。呼び元は
+    /// skipBack と同じ。
     @objc private func skipForward() {
         guard hasActiveEngine else { return }
-        seek(to: currentPosition() + Double(SettingsStore.shared.seekForwardSeconds))
+        seek(to: currentPosition() + Double(SettingsStore.shared.skipSeconds))
         scheduleHideControls()
     }
 
@@ -8572,6 +8602,11 @@ extension PlayerViewController: UIGestureRecognizerDelegate {
     /// 判定で落ちて、その触り全体が反応しなくなる (実機で
     /// 何度も試すことになっていた一因)。
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === videoDoubleTapGesture {
+            // 小さい窓の間は、入れ物側のダブルタップ (大きさの
+            // 切り替え) が担うため、こちらは受けない。
+            return !miniPlayerIsMiniAppearance
+        }
         guard gestureRecognizer === fullscreenSwipePan else { return true }
         let velocity = fullscreenSwipePan.velocity(in: view)
         let translation = fullscreenSwipePan.translation(in: view)
