@@ -1,8 +1,9 @@
 import UIKit
-import UniformTypeIdentifiers
-import WebKit
 
-/// 接続先 URL と認証方式 (なし / Cloudflare Access / Basic認証 / Digest認証 / カスタムヘッダ / ブラウザでログイン / クライアント証明書 / URLパラメータ (合言葉))、KonomiTV ログインを設定する画面。
+/// 接続先 URL と KonomiTV ログインを設定する画面。
+/// 認証方式 (なし / Cloudflare Access / Basic認証 / Digest認証 / カスタムヘッダ / ブラウザでログイン / クライアント証明書 / URLパラメータ (合言葉)) は、
+/// 専用の「認証」画面 (ServerAuthSettingsViewController) へ切り分けた。
+/// この画面には認証の画面への入口 (現在の方式名を出す行) だけを置く。
 /// 画質まわりは別画面 (「画質」) に分け、入口は設定の分類一覧
 /// (SettingsCategoryViewController) 側に置く (この画面と重複させない)。
 /// 初回起動時 (URL 未設定) の入力画面と、分類一覧の「このアプリの設定」の先で使う。
@@ -26,48 +27,13 @@ final class SettingsViewController: UIViewController {
     private let onComplete: (() -> Void)?
 
     private let urlField = UITextField()
-    private let cfIDField = UITextField()
-    private let cfSecretField = UITextField()
-    /// 認証方式を選ぶプルダウンと、方式ごとの入力欄。
-    private let authMethodButton = RippleButton()
-    private let basicUserField = UITextField()
-    private let basicPasswordField = UITextField()
-    private let digestUserField = UITextField()
-    private let digestPasswordField = UITextField()
-    /// カスタムヘッダの入力欄 (名前と値の組を2組)。
-    private let customHeaderName1Field = UITextField()
-    private let customHeaderValue1Field = UITextField()
-    private let customHeaderName2Field = UITextField()
-    private let customHeaderValue2Field = UITextField()
-    /// この画面で選ばれている認証方式。保存するまでは端末の設定へは
-    /// 反映しない (他の入力欄と同じ扱い)。
-    private var selectedAuthMethod: ServerAuthMethod = SettingsStore.shared.authMethod
-    /// 認証方式で出し分けるため、方式ごとの入力欄のグループを保持する。
-    private var cfIDGroupView: UIStackView?
-    private var cfSecretGroupView: UIStackView?
-    private var basicUserGroupView: UIStackView?
-    private var basicPasswordGroupView: UIStackView?
-    private var digestUserGroupView: UIStackView?
-    private var digestPasswordGroupView: UIStackView?
-    private var customHeaderName1GroupView: UIStackView?
-    private var customHeaderValue1GroupView: UIStackView?
-    private var customHeaderName2GroupView: UIStackView?
-    private var customHeaderValue2GroupView: UIStackView?
-    /// ブラウザでログインの区分 (説明・状態・ボタン)。
-    private let browserLoginStatusLabel = UILabel()
-    private let browserLoginButton = RippleButton()
-    private let browserLogoutButton = RippleButton()
-    private var browserLoginGroupView: UIStackView?
-    /// クライアント証明書の区分 (説明・状態・ボタン)。
-    private let clientCertStatusLabel = UILabel()
-    private let clientCertImportButton = RippleButton()
-    private let clientCertRemoveButton = RippleButton()
-    private var clientCertGroupView: UIStackView?
-    /// URLパラメータ (合言葉) の入力欄 (パラメータ名と値の1組)。
-    private let urlParameterNameField = UITextField()
-    private let urlParameterValueField = UITextField()
-    private var urlParameterNameGroupView: UIStackView?
-    private var urlParameterValueGroupView: UIStackView?
+    /// 「認証」画面への入口の行。現在の認証方式名を表示し、
+    /// タップで認証の画面へ進む。
+    private let authEntryButton = RippleButton()
+    /// 「認証」画面。開いたことがある場合は同じものを使い回す
+    /// (保存前の入力を、この画面の保存やログイン前の保存で
+    /// 取り込めるようにするため)。
+    private var authSettingsViewController: ServerAuthSettingsViewController?
     private let statusLabel = UILabel()
     private let usernameField = UITextField()
     private let passwordField = UITextField()
@@ -93,29 +59,61 @@ final class SettingsViewController: UIViewController {
     /// (表示の大きさの変更で組み直すたびに、新しいものへ差し替える)。
     private weak var scrollView: UIScrollView?
 
-    /// リターンキーで移動する順番の入力欄。認証方式の欄は、
-    /// 選ばれている方式のものだけが入る。
+    /// リターンキーで移動する順番の入力欄。認証方式の欄は
+    /// 「認証」画面側の担当になったため、ここには含めない。
     private var orderedFields: [UITextField] {
-        var fields = [urlField]
-        switch selectedAuthMethod {
-        case .cloudflareAccess:
-            fields += [cfIDField, cfSecretField]
-        case .basic:
-            fields += [basicUserField, basicPasswordField]
-        case .digest:
-            fields += [digestUserField, digestPasswordField]
-        case .customHeader:
-            fields += [customHeaderName1Field, customHeaderValue1Field,
-                       customHeaderName2Field, customHeaderValue2Field]
-        case .urlParameter:
-            fields += [urlParameterNameField, urlParameterValueField]
-        case .none, .browserLogin, .clientCertificate:
-            // 入力欄の無い方式 (ブラウザでログインとクライアント証明書は
-            // ボタン操作のため、欄は持たない)。
-            break
+        [urlField, usernameField, passwordField]
+    }
+
+    /// 「認証」画面を用意する (初回だけ作り、以降は使い回す)。
+    /// 保存のときに接続先 URL も一緒に保存できるよう、この画面の
+    /// URL 欄の内容を渡す口と、接続先の変更でログインが失効した
+    /// ときにパスワード欄を消す口をつないでおく。
+    private func makeAuthSettingsViewController() -> ServerAuthSettingsViewController {
+        if let existing = authSettingsViewController {
+            return existing
         }
-        fields += [usernameField, passwordField]
-        return fields
+        let viewController = ServerAuthSettingsViewController()
+        viewController.urlTextProvider = { [weak self] in self?.urlField.text }
+        viewController.onLoginCleared = { [weak self] in self?.passwordField.text = "" }
+        authSettingsViewController = viewController
+        return viewController
+    }
+
+    /// 「認証」画面を開く。
+    @objc private func openAuthSettings() {
+        view.endEditing(true)
+        navigationController?.pushViewController(
+            makeAuthSettingsViewController(), animated: true)
+    }
+
+    /// 接続先と認証方式の保存。認証の画面を開いたことがある場合は、
+    /// 認証側の入力も含めて認証の画面側の保存 (接続先 URL はこの
+    /// 画面の欄の内容を使う) に任せる。開いたことが無い場合は、
+    /// 認証の入力は保存済みのまま変わらないため、接続先だけを保存し、
+    /// 接続先が変わったときの失効の扱いだけを行う。
+    private func storeConnectionFields() {
+        if let authSettingsViewController {
+            authSettingsViewController.storeConnectionFields()
+            return
+        }
+        let store = SettingsStore.shared
+        let previousHost = store.baseURL?.host
+        let previousBaseURL = store.baseURL
+        store.rawURLString = urlField.text ?? ""
+        // 接続先が変わったら、前の接続先のログインは失効させる
+        // (認証の画面側の保存と同じ扱い)。
+        if store.baseURL != previousBaseURL {
+            if store.isLoggedIn {
+                store.clearLogin()
+                // 入力欄に残っているパスワードも消す (保存時の
+                // キーチェーン照合で、消えたはずの値と食い違わないため)。
+                passwordField.text = ""
+            }
+            if previousHost != nil {
+                clearBrowserLoginCookies(forHost: previousHost)
+            }
+        }
     }
 
     /// 「拡張オプション」の区分。専用画面で無効化された場合に
@@ -182,20 +180,14 @@ final class SettingsViewController: UIViewController {
     @objc private func rebuildForUIScale() {
         guard !isRebuildScheduled else { return }
         isRebuildScheduled = true
-        // 組み直しの前に、保存前の入力 (接続先 URL・認証方式・各方式の
-        // 入力欄・ログインの入力欄) を控える。組み直しのあとで
-        // 保存済みの値を読み戻すと、編集中の内容が黙って元に戻って
-        // しまうため、控えた編集中の内容を組み直しのあとで戻す。
+        // 組み直しの前に、保存前の入力 (接続先 URL・ログインの
+        // 入力欄) を控える。組み直しのあとで保存済みの値を読み戻すと、
+        // 編集中の内容が黙って元に戻ってしまうため、控えた編集中の
+        // 内容を組み直しのあとで戻す。認証の入力は「認証」画面側の
+        // 持ち物のため、ここの組み直しでは触らない。
         let editingValues: [(UITextField, String?)] = [
-            urlField, cfIDField, cfSecretField,
-            basicUserField, basicPasswordField,
-            digestUserField, digestPasswordField,
-            customHeaderName1Field, customHeaderValue1Field,
-            customHeaderName2Field, customHeaderValue2Field,
-            urlParameterNameField, urlParameterValueField,
-            usernameField, passwordField,
+            urlField, usernameField, passwordField,
         ].map { ($0, $0.text) }
-        let editingAuthMethod = selectedAuthMethod
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.isRebuildScheduled = false
@@ -205,9 +197,6 @@ final class SettingsViewController: UIViewController {
             for (field, text) in editingValues {
                 field.text = text
             }
-            self.selectedAuthMethod = editingAuthMethod
-            self.updateAuthMethodControls()
-            self.refreshAuthFieldVisibility()
             self.updateUIScaleControls()
         }
     }
@@ -407,65 +396,15 @@ final class SettingsViewController: UIViewController {
         view.addSubview(headingBar)
 
         let note = makeDescriptionLabel(
-            "KonomiTV サーバーの URL を入力してください。サーバーに認証が掛かっている場合は、「認証方式」で方式を選んでください (任意)。")
+            "KonomiTV サーバーの URL を入力してください。サーバーに認証が掛かっている場合は、「認証」で方式を選んでください (任意)。")
 
         configure(urlField, placeholder: "https://example.com:7000", keyboard: .URL)
-        configure(cfIDField, placeholder: "Client ID", keyboard: .asciiCapable)
-        configure(cfSecretField, placeholder: "Client Secret", keyboard: .asciiCapable)
-        cfSecretField.isSecureTextEntry = true
 
-        // 認証方式のプルダウン (表示の大きさの選択ボタンと同じ形)。
-        // 選んだ方式の入力欄だけを出す (出し分けは refreshAuthFieldVisibility)。
-        styleScaleSelectButton(authMethodButton)
-        updateAuthMethodControls()
-        configure(basicUserField, placeholder: "ユーザー名", keyboard: .asciiCapable)
-        basicUserField.textContentType = .username
-        configure(basicPasswordField, placeholder: "パスワード", keyboard: .asciiCapable)
-        basicPasswordField.isSecureTextEntry = true
-        basicPasswordField.textContentType = .password
-        configure(digestUserField, placeholder: "ユーザー名", keyboard: .asciiCapable)
-        digestUserField.textContentType = .username
-        configure(digestPasswordField, placeholder: "パスワード", keyboard: .asciiCapable)
-        digestPasswordField.isSecureTextEntry = true
-        digestPasswordField.textContentType = .password
-        // カスタムヘッダは名前と値の組を2組まで。2組目は空でもよい。
-        // 値は合言葉なので、パスワードと同じく伏せて入力する。
-        configure(customHeaderName1Field, placeholder: "X-Auth-Token", keyboard: .asciiCapable)
-        configure(customHeaderValue1Field, placeholder: "値", keyboard: .asciiCapable)
-        customHeaderValue1Field.isSecureTextEntry = true
-        configure(customHeaderName2Field, placeholder: "X-Auth-Token", keyboard: .asciiCapable)
-        configure(customHeaderValue2Field, placeholder: "値", keyboard: .asciiCapable)
-        customHeaderValue2Field.isSecureTextEntry = true
-
-        // ブラウザでログイン: サーバーのログイン画面をアプリ内で開き、
-        // 取り込んだ Cookie を通信に付ける方式。
-        browserLoginStatusLabel.font = .scaledSystemFont(ofSize: 13.5)
-        browserLoginStatusLabel.textColor = AppPalette.metaText
-        browserLoginStatusLabel.numberOfLines = 0
-        browserLoginButton.setTitle("ログインする", for: .normal)
-        browserLoginButton.addTarget(self, action: #selector(openBrowserLogin), for: .touchUpInside)
-        styleActionButton(browserLoginButton)
-        browserLogoutButton.setTitle("ログアウト", for: .normal)
-        browserLogoutButton.addTarget(self, action: #selector(browserLogout), for: .touchUpInside)
-        styleActionButton(browserLogoutButton)
-
-        // クライアント証明書: ファイル (.p12) を取り込み、サーバーから
-        // 証明書を求められたときにその証明書を出す方式。
-        clientCertStatusLabel.font = .scaledSystemFont(ofSize: 13.5)
-        clientCertStatusLabel.textColor = AppPalette.metaText
-        clientCertStatusLabel.numberOfLines = 0
-        clientCertImportButton.setTitle("証明書を取り込む", for: .normal)
-        clientCertImportButton.addTarget(self, action: #selector(importClientCertificate), for: .touchUpInside)
-        styleActionButton(clientCertImportButton)
-        clientCertRemoveButton.setTitle("証明書を削除", for: .normal)
-        clientCertRemoveButton.addTarget(self, action: #selector(removeClientCertificate), for: .touchUpInside)
-        styleActionButton(clientCertRemoveButton)
-
-        // URLパラメータ (合言葉): パラメータ名と値の1組を、接続先への
-        // URL に付けて送る方式。値は合言葉なので伏せて入力する。
-        configure(urlParameterNameField, placeholder: "token", keyboard: .asciiCapable)
-        configure(urlParameterValueField, placeholder: "値", keyboard: .asciiCapable)
-        urlParameterValueField.isSecureTextEntry = true
+        // 「認証」画面への入口。現在の認証方式名を行に出し、
+        // 方式の選択と入力欄は認証の画面側にまとめてある。
+        // 方式名は loadValues で保存値に合わせて付け直す。
+        styleAuthEntryButton()
+        authEntryButton.addTarget(self, action: #selector(openAuthSettings), for: .touchUpInside)
 
         // リターンキーの表示は、表示中の欄に合わせて refreshReturnKeyTypes() で付ける。
 
@@ -627,80 +566,11 @@ final class SettingsViewController: UIViewController {
 
         // 項目どうしの間隔は Web 版の項目の margin-top と同じ 24px。
         // 接続先のグループとログインのグループの間には区切り線を引く。
-        let cfIDGroup = itemGroup(title: "Access Client ID", field: cfIDField)
-        let cfSecretGroup = itemGroup(title: "Access Client Secret", field: cfSecretField)
-        let basicUserGroup = itemGroup(title: "Basic認証 ユーザー名", field: basicUserField)
-        let basicPasswordGroup = itemGroup(title: "Basic認証 パスワード", field: basicPasswordField)
-        let digestUserGroup = itemGroup(title: "Digest認証 ユーザー名", field: digestUserField)
-        let digestPasswordGroup = itemGroup(title: "Digest認証 パスワード", field: digestPasswordField)
-        let customHeaderName1Group = itemGroup(title: "ヘッダ名 1", field: customHeaderName1Field)
-        let customHeaderValue1Group = itemGroup(title: "値 1", field: customHeaderValue1Field)
-        let customHeaderName2Group = itemGroup(title: "ヘッダ名 2 (任意)", field: customHeaderName2Field)
-        let customHeaderValue2Group = itemGroup(title: "値 2 (任意)", field: customHeaderValue2Field)
-        cfIDGroupView = cfIDGroup
-        cfSecretGroupView = cfSecretGroup
-        basicUserGroupView = basicUserGroup
-        basicPasswordGroupView = basicPasswordGroup
-        digestUserGroupView = digestUserGroup
-        digestPasswordGroupView = digestPasswordGroup
-        customHeaderName1GroupView = customHeaderName1Group
-        customHeaderValue1GroupView = customHeaderValue1Group
-        customHeaderName2GroupView = customHeaderName2Group
-        customHeaderValue2GroupView = customHeaderValue2Group
-
-        let browserLoginField = UIStackView(arrangedSubviews: [
-            makeDescriptionLabel("サーバーのログイン画面をアプリ内で開きます。Cloudflare Access の対話ログインや、ログイン画面で守られた環境 (Authelia など) 向けです。ログインできたら、画面の「完了」を押してください。取り込んだ Cookie は端末に保存され、アプリの通信に付けて使います。ログイン画面がそのまま使えるかは環境によります (パスキーなどが使えない場合があります)。"),
-            browserLoginStatusLabel,
-            browserLoginButton,
-            browserLogoutButton,
-        ])
-        browserLoginField.axis = .vertical
-        browserLoginField.spacing = 14
-        let browserLoginGroup = itemGroup(title: "ブラウザでログイン", field: browserLoginField)
-        browserLoginGroupView = browserLoginGroup
-
-        let clientCertField = UIStackView(arrangedSubviews: [
-            makeDescriptionLabel("証明書ファイル (.p12) をファイルアプリから取り込んで使います。サーバーから証明書を求められたときに、この証明書を出します。この方式では、データ放送の画面が通らない場合があります (データ放送の画面は、アプリが取り込んだ証明書を使えないため)。"),
-            clientCertStatusLabel,
-            clientCertImportButton,
-            clientCertRemoveButton,
-        ])
-        clientCertField.axis = .vertical
-        clientCertField.spacing = 14
-        let clientCertGroup = itemGroup(title: "クライアント証明書", field: clientCertField)
-        clientCertGroupView = clientCertGroup
-
-        let urlParameterNameGroup = itemGroup(title: "パラメータ名", field: urlParameterNameField)
-        // 値の欄の下に、URL に合言葉が残る形であることの注意書きを置く。
-        let urlParameterValueStack = UIStackView(arrangedSubviews: [
-            urlParameterValueField,
-            makeDescriptionLabel("合言葉は、接続先への URL に付けて送ります。URL はサーバー側の記録 (ログ) に残ることがあるため、合言葉も一緒に残る場合があります。"),
-        ])
-        urlParameterValueStack.axis = .vertical
-        urlParameterValueStack.spacing = 14
-        let urlParameterValueGroup = itemGroup(title: "値", field: urlParameterValueStack)
-        urlParameterNameGroupView = urlParameterNameGroup
-        urlParameterValueGroupView = urlParameterValueGroup
-
         let connectionDivider = makeDivider()
         let stack = UIStackView(arrangedSubviews: [
             note,
             itemGroup(title: "KonomiTV の URL", field: urlField),
-            itemGroup(title: "認証方式", field: authMethodButton),
-            cfIDGroup,
-            cfSecretGroup,
-            basicUserGroup,
-            basicPasswordGroup,
-            digestUserGroup,
-            digestPasswordGroup,
-            customHeaderName1Group,
-            customHeaderValue1Group,
-            customHeaderName2Group,
-            customHeaderValue2Group,
-            browserLoginGroup,
-            clientCertGroup,
-            urlParameterNameGroup,
-            urlParameterValueGroup,
+            itemGroup(title: "認証", field: authEntryButton),
             uiScaleGroup,
             connectionDivider,
             usernameGroup,
@@ -760,213 +630,7 @@ final class SettingsViewController: UIViewController {
             stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
         ])
-        refreshAuthFieldVisibility()
         refreshReturnKeyTypes()
-    }
-
-    // MARK: - 認証方式
-
-    /// 認証方式のプルダウンの表示と選択肢を、現在の選択に合わせて付け直す。
-    private func updateAuthMethodControls() {
-        authMethodButton.setTitle(selectedAuthMethod.displayName, for: .normal)
-        let methods: [ServerAuthMethod] = [.none, .cloudflareAccess, .basic, .digest, .customHeader, .browserLogin, .clientCertificate, .urlParameter]
-        authMethodButton.menu = UIMenu(children: methods.map { method in
-            UIAction(title: method.displayName,
-                     state: method == selectedAuthMethod ? .on : .off) { [weak self] _ in
-                guard let self else { return }
-                self.selectedAuthMethod = method
-                self.updateAuthMethodControls()
-                self.refreshAuthFieldVisibility()
-            }
-        })
-    }
-
-    /// 選ばれている認証方式の入力欄だけを出す。
-    private func refreshAuthFieldVisibility() {
-        cfIDGroupView?.isHidden = selectedAuthMethod != .cloudflareAccess
-        cfSecretGroupView?.isHidden = selectedAuthMethod != .cloudflareAccess
-        basicUserGroupView?.isHidden = selectedAuthMethod != .basic
-        basicPasswordGroupView?.isHidden = selectedAuthMethod != .basic
-        digestUserGroupView?.isHidden = selectedAuthMethod != .digest
-        digestPasswordGroupView?.isHidden = selectedAuthMethod != .digest
-        customHeaderName1GroupView?.isHidden = selectedAuthMethod != .customHeader
-        customHeaderValue1GroupView?.isHidden = selectedAuthMethod != .customHeader
-        customHeaderName2GroupView?.isHidden = selectedAuthMethod != .customHeader
-        customHeaderValue2GroupView?.isHidden = selectedAuthMethod != .customHeader
-        browserLoginGroupView?.isHidden = selectedAuthMethod != .browserLogin
-        clientCertGroupView?.isHidden = selectedAuthMethod != .clientCertificate
-        urlParameterNameGroupView?.isHidden = selectedAuthMethod != .urlParameter
-        urlParameterValueGroupView?.isHidden = selectedAuthMethod != .urlParameter
-        // 隠れた欄はリターンキーの移動先からも外れるため、表示を付け直す。
-        refreshReturnKeyTypes()
-    }
-
-    /// Digest認証の入力欄を保存する (保存とログイン前の保存で共用)。
-    private func storeDigestFields(to store: SettingsStore) {
-        store.digestUsername = digestUserField.text ?? ""
-        store.digestPassword = digestPasswordField.text ?? ""
-    }
-
-    /// 接続先と認証方式の入力欄を、端末の設定へ保存する
-    /// (保存・KonomiTV ログインの前・ブラウザでログインの前で共用)。
-    /// ブラウザでログインから別の方式へ変えたときは、取り込んだ
-    /// Cookie を消す (方式を変えたら消す決まりのため)。
-    private func storeConnectionFields() {
-        let store = SettingsStore.shared
-        let previousMethod = store.authMethod
-        // 方式変更時の Cookie 消去は、URL を上書きする前の (古い)
-        // 接続先を対象にする。同時に URL を変えても古い接続先の
-        // Cookie が画面側に残らないようにするため。
-        let previousHost = store.baseURL?.host
-        let previousBaseURL = store.baseURL
-        store.rawURLString = urlField.text ?? ""
-        store.authMethod = selectedAuthMethod
-        store.cfClientID = cfIDField.text ?? ""
-        store.cfClientSecret = cfSecretField.text ?? ""
-        store.basicUsername = basicUserField.text ?? ""
-        store.basicPassword = basicPasswordField.text ?? ""
-        storeDigestFields(to: store)
-        storeCustomHeaderFields(to: store)
-        store.urlParameterName = urlParameterNameField.text ?? ""
-        store.urlParameterValue = urlParameterValueField.text ?? ""
-        if previousMethod == .browserLogin, selectedAuthMethod != .browserLogin {
-            clearBrowserLoginCookies(forHost: previousHost)
-        }
-        // 接続先が変わったら、前の接続先のログインは失効させる。
-        // 失効させないと、新しい接続先への通信に、前のサーバーの
-        // ログイン情報 (Bearer) がそのまま付いて送られてしまう。
-        // あわせて、前の接続先のブラウザでログインの Cookie も消す
-        // (こちらも前の接続先のセッションのため)。
-        if store.baseURL != previousBaseURL {
-            if store.isLoggedIn {
-                store.clearLogin()
-                // 入力欄に残っているパスワードも消す (保存時の
-                // キーチェーン照合で、消えたはずの値と食い違わないため)。
-                passwordField.text = ""
-            }
-            if previousHost != nil {
-                clearBrowserLoginCookies(forHost: previousHost)
-                refreshBrowserLoginStatus()
-            }
-        }
-    }
-
-    // MARK: - ブラウザでログイン
-
-    /// 取り込んだ Cookie の状態表示を付け直す。
-    private func refreshBrowserLoginStatus() {
-        let has = SettingsStore.shared.hasBrowserLoginCookies
-        browserLoginStatusLabel.text = has
-            ? "ログイン済みです。取り込んだ Cookie を通信に付けています。"
-            : "まだログインしていません。"
-        browserLogoutButton.isHidden = !has
-    }
-
-    /// サーバーのログイン画面を開く。開く前に接続先と方式を保存する
-    /// (ログイン画面は保存済みの URL を開くため)。
-    @objc private func openBrowserLogin() {
-        storeConnectionFields()
-        guard let base = SettingsStore.shared.baseURL else {
-            statusLabel.text = "先に KonomiTV の URL を入力してください。"
-            return
-        }
-        view.endEditing(true)
-        let loginViewController = BrowserLoginViewController(url: base) { [weak self] cookies in
-            SettingsStore.shared.browserLoginCookies = cookies
-            self?.refreshBrowserLoginStatus()
-        }
-        present(UINavigationController(rootViewController: loginViewController), animated: true)
-    }
-
-    @objc private func browserLogout() {
-        clearBrowserLoginCookies()
-        refreshBrowserLoginStatus()
-    }
-
-    /// 取り込んだ Cookie を消す。画面 (WebView) 側の保存領域からも
-    /// 接続先の宛先の Cookie を消す (消さないと、次にログイン画面を
-    /// 開いたときにログイン済みのままになってしまうため)。
-    private func clearBrowserLoginCookies(forHost explicitHost: String? = nil) {
-        SettingsStore.shared.clearBrowserLoginCookies()
-        guard let host = explicitHost ?? SettingsStore.shared.baseURL?.host else { return }
-        let cookieStore = WKWebsiteDataStore.default().httpCookieStore
-        cookieStore.getAllCookies { cookies in
-            for cookie in cookies
-            where SettingsStore.cookieDomain(cookie.domain, matchesHost: host) {
-                cookieStore.delete(cookie)
-            }
-        }
-    }
-
-    // MARK: - クライアント証明書
-
-    /// 取り込んだ証明書の状態表示を付け直す。
-    private func refreshClientCertificateStatus() {
-        let store = SettingsStore.shared
-        if store.hasClientCertificate {
-            let label = store.clientCertificateLabel
-            clientCertStatusLabel.text = label.isEmpty
-                ? "証明書を取り込み済みです。"
-                : "証明書を取り込み済みです (\(label))。"
-            clientCertImportButton.setTitle("証明書を取り込み直す", for: .normal)
-        } else {
-            clientCertStatusLabel.text = "まだ証明書を取り込んでいません。"
-            clientCertImportButton.setTitle("証明書を取り込む", for: .normal)
-        }
-        clientCertRemoveButton.isHidden = !store.hasClientCertificate
-    }
-
-    /// ファイルアプリから証明書ファイル (.p12) を選ぶ。
-    @objc private func importClientCertificate() {
-        let picker = UIDocumentPickerViewController(
-            forOpeningContentTypes: [UTType(filenameExtension: "p12") ?? .data], asCopy: true)
-        picker.delegate = self
-        picker.allowsMultipleSelection = false
-        present(picker, animated: true)
-    }
-
-    @objc private func removeClientCertificate() {
-        SettingsStore.shared.removeClientCertificate()
-        refreshClientCertificateStatus()
-    }
-
-    /// 選んだ証明書ファイルのパスフレーズを聞いて、取り込む。
-    private func promptCertificatePassphrase(for url: URL) {
-        let alert = UIAlertController(
-            title: "証明書のパスフレーズ",
-            message: "証明書ファイル (.p12) のパスフレーズを入力してください。",
-            preferredStyle: .alert)
-        alert.addTextField { field in
-            field.isSecureTextEntry = true
-            field.placeholder = "パスフレーズ"
-        }
-        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        alert.addAction(UIAlertAction(title: "取り込む", style: .default) { [weak self, weak alert] _ in
-            guard let self else { return }
-            let passphrase = alert?.textFields?.first?.text ?? ""
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url),
-                  SettingsStore.shared.importClientCertificate(p12Data: data, passphrase: passphrase) else {
-                let failure = UIAlertController(
-                    title: "取り込めませんでした",
-                    message: "ファイルとパスフレーズを確認してください。",
-                    preferredStyle: .alert)
-                failure.addAction(UIAlertAction(title: "OK", style: .default))
-                present(failure, animated: true)
-                return
-            }
-            refreshClientCertificateStatus()
-        })
-        present(alert, animated: true)
-    }
-
-    /// カスタムヘッダの入力欄を保存する (保存とログイン前の保存で共用)。
-    private func storeCustomHeaderFields(to store: SettingsStore) {
-        store.customHeaderName1 = customHeaderName1Field.text ?? ""
-        store.customHeaderValue1 = customHeaderValue1Field.text ?? ""
-        store.customHeaderName2 = customHeaderName2Field.text ?? ""
-        store.customHeaderValue2 = customHeaderValue2Field.text ?? ""
     }
 
     private func configure(_ field: UITextField, placeholder: String, keyboard: UIKeyboardType) {
@@ -997,23 +661,9 @@ final class SettingsViewController: UIViewController {
     private func loadValues() {
         let store = SettingsStore.shared
         urlField.text = store.rawURLString
-        selectedAuthMethod = store.authMethod
-        updateAuthMethodControls()
-        cfIDField.text = store.cfClientID
-        cfSecretField.text = store.cfClientSecret
-        basicUserField.text = store.basicUsername
-        basicPasswordField.text = store.basicPassword
-        digestUserField.text = store.digestUsername
-        digestPasswordField.text = store.digestPassword
-        customHeaderName1Field.text = store.customHeaderName1
-        customHeaderValue1Field.text = store.customHeaderValue1
-        customHeaderName2Field.text = store.customHeaderName2
-        customHeaderValue2Field.text = store.customHeaderValue2
-        urlParameterNameField.text = store.urlParameterName
-        urlParameterValueField.text = store.urlParameterValue
-        refreshBrowserLoginStatus()
-        refreshClientCertificateStatus()
-        refreshAuthFieldVisibility()
+        // 「認証」の行には、保存済みの現在の方式名を出す
+        // (認証の入力欄の読み込みは「認証」画面側の担当)。
+        authEntryButton.setTitle(store.authMethod.displayName, for: .normal)
         usernameField.text = store.username
         passwordField.text = store.password
         syncSettingsSwitch.isOn = store.syncSettings
@@ -1115,6 +765,39 @@ final class SettingsViewController: UIViewController {
         percent == 100 ? "100% (標準)" : "\(percent)%"
     }
 
+    /// 「認証」画面への入口の行の形。入力欄と同じ箱の見た目に、
+    /// 右端へ進む矢印を留めたもの。表示する方式名は loadValues で
+    /// 保存値に合わせて付け直す。
+    private func styleAuthEntryButton() {
+        authEntryButton.contentHorizontalAlignment = .leading
+        authEntryButton.backgroundColor = AppPalette.background
+        authEntryButton.layer.borderWidth = 1
+        authEntryButton.layer.borderColor = AppPalette.fieldBorder.cgColor
+        authEntryButton.layer.cornerRadius = 8
+        authEntryButton.setTitleColor(AppPalette.text, for: .normal)
+        authEntryButton.titleLabel?.font = .scaledSystemFont(ofSize: 16)
+        // 右の余白は、右端に留める矢印の分を空ける。
+        authEntryButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 32)
+        resetHeightConstraint(of: authEntryButton, to: 50)
+        let tag = 0x5E1EC8
+        if authEntryButton.viewWithTag(tag) == nil {
+            let chevron = UIImageView(
+                image: UIImage(systemName: "chevron.right")?
+                    .withTintColor(AppPalette.metaText, renderingMode: .alwaysOriginal))
+            chevron.tag = tag
+            chevron.contentMode = .scaleAspectFit
+            chevron.isUserInteractionEnabled = false
+            chevron.translatesAutoresizingMaskIntoConstraints = false
+            authEntryButton.addSubview(chevron)
+            NSLayoutConstraint.activate([
+                chevron.trailingAnchor.constraint(equalTo: authEntryButton.trailingAnchor, constant: -12),
+                chevron.centerYAnchor.constraint(equalTo: authEntryButton.centerYAnchor),
+                chevron.widthAnchor.constraint(equalToConstant: 10),
+                chevron.heightAnchor.constraint(equalToConstant: 16),
+            ])
+        }
+    }
+
     /// 表示の大きさの選択ボタンに、設定画面の入力欄と同じ箱の見た目を
     /// 付ける (画質の画面の選択ボタンと同じ形)。
     private func styleScaleSelectButton(_ button: UIButton) {
@@ -1196,13 +879,10 @@ final class SettingsViewController: UIViewController {
         // (書き込むのはログインのときだけ) ため、確かめる対象に
         // 含めない。含めると、欄を書き換えただけで保存値と食い違い、
         // 何度保存しても失敗の表示になってしまう。
-        let keychainValues: [(entered: String, stored: String)] = [
-            (cfSecretField.text ?? "", store.cfClientSecret),
-            (basicPasswordField.text ?? "", store.basicPassword),
-            (digestPasswordField.text ?? "", store.digestPassword),
-            (urlParameterValueField.text ?? "", store.urlParameterValue),
-        ]
-        if keychainValues.contains(where: { !$0.entered.isEmpty && $0.entered != $0.stored }) {
+        // 認証側の値の照合は「認証」画面側で行う (認証の画面を
+        // 開いたことが無い場合は、認証の値は保存済みのままのため
+        // 照合の対象は無い)。
+        if authSettingsViewController?.keychainMismatchExists ?? false {
             statusLabel.text = "一部の値を保存できませんでした。もう一度保存してください。"
             return
         }
@@ -1228,69 +908,3 @@ extension SettingsViewController: UITextFieldDelegate {
     }
 }
 
-extension SettingsViewController: UIDocumentPickerDelegate {
-    /// 証明書ファイルが選ばれたら、パスフレーズを聞いて取り込む。
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { return }
-        promptCertificatePassphrase(for: url)
-    }
-}
-
-/// ブラウザでログインの画面。サーバーのログイン画面をそのまま開き、
-/// 「完了」で、その画面の Cookie を読み取って呼び出し側へ渡す。
-/// 保存領域はデータ放送の画面と同じ、保持されるもの
-/// (WKWebsiteDataStore.default()) を使う。
-final class BrowserLoginViewController: UIViewController {
-    private let targetURL: URL
-    private let onFinish: ([HTTPCookie]) -> Void
-    private let webView: WKWebView
-
-    init(url: URL, onFinish: @escaping ([HTTPCookie]) -> Void) {
-        targetURL = url
-        self.onFinish = onFinish
-        // 既定の作りが、保持される保存領域 (WKWebsiteDataStore.default()) になる。
-        webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-        super.init(nibName: nil, bundle: nil)
-        title = "ログイン"
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = AppPalette.background
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: "キャンセル", style: .plain, target: self, action: #selector(cancel))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            title: "完了", style: .done, target: self, action: #selector(finish))
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-        webView.load(URLRequest(url: targetURL))
-    }
-
-    @objc private func cancel() {
-        dismiss(animated: true)
-    }
-
-    /// ログイン画面の Cookie のうち、接続先の宛先に合うものを渡して閉じる。
-    @objc private func finish() {
-        let host = targetURL.host ?? ""
-        webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
-            guard let self else { return }
-            let matched = cookies.filter {
-                SettingsStore.cookieDomain($0.domain, matchesHost: host)
-            }
-            onFinish(matched)
-            dismiss(animated: true)
-        }
-    }
-}
