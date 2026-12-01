@@ -22,6 +22,9 @@ import VLCKit
 final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, VLCPictureInPictureMediaControlling {
     /// 描画用のビューを受け取る先 (元の画面の映像の枠)。
     private weak var hostView: UIView?
+    /// 受け取った描画用のビュー。小窓再生から戻ったときに、
+    /// 大きさを映像の枠へ合わせ直すために控えておく。
+    private weak var renderingView: UIView?
 
     // MARK: - 橋渡し (元の画面が用意する。時刻と長さの単位は秒)
 
@@ -178,6 +181,16 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
             isEnding = true
             onRestoreInterface?()
             onStoppedAfterActive?()
+            // 画面へ戻す処理が済んだところで、描画用のビューの
+            // 大きさを映像の枠へ合わせ直す (少し置いてからもう
+            // 一度合わせ直し、端末側の戻す動きが落ち着いた後の
+            // 大きさでもずれないようにする)。
+            restoreRenderingLayout()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, !self.disposed,
+                      !self.isActive, !self.isPending else { return }
+                self.restoreRenderingLayout()
+            }
         }
         onStateChanged?()
     }
@@ -206,6 +219,7 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
             view.frame = hostView.bounds
             view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             hostView.addSubview(view)
+            self.renderingView = view
         }
     }
 
@@ -213,6 +227,34 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
     /// あるため、メイン側で読む。
     func bounds() -> CGRect {
         readOnMain { self.hostView?.bounds ?? .zero }
+    }
+
+    /// 描画用のビューの大きさを映像の枠へ合わせ直し、レイアウト
+    /// をその場で済ませる。
+    /// 小窓再生から戻るとき、描画用のビューやその中の表示の層
+    /// の大きさは、端末側の戻す動きの都合で映像の枠とずれた
+    /// ままになることがある。VLC 経路では、表示の大きさを決め
+    /// 直すのは再生部品の中のレイアウトが走ったときだけで、
+    /// 戻った直後は誰も合わせ直さないため、ずれた大きさのまま
+    /// (拡大して上下が切れた表示) が、次にレイアウトがたまたま
+    /// 走るまで残ってしまう。戻った時点でこちらから合わせ直し、
+    /// レイアウトまで済ませることで、正しい大きさで画面へ
+    /// 収まるようにする (標準の再生部品の経路では、レイアウト
+    /// のたびに映像の層の大きさを合わせ直しているため、この
+    /// ずれは起きない)。
+    func restoreRenderingLayout() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.disposed,
+                  let hostView = self.hostView,
+                  let renderingView = self.renderingView,
+                  renderingView.superview === hostView else { return }
+            if renderingView.frame != hostView.bounds {
+                renderingView.frame = hostView.bounds
+            }
+            hostView.setNeedsLayout()
+            renderingView.setNeedsLayout()
+            hostView.layoutIfNeeded()
+        }
     }
 
     // MARK: - VLCPictureInPictureDrawable
