@@ -1634,10 +1634,14 @@ final class PlayerViewController: UIViewController {
         commentOverlay.accessibilityLabel = "コメント表示"
         videoContainer.addSubview(commentOverlay)
         // 音声のみのときに映像の代わりへ出す大きなサムネイル
-        // (音声モードのパネルを下げた状態のとき)。映像への
-        // タップの操作は下の映像側で受けるため、ここは触らせない。
+        // (パネルに覆われていない場面で見える。ドラッグの途中や
+        // 小さい窓のとき)。映像の領域に対して8割の大きさで、
+        // 中央に置く (角丸はパネルの中のサムネイルと揃える)。
+        // 映像へのタップの操作は下の映像側で受けるため、
+        // ここは触らせない。
         audioAreaThumbnailView.contentMode = .scaleAspectFill
         audioAreaThumbnailView.clipsToBounds = true
+        audioAreaThumbnailView.layer.cornerRadius = 12
         audioAreaThumbnailView.isUserInteractionEnabled = false
         audioAreaThumbnailView.isHidden = true
         audioAreaThumbnailView.translatesAutoresizingMaskIntoConstraints = false
@@ -1652,10 +1656,12 @@ final class PlayerViewController: UIViewController {
         audioAreaThumbnailPlaceholder.translatesAutoresizingMaskIntoConstraints = false
         videoContainer.addSubview(audioAreaThumbnailPlaceholder)
         NSLayoutConstraint.activate([
-            audioAreaThumbnailView.topAnchor.constraint(equalTo: videoContainer.topAnchor),
-            audioAreaThumbnailView.bottomAnchor.constraint(equalTo: videoContainer.bottomAnchor),
-            audioAreaThumbnailView.leadingAnchor.constraint(equalTo: videoContainer.leadingAnchor),
-            audioAreaThumbnailView.trailingAnchor.constraint(equalTo: videoContainer.trailingAnchor),
+            audioAreaThumbnailView.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
+            audioAreaThumbnailView.centerYAnchor.constraint(equalTo: videoContainer.centerYAnchor),
+            audioAreaThumbnailView.widthAnchor.constraint(
+                equalTo: videoContainer.widthAnchor, multiplier: 0.8),
+            audioAreaThumbnailView.heightAnchor.constraint(
+                equalTo: videoContainer.heightAnchor, multiplier: 0.8),
             audioAreaThumbnailPlaceholder.centerXAnchor.constraint(equalTo: videoContainer.centerXAnchor),
             audioAreaThumbnailPlaceholder.centerYAnchor.constraint(equalTo: videoContainer.centerYAnchor),
         ])
