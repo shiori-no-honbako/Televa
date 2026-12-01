@@ -259,24 +259,83 @@ final class VLCPiPDrawable: NSObject, VLCDrawable, VLCPictureInPictureDrawable, 
 
     /// シークが完了して再生位置が動き出したときに、描画用の
     /// ビューの大きさを映像の枠へ合わせ直す (元の画面から呼ぶ)。
+    ///
     /// シークの完了後にも、描画用のビューやその中の表示の層の
     /// 大きさが、映像の枠とずれたまま (拡大して端が切れた表示)
-    /// 残ることがある。録画の再生では、シークの完了後に大きさを
-    /// 合わせ直す処理がどこにも無く、ずれた大きさは、全画面への
-    /// 切り替えなどでレイアウトがたまたま走るまで残ってしまう
-    /// (小窓再生から戻るときと同じ形の問題で、そちらの直しは
-    /// restoreRenderingLayout の呼び出し側にある)。ここでは
-    /// そちらと同じ合わせ直しを、即時に1回、少し置いて
-    /// (0.5秒後) もう1回の二段構えで行う。置いた後の再実行は、
-    /// その間に小窓再生が始まっていたら (描き先が小窓側へ
-    /// 移っているため)、また後片付けが済んでいたら行わない。
+    /// 残ることがある。当初は restoreRenderingLayout と同じ
+    /// 合わせ直しをここでも行ったが、実機では直らなかった。
+    /// コードで確認できた範囲では、合わせ直しの時点で描画用の
+    /// ビューのフレームは既に映像の枠と一致していて、
+    /// restoreRenderingLayout はフレームの代入自体を行わず、
+    /// 大きさは最初から最後まで変わっていなかった。全画面への
+    /// 切り替えで直るのは、映像の枠の大きさ自体が変わり、描画用
+    /// のビューの大きさも実際に変わるためと考えられる (再生
+    /// 部品の内側で表示領域がどう計算し直されるかは、こちら
+    /// からは読み取れないため、この部分は見立て)。
+    ///
+    /// そのためここでは、大きさの変化そのものを意図的に起こす。
+    /// 描画用のビューの高さを 1pt だけ小さくしてレイアウトを
+    /// 済ませ、間を置かずに正しい大きさへ戻してもう一度
+    /// レイアウトを済ませる。縮める処理と戻す処理は同じメイン
+    /// 側の処理の中で続けて行い、その間に画面への反映は入ら
+    /// ないため、縮んだ状態が利用者の目に触れることはない想定
+    /// (実機での確認はまだ取れていない)。シークの直後は映像が
+    /// 出ていないか出始めのことが多い点でも、目に触れにくい。
+    /// 合わせ直しは即時に1回、少し置いて (0.5秒後) もう1回の
+    /// 二段構えで行う。置いた後の再実行は、その間に小窓再生が
+    /// 始まっていたら (描き先が小窓側へ移っているため)、また
+    /// 後片付けが済んでいたら行わない。大きさを変える繰り返し
+    /// 自体も、小窓再生の開始手続き中と最中は行わない。
+    /// 実行したときは、実行前・途中・実行後の大きさを診断の
+    /// 記録へ残す。
     func resyncRenderingLayoutAfterSeek() {
-        restoreRenderingLayout()
+        performSeekLayoutCycle()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self, !self.disposed,
                   !self.isActive, !self.isPending else { return }
-            self.restoreRenderingLayout()
+            self.performSeekLayoutCycle()
         }
+    }
+
+    /// 大きさの変化を意図的に起こして、描画用のビューの表示
+    /// 領域を計算し直させる (シーク後の合わせ直し専用)。
+    /// 小窓再生から戻るときの restoreRenderingLayout は従来
+    /// どおりで、こちらは使わない。
+    private func performSeekLayoutCycle() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.disposed,
+                  !self.isActive, !self.isPending,
+                  let hostView = self.hostView,
+                  let renderingView = self.renderingView,
+                  renderingView.superview === hostView else { return }
+            let target = hostView.bounds
+            let before = renderingView.frame.size
+            var via = before
+            // 映像の枠の高さに余裕があるときだけ、1pt 縮める。
+            // 縮めた状態でレイアウトを済ませることで、大きさの
+            // 変化を描画側へ実際に伝える。
+            if target.height > 1 {
+                var shrunk = target
+                shrunk.size.height -= 1
+                renderingView.frame = shrunk
+                via = shrunk.size
+                renderingView.setNeedsLayout()
+                hostView.layoutIfNeeded()
+            }
+            renderingView.frame = target
+            hostView.setNeedsLayout()
+            renderingView.setNeedsLayout()
+            hostView.layoutIfNeeded()
+            let after = renderingView.frame.size
+            PlaybackDiagnostics.shared.log(
+                "layoutResync",
+                "reason=seek from=\(Self.sizeText(before)) via=\(Self.sizeText(via)) to=\(Self.sizeText(after))")
+        }
+    }
+
+    /// 大きさを記録用の短い文字列にする (幅x高さ)。
+    private static func sizeText(_ size: CGSize) -> String {
+        String(format: "%.0fx%.0f", size.width, size.height)
     }
 
     // MARK: - VLCPictureInPictureDrawable
