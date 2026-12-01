@@ -23,8 +23,7 @@ final class GeneralSettingsViewController: SettingsDetailViewController, UITextF
     private let jikkyoForceSwitch = UISwitch()
     private let use28HourClockSwitch = UISwitch()
     private let originalTimeSwitch = UISwitch()
-    private let seekBackwardButton = RippleButton()
-    private let seekForwardButton = RippleButton()
+    private let skipSecondsButton = RippleButton()
     private let playbackRateButton = RippleButton()
     private let resumeRewindButton = RippleButton()
     private let cmAutoSkipSwitch = UISwitch()
@@ -87,7 +86,7 @@ final class GeneralSettingsViewController: SettingsDetailViewController, UITextF
     }
 
     private func buildItems() {
-        for button in [seekBackwardButton, seekForwardButton, playbackRateButton,
+        for button in [skipSecondsButton, playbackRateButton,
                        resumeRewindButton, panelTabButton, hashtagPositionButton,
                        clockScopeButton] {
             styleSelectButton(button)
@@ -187,8 +186,7 @@ final class GeneralSettingsViewController: SettingsDetailViewController, UITextF
             itemGroup(title: "パネルのタブの表示", field: panelTabVisibilityField),
             itemGroup(title: "ツイートにつけるハッシュタグの位置", field: hashtagPositionButton),
             itemGroup(title: "視聴履歴の保持件数", field: maxCountRow),
-            itemGroup(title: "スキップ秒数 (戻し)", field: seekBackwardButton, syncDisabled: true),
-            itemGroup(title: "スキップ秒数 (送り)", field: seekForwardButton, syncDisabled: true),
+            itemGroup(title: "スキップ送り / 戻し", field: skipSecondsButton, syncDisabled: true),
             itemGroup(title: "録画再生の再生速度", field: playbackRateField, syncDisabled: true),
             itemGroup(title: "再開時の巻き戻し", field: resumeRewindField, syncDisabled: true),
             itemGroup(title: "CM自動スキップ", field: makeSwitchRow(
@@ -203,13 +201,9 @@ final class GeneralSettingsViewController: SettingsDetailViewController, UITextF
 
     private func reloadValues() {
         let store = SettingsStore.shared
-        updateSecondsButton(seekBackwardButton, choices: SettingsStore.seekBackwardChoices,
-                            selected: store.seekBackwardSeconds) {
-            SettingsStore.shared.seekBackwardSeconds = $0
-        }
-        updateSecondsButton(seekForwardButton, choices: SettingsStore.seekForwardChoices,
-                            selected: store.seekForwardSeconds) {
-            SettingsStore.shared.seekForwardSeconds = $0
+        updateSecondsButton(skipSecondsButton, choices: SettingsStore.skipChoices,
+                            selected: store.skipSeconds) {
+            SettingsStore.shared.skipSeconds = $0
         }
         updateSecondsButton(resumeRewindButton, choices: SettingsStore.resumeRewindChoices,
                             selected: store.resumeRewindSeconds) {

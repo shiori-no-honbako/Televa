@@ -188,6 +188,9 @@ final class SettingsStore {
         // 回線やテレビ/ビデオでは分かれない、録画再生だけの設定)。
         static let seekBackwardSeconds = "viewer_video_seek_backward_seconds"
         static let seekForwardSeconds = "viewer_video_seek_forward_seconds"
+        // スキップ送り / 戻し (送りと戻しで同じ秒数の1項目に
+        // まとめたもの)。旧キーは、値の引き継ぎのために残してある。
+        static let skipSeconds = "viewer_video_skip_seconds"
         static let playbackRate = "viewer_video_playback_rate"
         static let repeatPlayback = "viewer_repeat_playback"
         static let lshapedScreenCropEnabled = "viewer_lshaped_screen_crop_enabled"
@@ -656,46 +659,64 @@ final class SettingsStore {
 
     // MARK: - 再生まわりの正式な設定 (録画再生だけ・回線では分かれない)
 
-    /// スキップ秒数 (戻し) の選択肢と既定値。Web 版 (改造) と同じ。
-    static let seekBackwardChoices = [5, 10, 15, 30]
-    static let defaultSeekBackwardSeconds = 10
-    /// スキップ秒数 (送り) の選択肢と既定値。Web 版 (改造) と同じ。
-    static let seekForwardChoices = [10, 15, 30, 60]
-    static let defaultSeekForwardSeconds = 30
-    /// 再生速度の選択肢と既定値。Web 版 (改造) と同じ。
+    /// スキップ送り / 戻しの選択肢と既定値。以前は送りと戻しで
+    /// 別の項目だったが、YouTube と同じ形 (ダブルタップシーク) に
+    /// 合わせて、送りと戻しで同じ秒数を使う1項目にまとめた。
+    /// 映像のダブルタップシークと、音声モードの ±秒数ボタンが、
+    /// 両方向ともこの秒数で動く。
+    static let skipChoices = [5, 10, 15, 20, 30, 60]
+    static let defaultSkipSeconds = 10
+    /// 再生速度の選択肢 (設定の「全般」のメニュー用)。Web 版 (改造) と同じ。
     static let playbackRateChoices: [Double] = [0.75, 1, 1.25, 1.5, 1.75, 2]
     static let defaultPlaybackRate = 1.0
+    /// 再生速度の範囲と刻み。再生画面の速度カードが、この範囲を
+    /// この刻みで選べる。範囲は、AVPlayer 経路 (HLS) と VLCKit
+    /// 経路の両方で再生が続く範囲に収めてある (下限は AVPlayer の
+    /// 低速再生の下限、上限は速度カードのプリセットの最大値)。
+    static let playbackRateRange: ClosedRange<Double> = 0.5...3.0
+    static let playbackRateStep = 0.05
+    /// 速度カードのプリセット。
+    static let playbackRatePresets: [Double] = [1.0, 1.25, 1.5, 2.0, 3.0]
     /// 再開時の巻き戻し秒数の選択肢と既定値。改造側の仕様確認済み。
     static let resumeRewindChoices = [0, 5, 10, 15, 30]
     static let defaultResumeRewindSeconds = 10
 
-    /// スキップ秒数 (戻し)。再生画面の戻しボタンがこの秒数だけ戻る。
-    var seekBackwardSeconds: Int {
+    /// スキップ送り / 戻しの秒数。
+    /// 新しいキーが未保存の間は、旧「スキップ秒数 (戻し)」の
+    /// 保存値を引き継ぐ (戻しの旧選択肢 5/10/15/30 は、新しい
+    /// 選択肢にすべて含まれるため、そのまま使える)。
+    var skipSeconds: Int {
         get {
-            let value = defaults.integer(forKey: Key.seekBackwardSeconds)
-            return Self.seekBackwardChoices.contains(value) ? value : Self.defaultSeekBackwardSeconds
+            let value = defaults.integer(forKey: Key.skipSeconds)
+            if Self.skipChoices.contains(value) { return value }
+            let legacy = defaults.integer(forKey: Key.seekBackwardSeconds)
+            if Self.skipChoices.contains(legacy) { return legacy }
+            return Self.defaultSkipSeconds
         }
-        set { defaults.set(newValue, forKey: Key.seekBackwardSeconds) }
-    }
-
-    /// スキップ秒数 (送り)。再生画面の送りボタンがこの秒数だけ進む。
-    var seekForwardSeconds: Int {
-        get {
-            let value = defaults.integer(forKey: Key.seekForwardSeconds)
-            return Self.seekForwardChoices.contains(value) ? value : Self.defaultSeekForwardSeconds
-        }
-        set { defaults.set(newValue, forKey: Key.seekForwardSeconds) }
+        set { defaults.set(newValue, forKey: Key.skipSeconds) }
     }
 
     /// 録画再生の再生速度 (前回の速度の記憶を兼ねる)。
     /// 再生を始めるときはこの速度で始め、再生中に変えたらその場でここへ書き戻す
     /// (Web 版 (改造) の効き方と同じ)。
+    /// 保存値の判定は、速度カードで細かく選んだ値もそのまま
+    /// 残せるよう、範囲と刻みで行う (従来の選択肢の値も、範囲と
+    /// 刻みに合うため、そのまま引き継がれる)。
     var playbackRate: Double {
         get {
             let value = defaults.double(forKey: Key.playbackRate)
-            return Self.playbackRateChoices.contains(value) ? value : Self.defaultPlaybackRate
+            return Self.snapPlaybackRate(value) ?? Self.defaultPlaybackRate
         }
         set { defaults.set(newValue, forKey: Key.playbackRate) }
+    }
+
+    /// 速度の値を、範囲内かつ刻みに合う値へ丸める。範囲外や
+    /// 有限でない値は nil (保存値として扱わない)。
+    static func snapPlaybackRate(_ value: Double) -> Double? {
+        guard value.isFinite, playbackRateRange.contains(value) else { return nil }
+        let snapped = (value / playbackRateStep).rounded() * playbackRateStep
+        // 浮動小数の誤差を消すため、小数第2位までで丸める。
+        return (snapped * 100).rounded() / 100
     }
 
     /// リピート再生 (録画再生の設定パネルのトグル)。オンのときは、

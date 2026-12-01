@@ -89,8 +89,8 @@ final class NowPlayingManager {
         // リモート操作のスキップ間隔は、録画再生の設定値に合わせておく
         // (実際の移動は所有中の画面の設定値どおりの処理で行われる)。
         let center = MPRemoteCommandCenter.shared()
-        center.skipForwardCommand.preferredIntervals = [NSNumber(value: SettingsStore.shared.seekForwardSeconds)]
-        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: SettingsStore.shared.seekBackwardSeconds)]
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: SettingsStore.shared.skipSeconds)]
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: SettingsStore.shared.skipSeconds)]
         updateCommandAvailability()
     }
 
