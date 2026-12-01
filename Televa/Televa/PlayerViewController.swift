@@ -3289,6 +3289,19 @@ final class PlayerViewController: UIViewController {
         // 左右の余白 (24×2) を引いた327の中に収まる。
         transportRow.spacing = 12
         transportRow.translatesAutoresizingMaskIntoConstraints = false
+        // 横並びの枠は中身の幅に合わせ、入れ物の中央に置く。
+        // 前の話・次の話が無いときは、残りの3つが12の間隔の
+        // まま中央にまとまる (枠を幅いっぱいにすると、余った
+        // 幅が間の隙間に回り、戻す・進めるが離れて見えるため)。
+        // 全部出すときは中身が324になり、今までと同じ並びになる。
+        let transportContainer = UIView()
+        transportContainer.translatesAutoresizingMaskIntoConstraints = false
+        transportContainer.addSubview(transportRow)
+        NSLayoutConstraint.activate([
+            transportRow.centerXAnchor.constraint(equalTo: transportContainer.centerXAnchor),
+            transportRow.topAnchor.constraint(equalTo: transportContainer.topAnchor),
+            transportRow.bottomAnchor.constraint(equalTo: transportContainer.bottomAnchor),
+        ])
 
         // 下段の補助の操作 (映像と音声の切り替え・再生速度)。
         audioFormToggleButton.addTarget(self, action: #selector(toggleAudioForm), for: .touchUpInside)
@@ -3322,7 +3335,7 @@ final class PlayerViewController: UIViewController {
         // 中身の縦並び。間隔は、以前の全面の画面の並びと同じにする。
         let stack = audioPanelStack
         for arranged in [audioThumbnailBox, audioTitleLabel, audioMetaLabel,
-                         audioInfoSpacer, seekBox, transportRow,
+                         audioInfoSpacer, seekBox, transportContainer,
                          audioBottomSpacer, bottomRow] {
             stack.addArrangedSubview(arranged)
         }
@@ -3333,7 +3346,7 @@ final class PlayerViewController: UIViewController {
         stack.setCustomSpacing(6, after: audioTitleLabel)
         stack.setCustomSpacing(28, after: audioMetaLabel)
         stack.setCustomSpacing(20, after: seekBox)
-        stack.setCustomSpacing(28, after: transportRow)
+        stack.setCustomSpacing(28, after: transportContainer)
 
         let guide = audioContentView.safeAreaLayoutGuide
         let topConstraint = audioPanel.topAnchor.constraint(
