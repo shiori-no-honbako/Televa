@@ -667,10 +667,6 @@ final class PlayerViewController: UIViewController {
     /// 映像の右下に重ねる全画面ボタン (Web 版と同じ置き場所のアイコン)。
     /// 全画面の間は、元へ戻すアイコンに変える。
     private let fullscreenEnterButton = RippleButton()
-    /// 小窓再生のボタン (操作帯の右端、全画面ボタンの隣)。
-    /// 小窓再生の受け口がある経路でのみ出す (出し分けは
-    /// updatePiPButton)。
-    private let pipButton = RippleButton()
     /// 全画面のまま画面を離れたとき (全画面では戻るボタンが出ないため
     /// スワイプで戻る場合がある) に、向きを戻す要求を出す先の控え。
     private weak var fullscreenWindowScene: UIWindowScene?
@@ -1153,7 +1149,10 @@ final class PlayerViewController: UIViewController {
             forName: UIApplication.willEnterForegroundNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            self?.scheduleHideControls()
+            guard let self else { return }
+            self.scheduleHideControls()
+            // 小窓再生の最中に戻ってきたら、映像を画面の中へ戻す。
+            self.restorePiPToInlineIfNeeded()
         }
         // 録画中の番組は追いかけ再生として、先端追従を効かせる。
         chaseFollowActive = recordingInProgress
@@ -1398,6 +1397,14 @@ final class PlayerViewController: UIViewController {
             leftScreenDuringPiP = false
             Self.retainedForPiP = nil
         }
+        // 小窓再生が続いたまま、この画面が再び見えるようになったら、
+        // 小窓を終えて映像を画面の中へ戻す。戻す操作の受け口の
+        // 処理と重ならないよう、このターンの終わりに回す。
+        if pipInProgress {
+            DispatchQueue.main.async { [weak self] in
+                self?.restorePiPToInlineIfNeeded()
+            }
+        }
         // 次の話など別の画面へ進んで戻ってきたときは、離れるときに
         // 片付けた再生を作り直す (この画面が閉じられた場合はここへは
         // 来ない)。全画面はこの画面の中の状態で、離れる扱いには
@@ -1595,11 +1602,6 @@ final class PlayerViewController: UIViewController {
         fullscreenEnterButton.addTarget(self, action: #selector(toggleFullscreen), for: .touchUpInside)
         updateFullscreenEnterButton()
 
-        // 小窓再生のボタン (全画面ボタンの隣)。標準の再生部品の経路
-        // でのみ出す (出し分けと見た目は updatePiPButton)。
-        pipButton.addTarget(self, action: #selector(togglePiP), for: .touchUpInside)
-        updatePiPButton()
-
         // 設定ボタン (歯車)。再生中の設定パネルを開く (パネルの中身は
         // buildSettingsPanelRows、置き場所は applySettingsPanelPlacement)。
         settingsButton.setImage(
@@ -1617,7 +1619,7 @@ final class PlayerViewController: UIViewController {
         // 狭い画面で時刻表示と場所を取り合うときは、時刻を潰さず
         // 箱の幅だけが譲るようにしておく (通常は 40 のまま)。
         for button in [restartButton, captureButton, captionButton, commentButton,
-                       settingsButton, pipButton, fullscreenEnterButton] {
+                       settingsButton, fullscreenEnterButton] {
             let width = button.widthAnchor.constraint(equalToConstant: 40)
             width.priority = .defaultHigh
             width.isActive = true
@@ -1704,9 +1706,10 @@ final class PlayerViewController: UIViewController {
         centerTransport.translatesAutoresizingMaskIntoConstraints = false
 
         // 下の帯の並び: 左に時刻表示 [現在時刻 / 全体の長さ]、右に
-        // [再起動・撮影・字幕切り替え・コメント切り替え・設定・小窓再生・全画面]。
+        // [再起動・撮影・字幕切り替え・コメント切り替え・設定・全画面]。
+        // 小窓再生はボタンではなく出入りが自動のため、ここには置かない。
         // 全画面でも同じ並び (この行は全画面と共用)。
-        let rightGroup = UIStackView(arrangedSubviews: [restartButton, captureButton, captionButton, commentButton, settingsButton, pipButton, fullscreenEnterButton])
+        let rightGroup = UIStackView(arrangedSubviews: [restartButton, captureButton, captionButton, commentButton, settingsButton, fullscreenEnterButton])
         rightGroup.axis = .horizontal
         // 本家はボタンの箱 (40pt) がそのまま並んで間隔を決める
         // ため、並び自体の間隔は置かない。
@@ -4539,6 +4542,9 @@ final class PlayerViewController: UIViewController {
         // 小窓再生の橋渡し (窓側の操作をこの画面の再生へ渡す)
         // もここで用意する。
         let pipDrawable = VLCPiPDrawable(hostView: surfaceView)
+        // 小窓再生の自動開始は、音声のみの間だけ止める (映像の
+        // 無い小窓が出てしまわないように)。
+        pipDrawable.canAutoStartProvider = { [weak self] in self?.audioOnly == false }
         pipDrawable.timeProvider = { [weak self] in self?.currentPosition() ?? 0 }
         // 長さの渡し先 (窓側の移動の計算と長さ表示) も、シークの
         // 物差しに合わせる (時間軸がずれている間は既知の録画の
@@ -4569,7 +4575,6 @@ final class PlayerViewController: UIViewController {
             if pipDrawable.isPending || pipDrawable.isActive {
                 self.pipInProgress = true
             }
-            self.updatePiPButton()
         }
         pipDrawable.onRestoreInterface = { [weak self, weak pipDrawable] in
             guard let self, let pipDrawable,
@@ -4580,7 +4585,6 @@ final class PlayerViewController: UIViewController {
             guard let self, let pipDrawable,
                   self.vlcPiPDrawable === pipDrawable else { return }
             self.pipInProgress = false
-            self.updatePiPButton()
             // 小窓再生の最中に画面を離れていて、画面へ戻る形で
             // 終わらなかった場合は、遅らせていた後片付けをここで
             // 行う (標準の再生部品の経路の受け口と同じ扱い)。
@@ -4612,7 +4616,6 @@ final class PlayerViewController: UIViewController {
             guard let self, let pipDrawable,
                   self.vlcPiPDrawable === pipDrawable else { return }
             self.pipInProgress = false
-            self.updatePiPButton()
             self.messageLabel.text = "小窓再生を開始できませんでした。"
             // 開始待ちの間に画面を離れていた場合は、保持を解いて
             // 後片付けする (小窓は始まらなかったため、終わりの
@@ -4934,7 +4937,6 @@ final class PlayerViewController: UIViewController {
             }
             self.pipController = nil
         }
-        updatePiPButton()
         if let itemEndObserver {
             NotificationCenter.default.removeObserver(itemEndObserver)
             self.itemEndObserver = nil
@@ -7624,65 +7626,42 @@ final class PlayerViewController: UIViewController {
     // MARK: - 小窓再生 (PiP)
 
     /// 小窓再生の受け口を用意する。標準の再生部品の映像の層が
-    /// できたときに呼ぶ。対応していない端末では用意しない
-    /// (ボタンも出ない)。
+    /// できたときに呼ぶ。対応していない端末では用意しない。
+    /// 小窓再生はボタンではなく出入りが自動 (アプリを閉じたら
+    /// 小窓、戻ったら画面内) のため、自動開始も有効にしておく。
+    /// 音声のみの間は自動開始を止める (映像の無い小窓が出て
+    /// しまわないように)。
     private func setupPictureInPictureIfPossible(layer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported(),
               let controller = AVPictureInPictureController(playerLayer: layer) else { return }
         controller.delegate = self
+        controller.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
         pipController = controller
-        updatePiPButton()
     }
 
-    /// 小窓再生ボタンの出し分けと見た目を合わせる。
-    /// 受け口がある (標準の再生部品の経路で再生しているか、
-    /// VLCKit の経路で小窓再生の用意ができている) ときで、
-    /// 音声のみでないときだけ出す。最中は終えるアイコンに変える。
-    private func updatePiPButton() {
-        var available = pipController != nil
+    /// 小窓再生の最中にアプリへ戻ってきて、この画面が見えている
+    /// ときは、小窓を終えて映像を画面の中へ戻す (YouTube と同じ
+    /// 出入りの形。位置と再生・停止の状態はそのまま保たれる)。
+    /// 別の画面が出ているときや、画面を離れたまま小窓再生が
+    /// 続いているときは、小窓のままにする。
+    private func restorePiPToInlineIfNeeded() {
+        guard view.window != nil,
+              navigationController?.topViewController === self
+                || miniPlayerIsMiniAppearance else { return }
 #if canImport(VLCKit)
-        available = available || vlcPiPDrawable?.isReady == true
-#endif
-        available = available && !audioOnly
-        pipButton.isHidden = !available
-        // 絵は本家の再生部品の小窓の絵で、開始・終了とも同じ絵
-        // (本家も絵は切り替えない)。状態の区別は案内の文で付ける。
-        pipButton.setImage(
-            UIImage.bundledTemplateIcon(named: "ic_dplayer_pip", pointSize: 24,
-                                        fallbackSystemName: pipInProgress ? "pip.exit" : "pip.enter"),
-            for: .normal)
-        pipButton.tintColor = .white
-        pipButton.accessibilityLabel = pipInProgress ? "小窓再生を終了する" : "小窓再生にする"
-    }
-
-    @objc private func togglePiP() {
-        // VLCKit の経路で再生している間は、そちらの小窓再生を
-        // 扱う (受け口は経路ごとにどちらか一方だけが用意される)。
-#if canImport(VLCKit)
-        if vlcPlayer != nil, let vlcPiPDrawable {
-            if vlcPiPDrawable.isActive || vlcPiPDrawable.isPending {
-                // 開始の手続きだけを取り消した場合は、終わりの
-                // 知らせが来ないため、ここで最中の扱いを解く。
-                let wasPendingOnly = vlcPiPDrawable.isPending && !vlcPiPDrawable.isActive
-                vlcPiPDrawable.stop()
-                if wasPendingOnly {
-                    pipInProgress = false
-                    updatePiPButton()
-                }
-            } else {
-                vlcPiPDrawable.start()
-            }
-            scheduleHideControls()
+        if vlcPlayer != nil, let vlcPiPDrawable,
+           vlcPiPDrawable.isActive || vlcPiPDrawable.isPending {
+            // 終わりの知らせ側で、再生が止まったままにならない
+            // ようにする既存の処理がそのまま働く。
+            vlcPiPDrawable.stop()
             return
         }
 #endif
-        guard let pipController else { return }
-        if pipController.isPictureInPictureActive {
+        if let pipController, pipController.isPictureInPictureActive {
+            // 戻す操作の受け口は呼ばれない終わり方だが、再生は
+            // そのまま画面の中で続く (止まることはない)。
             pipController.stopPictureInPicture()
-        } else {
-            pipController.startPictureInPicture()
         }
-        scheduleHideControls()
     }
 
     /// 小窓再生の最中に離れたまま残っている録画再生画面があれば
@@ -7753,9 +7732,9 @@ final class PlayerViewController: UIViewController {
         applyCommentDisplayState()
         // 字幕も同じく、音声のみの間は出さず、戻したら再開する。
         applyCaptionDisplayState()
-        // 小窓再生は映像の層を出す仕組みのため、音声のみの間は
-        // ボタンを出さない (出し分けは updatePiPButton)。
-        updatePiPButton()
+        // 小窓再生は映像を出す仕組みのため、音声のみの間は
+        // 自動開始を止める (映像の無い小窓が出てしまわないように)。
+        pipController?.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
     }
 }
 
@@ -7766,14 +7745,12 @@ extension PlayerViewController: AVPictureInPictureControllerDelegate {
         _ pictureInPictureController: AVPictureInPictureController
     ) {
         pipInProgress = true
-        updatePiPButton()
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
         pipInProgress = false
-        updatePiPButton()
         // 小窓再生の最中に画面を離れていて、画面へ戻る形で終わら
         // なかった場合は、遅らせていた後片付けをここで行う
         // (位置の報告やセッションの終了は、この時点の位置で行う)。
@@ -7791,7 +7768,6 @@ extension PlayerViewController: AVPictureInPictureControllerDelegate {
         failedToStartPictureInPictureWithError error: Error
     ) {
         pipInProgress = false
-        updatePiPButton()
         messageLabel.text = "小窓再生を開始できませんでした。"
     }
 
