@@ -2600,47 +2600,63 @@ final class LivePlayerViewController: UIViewController {
     /// つなぎ、状態の持ち方は今までと変えない。
     private func buildSettingsPanelRows() -> [PlayerSettingsPanelView.Row] {
         let store = SettingsStore.shared
-        return [
-            .init(key: "quality", title: "画質", control: .value(
+        let qualityRow = PlayerSettingsPanelView.Row(
+            key: "quality", title: "画質", control: .value(
                 text: SettingsStore.qualityDisplayName(
-                    quality, dataSaverMode: store.dataSaverMode(media: .tv, profile: profile)),
-                menu: makeQualityMenu())),
-            .init(key: "profile", title: "モバイル回線向け画質", control: .toggle(
+                    quality, dataSaverMode: store.dataSaverMode(media: .live, profile: profile)),
+                menu: makeQualityMenu()))
+        let profileRow = PlayerSettingsPanelView.Row(
+            key: "profile", title: "モバイル回線向け画質", control: .toggle(
                 isOn: profile == .cellular,
                 onChange: { [weak self] on in
                     guard let self, on != (self.profile == .cellular) else { return }
                     self.toggleProfile()
                     self.refreshSettingsPanelRows()
-                })),
-            .init(key: "audioOnly", title: "音声のみ再生", control: .toggle(
-                isOn: audioOnly,
-                onChange: { [weak self] on in
-                    guard let self, on != self.audioOnly else { return }
-                    self.toggleAudioOnly()
-                    self.refreshSettingsPanelRows()
-                })),
-            .init(key: "comments", title: "実況コメント表示", control: .toggle(
+                }))
+        let commentsRow = PlayerSettingsPanelView.Row(
+            key: "comments", title: "実況コメント表示", control: .toggle(
                 isOn: store.showComments,
                 onChange: { [weak self] on in
                     guard let self, on != SettingsStore.shared.showComments else { return }
                     self.toggleComments()
-                })),
-            .init(key: "captions", title: "字幕表示", control: .toggle(
+                }))
+        let captionsRow = PlayerSettingsPanelView.Row(
+            key: "captions", title: "字幕表示", control: .toggle(
                 isOn: store.showCaptions,
                 onChange: { [weak self] on in
                     guard let self, on != SettingsStore.shared.showCaptions else { return }
                     self.toggleCaptions()
-                })),
-            .init(key: "captureSaveMode", title: "キャプチャの保存先", control: .value(
+                }))
+        // 音声のみはトグルではなくボタン。押すと音声のみが
+        // 切り替わり、パネルは閉じる (録画側と同じ扱い)。
+        // 音声のみの間は、行の右に状態を出す。
+        let audioOnlyRow = PlayerSettingsPanelView.Row(
+            key: "audioOnly", title: "音声のみ", control: .button(
+                text: audioOnly ? "オン" : nil,
+                handler: { [weak self] in
+                    guard let self else { return }
+                    self.toggleAudioOnly()
+                    self.closeSettingsPanel()
+                }))
+        let captureSaveModeRow = PlayerSettingsPanelView.Row(
+            key: "captureSaveMode", title: "キャプチャの保存先", control: .value(
                 text: SyncedSettingsStore.shared.current.captureSaveMode.title,
-                menu: makeCaptureSaveModeMenu())),
-            .init(key: "captureCaptionMode", title: "キャプチャの字幕", control: .value(
+                menu: makeCaptureSaveModeMenu()))
+        let captureCaptionModeRow = PlayerSettingsPanelView.Row(
+            key: "captureCaptionMode", title: "キャプチャの字幕", control: .value(
                 text: SyncedSettingsStore.shared.current.captureCaptionMode.title,
-                menu: makeCaptureCaptionModeMenu())),
-            .init(key: "lshapedCrop", title: "L字画面のクロップ", control: .disclosure(
+                menu: makeCaptureCaptionModeMenu()))
+        let lshapedCropRow = PlayerSettingsPanelView.Row(
+            key: "lshapedCrop", title: "L字画面のクロップ", control: .disclosure(
                 text: SettingsStore.shared.lshapedScreenCropEnabled ? "オン" : "オフ",
-                handler: { [weak self] in self?.openCropPanel() })),
-        ]
+                handler: { [weak self] in self?.openCropPanel() }))
+        // 1段目は画質・字幕表示・音声のみ・その他だけにし、
+        // 残りは「その他」に括る (並び順は従来のまま保つ)。
+        let moreRow = PlayerSettingsPanelView.Row(
+            key: "more", title: "その他", control: .group(rows: [
+                profileRow, commentsRow, captureSaveModeRow,
+                captureCaptionModeRow, lshapedCropRow]))
+        return [qualityRow, captionsRow, audioOnlyRow, moreRow]
     }
 
     /// キャプチャの保存先の選択肢 (同期設定 capture_save_mode)。
