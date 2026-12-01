@@ -5423,7 +5423,8 @@ final class PlayerViewController: UIViewController {
                     // 側の resyncRenderingLayoutAfterSeek の
                     // コメント参照)。開始直後の続き位置への移動も、
                     // この地点を通るため同じように拾える。
-                    PlaybackDiagnostics.shared.log("layoutResync", "reason=seek")
+                    // 合わせ直しを実行した記録は、実行前後の
+                    // 大きさとあわせて描き先側が残す。
                     vlcPiPDrawable?.resyncRenderingLayoutAfterSeek()
                 }
                 // 診断の記録: 書き戻しの関門の開閉と、映像出力の
