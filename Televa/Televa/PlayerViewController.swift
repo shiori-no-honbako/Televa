@@ -741,6 +741,22 @@ final class PlayerViewController: UIViewController {
     /// (本家の設定カバーと同じ、黒の半透明)。押すと設定を閉じる。
     /// 他の置き方では出さない。
     private let settingsCoverView = UIView()
+    // MARK: 再生速度のカード
+    /// 再生速度を選ぶカードの覆い (画面全体。押すと閉じる)。
+    /// カード自体は、この覆いの下端に寄せて置く (YouTube と
+    /// 同じ形。全画面の横向きでも、下から出るカードにする)。
+    private let rateCardOverlay = UIView()
+    private let rateCard = UIView()
+    /// カード中央の現在の倍率の表示 (例: 1.00x)。
+    private let rateCardValueLabel = UILabel()
+    /// カードのスライダー (範囲と刻みは SettingsStore の決まり)。
+    private let rateCardSlider = UISlider()
+    /// カード下段のプリセットのボタン (並びは
+    /// SettingsStore.playbackRatePresets と同じ順)。
+    private var ratePresetButtons: [UIButton] = []
+    /// カードの後ろの薄暗い部分 (押すと閉じる)。
+    private let rateCardDimView = UIView()
+    private var rateCardVisible = false
     /// 固定の出し方でのパネルの高さ (閉じている間は 0)。
     private var settingsPanelDockedHeightConstraint: NSLayoutConstraint?
     /// 重ねの出し方でのパネルの高さ (中身に合わせ、上限は画面の 80%)。
@@ -1105,6 +1121,7 @@ final class PlayerViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = AppPalette.background
         buildLayout()
+        buildRateCard()
         // 情報欄のパネルの既定 (設定の「全般」の値) に、カードの
         // 出し分けを合わせる。出し分けで隠れているパネルが既定
         // だったら、番組情報に倒す。既定のパネルのシート自体は、
@@ -1426,6 +1443,12 @@ final class PlayerViewController: UIViewController {
         navigationController?.setNavigationBarHidden(false, animated: animated)
         hideTimer?.invalidate()
         hideTimer = nil
+        // 速度のカードを開いたまま離れる場合は、閉じておく。
+        if rateCardVisible {
+            rateCardVisible = false
+            rateCardOverlay.alpha = 0
+            rateCardOverlay.isHidden = true
+        }
         // 全画面のまま離れる場合は、向きを戻す要求の出し先を控えておく
         // (離れた後はこの画面の窓が無くなるため)。
         if isFullscreen {
@@ -2709,18 +2732,6 @@ final class PlayerViewController: UIViewController {
         return quality
     }
 
-    private func makePlaybackRateMenu() -> UIMenu {
-        let current = SettingsStore.shared.playbackRate
-        return UIMenu(children: SettingsStore.playbackRateChoices.map { rate in
-            UIAction(
-                title: SettingsStore.playbackRateText(rate),
-                state: rate == current ? .on : .off
-            ) { [weak self] _ in
-                self?.setPlaybackRate(rate)
-            }
-        })
-    }
-
     /// 再生速度を変える。再生中ならその場で効かせ、設定へ書き戻す
     /// (次回も同じ速度で始まる。Web 版 (改造) の効き方と同じ)。
     private func setPlaybackRate(_ rate: Double) {
@@ -2737,6 +2748,192 @@ final class PlayerViewController: UIViewController {
         scheduleHideControls()
         // 設定パネルを開いていれば、値の表示も追いつかせる。
         refreshSettingsPanelRows()
+    }
+
+    // MARK: - 再生速度のカード
+
+    /// 再生速度のカードを用意する (viewDidLoad から呼ぶ)。
+    /// 画面の下から出るカードで、中身は、現在の倍率の表示、
+    /// − と ＋ の丸ボタンに挟まれたスライダー、プリセットの
+    /// 並び (YouTube と同じ形)。全画面の横向きでも、画面の
+    /// 下端に寄せたカードのままにする。
+    private func buildRateCard() {
+        rateCardOverlay.isHidden = true
+        rateCardOverlay.alpha = 0
+        rateCardOverlay.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(rateCardOverlay)
+        rateCardDimView.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+        rateCardDimView.translatesAutoresizingMaskIntoConstraints = false
+        let dimTap = UITapGestureRecognizer(target: self, action: #selector(closePlaybackRateCard))
+        rateCardDimView.addGestureRecognizer(dimTap)
+        rateCardOverlay.addSubview(rateCardDimView)
+
+        rateCard.backgroundColor = PlayerSettingsPanelView.floatingBackgroundColor
+        rateCard.layer.cornerRadius = 16
+        rateCard.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        rateCard.translatesAutoresizingMaskIntoConstraints = false
+        rateCardOverlay.addSubview(rateCard)
+
+        rateCardValueLabel.textColor = AppPalette.text
+        rateCardValueLabel.font = .scaledSystemFont(ofSize: 20, weight: .semibold)
+        rateCardValueLabel.textAlignment = .center
+        rateCardValueLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        rateCardSlider.minimumValue = Float(SettingsStore.playbackRateRange.lowerBound)
+        rateCardSlider.maximumValue = Float(SettingsStore.playbackRateRange.upperBound)
+        rateCardSlider.minimumTrackTintColor = .white
+        rateCardSlider.maximumTrackTintColor = AppPalette.pressed
+        rateCardSlider.thumbTintColor = .white
+        rateCardSlider.translatesAutoresizingMaskIntoConstraints = false
+        rateCardSlider.addTarget(self, action: #selector(rateSliderChanged), for: .valueChanged)
+        let sliderRow = UIStackView(arrangedSubviews: [
+            makeRateStepButton(symbolName: "minus", action: #selector(rateStepDown)),
+            rateCardSlider,
+            makeRateStepButton(symbolName: "plus", action: #selector(rateStepUp)),
+        ])
+        sliderRow.axis = .horizontal
+        sliderRow.alignment = .center
+        sliderRow.spacing = 12
+        sliderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let presetRow = UIStackView()
+        presetRow.axis = .horizontal
+        presetRow.distribution = .fillEqually
+        presetRow.spacing = 8
+        presetRow.translatesAutoresizingMaskIntoConstraints = false
+        ratePresetButtons = SettingsStore.playbackRatePresets.map { preset in
+            let button = UIButton(type: .system)
+            button.setTitle(preset == 1.0 ? "1.0 (通常)" : Self.ratePresetText(preset), for: .normal)
+            button.titleLabel?.font = .scaledSystemFont(ofSize: 14, weight: .medium)
+            button.layer.cornerRadius = 18
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            button.addAction(UIAction { [weak self] _ in self?.ratePresetTapped(preset) },
+                             for: .touchUpInside)
+            presetRow.addArrangedSubview(button)
+            return button
+        }
+
+        let stack = UIStackView(arrangedSubviews: [rateCardValueLabel, sliderRow, presetRow])
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        rateCard.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            rateCardOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            rateCardOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            rateCardOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            rateCardOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            rateCardDimView.leadingAnchor.constraint(equalTo: rateCardOverlay.leadingAnchor),
+            rateCardDimView.trailingAnchor.constraint(equalTo: rateCardOverlay.trailingAnchor),
+            rateCardDimView.topAnchor.constraint(equalTo: rateCardOverlay.topAnchor),
+            rateCardDimView.bottomAnchor.constraint(equalTo: rateCardOverlay.bottomAnchor),
+            rateCard.leadingAnchor.constraint(equalTo: rateCardOverlay.leadingAnchor),
+            rateCard.trailingAnchor.constraint(equalTo: rateCardOverlay.trailingAnchor),
+            rateCard.bottomAnchor.constraint(equalTo: rateCardOverlay.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: rateCard.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: rateCard.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: rateCard.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: rateCard.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+        ])
+    }
+
+    /// プリセットの文。整数の倍率は小数第1位まで、それ以外は
+    /// そのままの形で出す (1.25、1.5 など)。
+    private static func ratePresetText(_ rate: Double) -> String {
+        rate == rate.rounded() ? String(format: "%.1f", rate) : "\(rate)"
+    }
+
+    /// カード両端の − と ＋ の丸ボタン。
+    private func makeRateStepButton(symbolName: String, action: Selector) -> UIButton {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: symbolName,
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+                        for: .normal)
+        button.tintColor = AppPalette.text
+        button.backgroundColor = AppPalette.pressed
+        button.layer.cornerRadius = 18
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 36),
+            button.heightAnchor.constraint(equalToConstant: 36),
+        ])
+        button.addTarget(self, action: action, for: .touchUpInside)
+        return button
+    }
+
+    /// 速度のカードを開く (設定パネルの「再生速度」から)。
+    /// 設定パネルは閉じてから出す。
+    private func openPlaybackRateCard() {
+        closeSettingsPanel()
+        refreshRateCard()
+        view.bringSubviewToFront(rateCardOverlay)
+        rateCardVisible = true
+        rateCardOverlay.isHidden = false
+        rateCard.transform = CGAffineTransform(translationX: 0, y: 12)
+        UIView.animate(withDuration: 0.25) {
+            self.rateCardOverlay.alpha = 1
+            self.rateCard.transform = .identity
+        }
+    }
+
+    @objc private func closePlaybackRateCard() {
+        guard rateCardVisible else { return }
+        rateCardVisible = false
+        UIView.animate(withDuration: 0.2, animations: {
+            self.rateCardOverlay.alpha = 0
+        }, completion: { _ in
+            if !self.rateCardVisible {
+                self.rateCardOverlay.isHidden = true
+            }
+        })
+    }
+
+    /// カードの表示を、今の速度に合わせる。
+    private func refreshRateCard() {
+        let rate = SettingsStore.shared.playbackRate
+        rateCardSlider.value = Float(rate)
+        updateRateCardDisplay(rate: rate)
+    }
+
+    private func updateRateCardDisplay(rate: Double) {
+        rateCardValueLabel.text = String(format: "%.2fx", rate)
+        for (button, preset) in zip(ratePresetButtons, SettingsStore.playbackRatePresets) {
+            let selected = abs(preset - rate) < 0.001
+            button.backgroundColor = selected ? AppPalette.text : AppPalette.pressed
+            button.setTitleColor(selected ? AppPalette.background : AppPalette.text, for: .normal)
+        }
+    }
+
+    @objc private func rateSliderChanged() {
+        let snapped = SettingsStore.snapPlaybackRate(Double(rateCardSlider.value))
+            ?? SettingsStore.shared.playbackRate
+        rateCardSlider.value = Float(snapped)
+        setPlaybackRate(snapped)
+        updateRateCardDisplay(rate: snapped)
+    }
+
+    @objc private func rateStepDown() {
+        adjustRateCard(by: -SettingsStore.playbackRateStep)
+    }
+
+    @objc private func rateStepUp() {
+        adjustRateCard(by: SettingsStore.playbackRateStep)
+    }
+
+    private func adjustRateCard(by delta: Double) {
+        let current = SettingsStore.shared.playbackRate
+        let next = SettingsStore.snapPlaybackRate(current + delta) ?? current
+        setPlaybackRate(next)
+        rateCardSlider.value = Float(next)
+        updateRateCardDisplay(rate: next)
+    }
+
+    private func ratePresetTapped(_ preset: Double) {
+        setPlaybackRate(preset)
+        rateCardSlider.value = Float(preset)
+        updateRateCardDisplay(rate: preset)
     }
 
     /// 設定されている再生速度で再生を始める。
@@ -6018,9 +6215,9 @@ final class PlayerViewController: UIViewController {
                     self.toggleProfile()
                     self.refreshSettingsPanelRows()
                 })),
-            .init(key: "rate", title: "再生速度", control: .value(
+            .init(key: "rate", title: "再生速度", control: .disclosure(
                 text: SettingsStore.playbackRateText(store.playbackRate),
-                menu: makePlaybackRateMenu())),
+                handler: { [weak self] in self?.openPlaybackRateCard() })),
             .init(key: "audioOnly", title: "音声のみ再生", control: .toggle(
                 isOn: audioOnly,
                 onChange: { [weak self] on in
