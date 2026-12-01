@@ -1,15 +1,23 @@
-name: Screenshots (old iOS look)
+name: Screenshots (SE3, glass / legacy iOS)
 
-# 古い iOS での見た目 (標準部品の昔の見え方) を確認するため、
-# シミュレータで画面写真を撮る。手動実行 (workflow_dispatch) 専用。
-# 通常の IPA ビルド (build.yml) やスモークテストとは別の実行
-# ファイルに分けてあり、版番号の数え方には一切触らない。
+# iPhone SE (第3世代) の画面サイズ (幅375pt) で、大体の画面の
+# 見た目を確認するため、シミュレータで画面写真を撮る。
+# 手動実行 (workflow_dispatch) 専用。通常の IPA ビルド
+# (build.yml) やスモークテストとは別の実行ファイルに分けて
+# あり、版番号の数え方には一切触らない。
 #
-# 狙いは iOS 26 より前の見た目なので、使える iPhone シミュレータの
-# うち一番古い iOS を選ぶ。ビルド自体は実行環境の標準の Xcode で
-# 行う (今のコードは iOS 26 の部品 (UIGlassEffect) を含むため、
-# 古い SDK ではビルドできない。動かす iOS を古くすることで、
-# 標準部品の昔の見え方を撮る)。
+# OS は2通りで回す (ジョブの matrix):
+# - glass: 入っている一番新しい iOS (26系)。Liquid Glass
+#   (UIGlassEffect) に対応した見た目。
+# - legacy: 入れられる中で一番古い iOS 26 より前 (iOS 18系を
+#   取り込みに行く)。ガラス非対応の見た目 (標準部品の昔の
+#   見え方)。ランタイムが用意できなかったときは、その旨の
+#   控えだけを成果物に残して終わる。
+#
+# ビルドは IPA のビルド (build-ipa.yml) と同じ実行環境
+# (macos-15-intel + Xcode 26.3) で行う。今のコードは iOS 26 の
+# 部品 (UIGlassEffect) を含むため、古い SDK ではビルドできない。
+# 動かす iOS だけを古くすることで、昔の見え方を撮る。
 
 on:
   workflow_dispatch:
@@ -19,24 +27,37 @@ permissions:
 
 jobs:
   screenshots:
-    name: Simulator screenshots
-    runs-on: macos-latest
-    timeout-minutes: 60
+    name: Screenshots (${{ matrix.os_kind }})
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os_kind: [glass, legacy]
     env:
       TZ: Asia/Tokyo
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      OS_KIND: ${{ matrix.os_kind }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Set timezone to Asia/Tokyo
+        run: |
+          sudo systemsetup -settimezone "Asia/Tokyo"
+          systemsetup -gettimezone
+          date
 
       - name: Show Xcode version and available runtimes
         run: |
           xcodebuild -version
           xcrun simctl list runtimes available
 
-      # 実行環境に入っている一番古い iOS が 26 だけの場合に備え、
-      # iOS 18 系のランタイムの取り込みを試す (失敗しても続行し、
-      # 入っているものの中で一番古いもので撮る)。
-      - name: Try downloading an older iOS runtime (best effort)
+      # legacy のときだけ、iOS 26 より前のランタイムの取り込みを
+      # 試す (失敗しても続行し、入っているものの中で一番古い
+      # 26 より前で撮る)。
+      - name: Try downloading an older iOS runtime (best effort, legacy only)
+        if: env.OS_KIND == 'legacy'
         continue-on-error: true
         run: |
           for build in 22G86 22F76 22E238; do
@@ -45,10 +66,10 @@ jobs:
           done
           xcrun simctl list runtimes available
 
-      # アプリの接続先になる仮サーバーを、撮影用の見本チャンネルを
-      # 返す設定で裏に起動する (生放送一覧でカテゴリ切り替えを
-      # 出すため。通常のスモークテストの設定とは別)。
-      - name: Start stub server (sample channels)
+      # アプリの接続先になる仮サーバーを、撮影用の見本データを
+      # 返す設定で裏に起動する (生放送一覧・番組表・録画予約・
+      # 生放送の材料。通常のスモークテストの設定とは別)。
+      - name: Start stub server (sample data)
         env:
           STUB_SAMPLE_CHANNELS: "1"
         run: |
@@ -69,41 +90,88 @@ jobs:
         working-directory: Televa
         run: pod install
 
-      # 使える iPhone シミュレータのうち、一番古い iOS のものを選ぶ
-      # (対応範囲はアプリの下限 iOS 16.0 以上)。
-      - name: Pick the oldest iPhone simulator
+      # OS の種類に合うランタイムを選び、iPhone SE (第3世代) の
+      # シミュレータを用意する (無ければ作る)。用意できなかった
+      # ときは控えのファイルだけ残し、以後のビルドと撮影は省く。
+      - name: Pick runtime and prepare iPhone SE (3rd generation)
         run: |
+          xcrun simctl list runtimes available -j > sim-runtimes.json
+          xcrun simctl list devicetypes -j > sim-devicetypes.json
           xcrun simctl list devices available -j > sim-devices.json
           python3 - <<'PY'
-          import json
-          data = json.load(open("sim-devices.json"))
-          candidates = []
-          for runtime, devices in data["devices"].items():
-              if "SimRuntime.iOS-" not in runtime:
+          import json, os, subprocess, sys
+
+          kind = os.environ["OS_KIND"]
+
+          def version_tuple(text):
+              return tuple(int(x) for x in text.split("."))
+
+          runtimes = []
+          for rt in json.load(open("sim-runtimes.json"))["runtimes"]:
+              if not rt.get("isAvailable"):
                   continue
-              version = runtime.rsplit("iOS-", 1)[1]
-              parts = tuple(int(x) for x in version.split("-"))
-              if parts < (16, 0):
+              if not rt.get("name", "").startswith("iOS"):
                   continue
-              for d in devices:
-                  if d.get("isAvailable") and d["name"].startswith("iPhone"):
-                      candidates.append((parts, d["udid"], d["name"], version))
-          candidates.sort()
+              runtimes.append((version_tuple(rt["version"]),
+                               rt["version"], rt["identifier"]))
+          if kind == "glass":
+              candidates = [r for r in runtimes if r[0] >= (26, 0)]
+              candidates.sort(reverse=True)
+          else:
+              candidates = [r for r in runtimes
+                            if (16, 0) <= r[0] < (26, 0)]
+              candidates.sort()
           if not candidates:
-              raise SystemExit("使える iPhone シミュレータが見つかりませんでした。")
-          parts, udid, name, version = candidates[0]
-          ios = version.replace("-", ".")
+              note = ("この実行環境には、%s 向けの iOS ランタイムが"
+                      "用意できませんでした。\n" % kind)
+              with open("runtime-unavailable.txt", "w") as f:
+                  f.write(note)
+              print(note)
+              sys.exit(0)
+          _, version, runtime_id = candidates[0]
+
+          se_type = None
+          for dt in json.load(open("sim-devicetypes.json"))["devicetypes"]:
+              if dt["name"] == "iPhone SE (3rd generation)":
+                  se_type = dt["identifier"]
+                  break
+          if se_type is None:
+              print("iPhone SE (第3世代) の機種が見つかりませんでした。",
+                    file=sys.stderr)
+              sys.exit(1)
+
+          devices = json.load(open("sim-devices.json"))["devices"]
+          udid = None
+          for d in devices.get(runtime_id, []):
+              if (d.get("isAvailable")
+                      and d["name"].startswith("iPhone SE (3rd generation)")):
+                  udid = d["udid"]
+                  break
+          if udid is None:
+              out = subprocess.run(
+                  ["xcrun", "simctl", "create",
+                   "Televa SE3 (screenshots)", se_type, runtime_id],
+                  capture_output=True, text=True)
+              if out.returncode != 0:
+                  print(out.stdout)
+                  print(out.stderr, file=sys.stderr)
+                  sys.exit(1)
+              udid = out.stdout.strip()
+
           with open("build-ios-version.txt", "w") as f:
-              f.write(f"iOS {ios} / {name} / {udid}\n")
+              f.write("iOS %s / iPhone SE (3rd generation) / %s / %s\n"
+                      % (version, kind, udid))
           with open("/tmp/sim.env", "w") as f:
-              f.write(f"SIM_UDID={udid}\nSIM_IOS_VERSION={ios}\n")
-          print(f"Picked: iOS {ios} / {name} / {udid}")
+              f.write("SIM_UDID=%s\nSIM_IOS_VERSION=%s\n" % (udid, version))
+          print("Picked: iOS %s / iPhone SE (3rd generation) / %s / %s"
+                % (version, kind, udid))
           PY
-          cat /tmp/sim.env >> "$GITHUB_ENV"
-          cat build-ios-version.txt
+          if [ -f /tmp/sim.env ]; then cat /tmp/sim.env >> "$GITHUB_ENV"; fi
+          cat build-ios-version.txt 2>/dev/null || cat runtime-unavailable.txt
 
       # シミュレータ向けにビルドする (撮影テストの土台)。
       - name: Build for testing (simulator)
+        if: env.SIM_UDID != ''
         run: |
           xcodebuild build-for-testing \
             -workspace Televa/Televa.xcworkspace \
@@ -116,6 +184,7 @@ jobs:
 
       # 撮影テストだけを実行する (スモークテスト本体は走らせない)。
       - name: Run screenshot tests
+        if: env.SIM_UDID != ''
         run: |
           xcodebuild test-without-building \
             -workspace Televa/Televa.xcworkspace \
@@ -128,25 +197,29 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      # 結果から画面写真 (添付) を取り出す。
+      # 結果から画面写真 (添付) を取り出す。OS の種類と版が
+      # 分かる名前のフォルダへ分ける。
       - name: Export screenshots from result bundle
         if: always()
         run: |
-          mkdir -p build/screenshots
+          DEST="build/screenshots/${OS_KIND}-ios${SIM_IOS_VERSION:-unknown}"
+          mkdir -p "$DEST"
           if [ -d build/ScreenshotResults.xcresult ]; then
             xcrun xcresulttool export attachments \
               --path build/ScreenshotResults.xcresult \
-              --output-path build/screenshots || true
+              --output-path "$DEST" || true
           fi
-          cp build-ios-version.txt build/screenshots/ios-version.txt 2>/dev/null || true
+          cp build-ios-version.txt "$DEST/ios-version.txt" 2>/dev/null || true
+          cp runtime-unavailable.txt "$DEST/" 2>/dev/null || true
           find build/screenshots -type f | sort
 
-      # 写真と、撮った iOS の版の控えと、仮サーバーのログを残す。
+      # 写真と、撮った環境の控えと、仮サーバーのログを残す。
+      # 成果物は OS の種類ごとに分ける。
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: simulator-screenshots
+          name: screenshots-se3-${{ matrix.os_kind }}
           path: |
             build/screenshots
             stub-server.log
