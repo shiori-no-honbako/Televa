@@ -8350,11 +8350,7 @@ final class PlayerViewController: UIViewController {
         guard AVPictureInPictureController.isPictureInPictureSupported(),
               let controller = AVPictureInPictureController(playerLayer: layer) else { return }
         controller.delegate = self
-        // 【切り分けのため一時的に無効化中】自動開始の指定は、
-        // 0.146 で録画を開くと落ちる症状の切り分けのため外して
-        // ある (指定しない場合の既定は自動で始めないで、従来の
-        // 動きと同じ)。戻すときは、音声のみの間は止める条件と
-        // 一緒に戻すこと。
+        controller.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
         pipController = controller
     }
 
@@ -8451,10 +8447,9 @@ final class PlayerViewController: UIViewController {
         applyCommentDisplayState()
         // 字幕も同じく、音声のみの間は出さず、戻したら再開する。
         applyCaptionDisplayState()
-        // 小窓再生の自動開始の指定は、切り分けのため一時的に
-        // 外してある (setupPictureInPictureIfPossible 側の注記を
-        // 参照)。戻すときは、音声のみの間は自動開始を止める
-        // 指定をここへ戻すこと。
+        // 小窓再生は映像を出す仕組みのため、音声のみの間は
+        // 自動開始を止める (映像の無い小窓が出てしまわないように)。
+        pipController?.canStartPictureInPictureAutomaticallyFromInline = !audioOnly
         // 音声モードの画面の出し分けも合わせる (見た目だけの
         // 切り替えで、再生はそのまま続く)。
         updateAudioModeVisibility()
