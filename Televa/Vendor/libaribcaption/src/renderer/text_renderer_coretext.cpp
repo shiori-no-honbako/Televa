@@ -242,7 +242,20 @@ auto TextRendererCoreText::DrawChar(TextRenderContext& render_ctx, int target_x,
 
     // Check if it is MSZ (Middle Size)
     bool is_requesting_halfwidth = floating::AlmostEquals(aspect_ratio, 0.5f, 0.05f);
-    bool needless_horizontal_scaling = is_requesting_halfwidth && unicode::IsHalfwidthCharacter(ucs4);
+    bool needless_horizontal_scaling = false;
+    if (is_requesting_halfwidth && unicode::IsHalfwidthCharacter(ucs4)) {
+        // Skipping the horizontal scaling is only valid when the font itself
+        // provides a halfwidth glyph for this character (e.g. BIZ UDGothic).
+        // Fonts such as Hiragino return the regular proportional glyph, whose
+        // advance is much wider than the halfwidth cell: the glyph then
+        // overflows into the neighbouring cells and adjacent characters (and
+        // their outlines) collide. Measure the actual advance of the chosen
+        // glyph: only when it fits the cell is the scaling really needless.
+        CGSize glyph_advance = CGSizeZero;
+        CTFontGetAdvancesForGlyphs(ctfont, kCTFontOrientationDefault, glyphs, &glyph_advance, 1);
+        needless_horizontal_scaling =
+            glyph_advance.width <= static_cast<CGFloat>(char_width) + 1.0f;
+    }
 
     // Scale character correctly if char_width is different from char_height
     // Do not do horizontal scaling if the character is halfwidth already
