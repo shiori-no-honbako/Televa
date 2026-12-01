@@ -15,7 +15,8 @@ import UIKit
 /// (SettingsListRowView、高さ 48px、アイコンは小さく左に、
 /// 行き先のある行は右端に矢印)。
 /// 一番下には「アプリに関する情報」の節 (App version /
-/// Server version / ライセンス) を置く。以前はマイページに
+/// Server version / ライセンス / 再生の診断ログを共有) を置く。
+/// 以前はマイページに
 /// あった行で、YouTube の設定内の「アプリに関する情報」と
 /// 同じ置き方に移した。App version の行の7回タップ (拡張
 /// オプションの解放) と長押し (追加タブの解放の合言葉) も、
@@ -167,8 +168,15 @@ final class SettingsCategoryViewController: UIViewController {
             iconName: "ic_fluent_document_20_regular", fallbackSystemName: "doc.text",
             title: "ライセンス", showsChevron: true)
         licenseRow.addTarget(self, action: #selector(openLicenses), for: .touchUpInside)
+        // 再生の診断ログの取り出し口。録画の VLC 経路の再生で
+        // 起きた出来事の記録を、共有シートで送れるようにする
+        // (事故の切り分けの材料。記録自体は PlaybackDiagnostics)。
+        let diagnosticsRow = makeListRow(
+            iconName: "", fallbackSystemName: "square.and.arrow.up",
+            title: "再生の診断ログを共有", showsChevron: false)
+        diagnosticsRow.addTarget(self, action: #selector(sharePlaybackDiagnostics), for: .touchUpInside)
         let infoSurface = makeGroupSurface(rows: [
-            appVersionRow, serverVersionRow, licenseRow,
+            appVersionRow, serverVersionRow, licenseRow, diagnosticsRow,
         ])
 
         // 「アプリに関する情報」の節の先頭に、アプリ名の表示として
@@ -291,6 +299,24 @@ final class SettingsCategoryViewController: UIViewController {
 
     @objc private func openLicenses() {
         navigationController?.pushViewController(LicenseViewController(), animated: true)
+    }
+
+    /// 再生の診断ログを共有する。記録がまだ無い場合 (VLC 経路の
+    /// 再生をまだしていない場合) は、その旨を短い知らせで伝える。
+    @objc private func sharePlaybackDiagnostics() {
+        let url = PlaybackDiagnostics.shared.fileURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            showBriefNotice("診断ログはまだありません")
+            return
+        }
+        let activity = UIActivityViewController(
+            activityItems: [url], applicationActivities: nil)
+        // iPad では吹き出しの出どころが要るため、落ちないように
+        // 設定しておく (この画面は主に iPhone で使う)。
+        activity.popoverPresentationController?.sourceView = view
+        activity.popoverPresentationController?.sourceRect = CGRect(
+            x: view.bounds.midX, y: view.bounds.maxY - 60, width: 1, height: 1)
+        present(activity, animated: true)
     }
 
     /// 接続中のサーバーの版を取り直して、サーバーの版の行に反映する。

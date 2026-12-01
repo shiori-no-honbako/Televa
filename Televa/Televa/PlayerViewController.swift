@@ -404,6 +404,17 @@ final class PlayerViewController: UIViewController {
     private var vlcSeekWatchStartedAt: Date?
     private var vlcSeekWatchLastPosition: Double = 0
     private var vlcSeekWatchRetried = false
+    /// 診断の記録用: プレイヤーの世代番号 (作るたびに増える)。
+    /// 記録の各行に付け、作り直しの前後を区別できるようにする。
+    private var vlcPlayerGeneration = 0
+    /// 診断の記録用: 直近に記録した、書き戻しの関門の開閉と
+    /// 映像出力の有無 (変化したときだけ記録するため)。
+    private var diagLastWriteBackAllowed: Bool?
+    private var diagLastHasVideoOut: Bool?
+    /// 診断の記録用: 移動の直後として記録するための控え
+    /// (移動の直前の位置)。位置がここから動き始めたら、移動後の
+    /// 長さと位置を1回だけ記録して消す。
+    private var diagPendingSeekFrom: Double?
 #endif
     /// 録画再生で VLCKit を使うときの受け取りの溜め (ミリ秒)。
     /// 生放送 (低遅延オン 1000 / オフ 4000ms) と違い、録画は放送との
@@ -4516,6 +4527,11 @@ final class PlayerViewController: UIViewController {
         vlcSeekWatchTarget = nil
         vlcSeekWatchStartedAt = nil
         vlcResumeAfterSeek = false
+        // 診断の記録用: 世代番号を進め、変化の記録の控えを戻す。
+        vlcPlayerGeneration += 1
+        diagLastWriteBackAllowed = nil
+        diagLastHasVideoOut = nil
+        diagPendingSeekFrom = nil
         let vlc = VLCMediaPlayer()
         // 描き先は、小窓再生 (PiP) の取り決めに沿った専用の
         // オブジェクトにする。映像自体は surfaceView の中へ
@@ -4655,6 +4671,8 @@ final class PlayerViewController: UIViewController {
             guard let self, sender === self.vlcPlayer else { return }
             self.vlcLastBufferingProgress = progress
             self.vlcLastBufferingAt = Date()
+            // 診断の記録 (同じ値の繰り返しは記録側で間引く)。
+            PlaybackDiagnostics.shared.logBuffering(progress)
             // 読み込みが完了したら、移動後の止まりの見張りは終える。
             if progress >= 1 {
                 self.vlcSeekWatchTarget = nil
@@ -4665,6 +4683,12 @@ final class PlayerViewController: UIViewController {
         vlc.delegate = relay
         vlc.media = media
         vlcPlayer = vlc
+        // 診断の記録: この再生の開始を残す。URL はそのまま残さず、
+        // 経路の種類 (VLC、中継の有無) と画質、開始位置だけにする
+        // (中継の URL には合言葉類が含まれるため)。
+        PlaybackDiagnostics.shared.beginSession(
+            generation: vlcPlayerGeneration,
+            detail: "route=vlc quality=\(quality) at=\(PlaybackDiagnostics.secondsText(seconds)) relay=\(relayedURL != nil ? "yes" : "no")")
         // 字幕: 蓄えを空にし直し、アプリ内の中継へ抜き取り口を登録する。
         // 中継は、プレイリストを通すときに区切りの長さを、区切りファイルを
         // 通すときに中身から取り出した字幕の包みを、こちらへ渡してくれる
@@ -4769,6 +4793,13 @@ final class PlayerViewController: UIViewController {
     /// 目標を丸めると、ずれた時間軸の末尾へ飛んでしまうため。
     private func vlcSeek(to seconds: Double) {
         guard let vlcPlayer else { return }
+        // 診断の記録: 移動の直前の長さと位置を残し、移動後の値は
+        // 進み具合の更新側で、位置が動き始めたときに残す。
+        let positionBefore = currentPosition()
+        PlaybackDiagnostics.shared.log(
+            "seek",
+            "target=\(PlaybackDiagnostics.secondsText(seconds)) lengthBefore=\(PlaybackDiagnostics.secondsText(vlcLengthSeconds)) positionBefore=\(PlaybackDiagnostics.secondsText(positionBefore)) untrusted=\(isTimelineUntrusted ? "yes" : "no")")
+        diagPendingSeekFrom = positionBefore
         if isTimelineUntrusted {
             let denom = seekDurationSeconds
             guard denom > 0 else { return }
@@ -5366,10 +5397,44 @@ final class PlayerViewController: UIViewController {
                 // 止まった場合に「一度も始まっていない」ことの
                 // 判定に使う。比べ方は開始位置の受け皿と同じ)。
                 if let vlcPlayer, vlcPlayer.time.intValue > 0 {
+                    // 診断の記録: 最初の時刻の更新が届いたときの
+                    // 位置と長さを、1回だけ残す。
+                    if !vlcSawTimeUpdate {
+                        PlaybackDiagnostics.shared.log(
+                            "firstTimeUpdate",
+                            "position=\(PlaybackDiagnostics.secondsText(current)) length=\(PlaybackDiagnostics.secondsText(vlcLengthSeconds))")
+                    }
                     vlcSawTimeUpdate = true
                 }
                 applyVLCStartPositionFallbackIfNeeded()
                 updateVLCSeekWatchdog(current: current)
+                // 診断の記録: 移動の後に位置が動き始めたら、移動後の
+                // 長さと位置を1回だけ残す (動かない場合は残らない
+                // こと自体が材料になる)。
+                if let seekFrom = diagPendingSeekFrom, abs(current - seekFrom) > 1.0 {
+                    PlaybackDiagnostics.shared.log(
+                        "seekMoved",
+                        "length=\(PlaybackDiagnostics.secondsText(vlcLengthSeconds)) position=\(PlaybackDiagnostics.secondsText(current))")
+                    diagPendingSeekFrom = nil
+                }
+                // 診断の記録: 書き戻しの関門の開閉と、映像出力の
+                // 有無の変化 (変わったときだけ残す)。
+                let writeBackAllowed = isPositionWriteBackAllowed
+                if diagLastWriteBackAllowed != writeBackAllowed {
+                    diagLastWriteBackAllowed = writeBackAllowed
+                    PlaybackDiagnostics.shared.log(
+                        "writeBackGuard",
+                        writeBackAllowed ? "open"
+                            : "closed length=\(PlaybackDiagnostics.secondsText(currentItemDurationSeconds)) known=\(PlaybackDiagnostics.secondsText(recordedDurationSeconds)) position=\(PlaybackDiagnostics.secondsText(current))")
+                }
+                if let vlcPlayer {
+                    let hasVideo = vlcPlayer.hasVideoOut
+                    if diagLastHasVideoOut != hasVideo {
+                        diagLastHasVideoOut = hasVideo
+                        PlaybackDiagnostics.shared.log(
+                            "videoOut", hasVideo ? "yes" : "no")
+                    }
+                }
             }
 #endif
             updateCommentListFollow(current: current)
@@ -7824,6 +7889,8 @@ extension PlayerViewController {
     /// 作り直す (切れたセッションの作り直しと同じ扱い)。止めて
     /// いた場合は、作り直した後も止めたままにする。
     private func rebuildVLCPlaybackAfterStartFailure() {
+        // 診断の記録: 作り直しの発生を残す。
+        PlaybackDiagnostics.shared.log("rebuild", "reason=startFailure")
         let intentPlaying = playbackIntentPlaying
         let position = pendingPreStartSeek ?? vlcPendingStartCorrection
             ?? vlcPendingStartPosition ?? currentPosition()
@@ -7851,6 +7918,8 @@ extension PlayerViewController {
     /// この経路は再生を始める操作から来るため、作り直した後は
     /// 再生が始まる (止めたままにはしない)。
     private func rebuildStoppedVLCPlayback() {
+        // 診断の記録: 作り直しの発生を残す。
+        PlaybackDiagnostics.shared.log("rebuild", "reason=userPlayOnStopped")
         let position = currentPosition()
         let duration = effectiveDuration
         let target = (duration.isFinite && duration > 0 && position >= duration - 5)
@@ -7866,7 +7935,23 @@ extension PlayerViewController {
         startPlayback(at: target.isFinite ? target : 0, isSessionRecovery: true)
     }
 
+    /// 診断の記録用: 状態の知らせの名前。
+    private static func vlcStateName(_ state: VLCMediaPlayerState) -> String {
+        switch state {
+        case .nothingSpecial: return "nothingSpecial"
+        case .opening: return "opening"
+        case .playing: return "playing"
+        case .paused: return "paused"
+        case .stopped: return "stopped"
+        case .stopping: return "stopping"
+        case .error: return "error"
+        default: return "other(\(state.rawValue))"
+        }
+    }
+
     private func handleVLCStateChanged(_ newState: VLCMediaPlayerState) {
+        // 診断の記録: 状態の移り変わりを残す。
+        PlaybackDiagnostics.shared.log("state", Self.vlcStateName(newState))
         // 小窓再生の窓側へ、再生の状態が変わったことを知らせ
         // 直す (窓側の表示が今の状態に追いつくように)。
         vlcPiPDrawable?.invalidatePlaybackState()
@@ -7982,6 +8067,11 @@ extension PlayerViewController {
                 // 利用者が止めている間は、始まらないのが正常な
                 // ため対象にしない。
                 if playbackIntentPlaying, !didLeaveScreen {
+                    // 診断の記録: 開始前に止まったことと、作り直し
+                    // を試したかどうかを残す。
+                    PlaybackDiagnostics.shared.log(
+                        "stoppedBeforeStart",
+                        "retried=\(vlcStartFailureRetried ? "yes" : "no")")
                     if !vlcStartFailureRetried {
                         vlcStartFailureRetried = true
                         rebuildVLCPlaybackAfterStartFailure()
