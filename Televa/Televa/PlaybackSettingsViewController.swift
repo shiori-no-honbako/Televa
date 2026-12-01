@@ -237,6 +237,22 @@ final class PlaybackSettingsViewController: UIViewController {
         ])
     }
 
+    /// 通信節約モードの注記 (テレビとビデオの両方のトグルの下に出す)。
+    private static let dataSaverNoteText =
+        "オンにすると、映像をHEVCで受け取るため通信量を抑えられます。環境によっては、再生を始めたときやシークしたあとに、映像が出るまで少し時間がかかることがあります。"
+
+    /// 通信節約モードの欄 (スイッチの行の下に注記を置く)。
+    /// 注記は、この画面の説明文と同じ体裁 (makeDescriptionLabel) で出す。
+    private func makeDataSaverField(text: String, toggle: UISwitch) -> UIStackView {
+        let stack = UIStackView(arrangedSubviews: [
+            makeSwitchRow(text: text, toggle: toggle),
+            makeDescriptionLabel(Self.dataSaverNoteText),
+        ])
+        stack.axis = .vertical
+        stack.spacing = 14
+        return stack
+    }
+
     /// 説明文とスイッチを横に並べた行。
     /// 説明文は「1行に広がったときの幅」を主張するため、そのままだと
     /// スイッチが画面の右端の外へ押し出されて切れる (0.24 で実機確認)。
@@ -325,7 +341,7 @@ final class PlaybackSettingsViewController: UIViewController {
                                fallbackSystemName: "tv",
                                title: "テレビのライブストリーミング"),
             itemGroup(title: "テレビの画質", field: tvQualityButton),
-            itemGroup(title: "テレビの通信節約モード", field: makeSwitchRow(
+            itemGroup(title: "テレビの通信節約モード", field: makeDataSaverField(
                 text: "映像を H.265 / HEVC で受けて、データ量を減らします。",
                 toggle: tvDataSaverSwitch)),
             itemGroup(title: "テレビの低遅延", field: makeSwitchRow(
@@ -338,7 +354,7 @@ final class PlaybackSettingsViewController: UIViewController {
                                fallbackSystemName: "film",
                                title: "ビデオのオンデマンドストリーミング"),
             itemGroup(title: "ビデオの画質", field: videoQualityButton),
-            itemGroup(title: "ビデオの通信節約モード", field: makeSwitchRow(
+            itemGroup(title: "ビデオの通信節約モード", field: makeDataSaverField(
                 text: "映像を H.265 / HEVC で受けて、データ量を減らします。",
                 toggle: videoDataSaverSwitch)),
             itemGroup(title: "ビデオの24fpsモード", field: makeSwitchRow(
