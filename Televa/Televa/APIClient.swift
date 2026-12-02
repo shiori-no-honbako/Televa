@@ -344,8 +344,13 @@ final class APIClient {
         let boundary = "Boundary-\(UUID().uuidString)"
         var body = Data()
         func append(_ text: String) { body.append(Data(text.utf8)) }
+        // ファイル名はアプリが作る名前だけだが、引用符や円記号が
+        // 混ざると multipart の組み立てが壊れるため取り除く。
+        let safeFileName = fileName
+            .replacingOccurrences(of: "\"", with: "")
+            .replacingOccurrences(of: "\\", with: "")
         append("--\(boundary)\r\n")
-        append("Content-Disposition: form-data; name=\"image\"; filename=\"\(fileName)\"\r\n")
+        append("Content-Disposition: form-data; name=\"image\"; filename=\"\(safeFileName)\"\r\n")
         append("Content-Type: image/jpeg\r\n\r\n")
         body.append(jpeg)
         append("\r\n--\(boundary)--\r\n")
@@ -781,24 +786,32 @@ final class APIClient {
     private var protectionTogglesInFlight: Set<Int> = []
     private let protectionToggleLock = NSLock()
 
-    /// 保護状態を切り替えて、切り替え後の状態を返す (管理者ログイン必須)。
-    /// epgstation_id は取得した値をそのまま返す (管理外の録画では null)。
-    func toggleProtection(videoID: Int) async throws -> Bool {
-        // 同じ録画への切り替えが実行中なら、終わるまで待ってから
-        // 現在値を取り直す (重なると2回切り替えても1回分しか変わらない)。
+    /// 同じ録画への保護まわりの操作の印を取る。実行中なら、
+    /// 終わるまで少しずつ待つ。
+    private func acquireProtectionSlot(videoID: Int) async throws {
         while true {
             protectionToggleLock.lock()
             let busy = protectionTogglesInFlight.contains(videoID)
             if !busy { protectionTogglesInFlight.insert(videoID) }
             protectionToggleLock.unlock()
-            if !busy { break }
+            if !busy { return }
             try await Task.sleep(nanoseconds: 200_000_000)
         }
-        defer {
-            protectionToggleLock.lock()
-            protectionTogglesInFlight.remove(videoID)
-            protectionToggleLock.unlock()
-        }
+    }
+
+    private func releaseProtectionSlot(videoID: Int) {
+        protectionToggleLock.lock()
+        protectionTogglesInFlight.remove(videoID)
+        protectionToggleLock.unlock()
+    }
+
+    /// 保護状態を切り替えて、切り替え後の状態を返す (管理者ログイン必須)。
+    /// epgstation_id は取得した値をそのまま返す (管理外の録画では null)。
+    func toggleProtection(videoID: Int) async throws -> Bool {
+        // 同じ録画への切り替えが実行中なら、終わるまで待ってから
+        // 現在値を取り直す (重なると2回切り替えても1回分しか変わらない)。
+        try await acquireProtectionSlot(videoID: videoID)
+        defer { releaseProtectionSlot(videoID: videoID) }
         let current = try await fetchProtection(videoID: videoID)
         if current.enabled == false {
             throw APIError.protectionUnavailable
@@ -820,8 +833,12 @@ final class APIClient {
     /// 保護状態を指定した状態にする (管理者ログイン必須)。
     /// 切り替え (toggleProtection) と同じ受け口で、まとめて保護する
     /// ときのように目的の状態が決まっている場合に使う。
-    /// すでに目的の状態なら通信しない。
+    /// すでに目的の状態なら通信しない。切り替えと同じく、
+    /// 同じ録画への操作が重ならないよう印を取ってから行う
+    /// (まとめて保護している最中の単体の切り替えと競合しないため)。
     func setProtection(videoID: Int, protected: Bool) async throws {
+        try await acquireProtectionSlot(videoID: videoID)
+        defer { releaseProtectionSlot(videoID: videoID) }
         let current = try await fetchProtection(videoID: videoID)
         if current.enabled == false {
             throw APIError.protectionUnavailable
@@ -917,7 +934,7 @@ final class APIClient {
     /// 局ロゴの PNG を取る。ロゴが無い局では 404 になる。
     /// 窓口はチャンネル ID (id または display_channel_id) を受け付ける。
     func fetchChannelLogo(channelID: String) async throws -> Data {
-        let encoded = channelID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? channelID
+        let encoded = Self.escapedURLComponent(channelID)
         let request = try request(forPath: "/api/channels/\(encoded)/logo")
         let (data, response) = try await session.data(for: request)
         try check(response)
@@ -929,7 +946,7 @@ final class APIClient {
     /// 実況コメントの接続先情報を取る。ログインしていると、ニコニコ
     /// アカウントとの連携の状態に応じた接続先も一緒に返る。
     func fetchJikkyoWebSocketInfo(channelID: String) async throws -> JikkyoWebSocketInfo {
-        let encoded = channelID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? channelID
+        let encoded = Self.escapedURLComponent(channelID)
         let request = try request(forPath: "/api/channels/\(encoded)/jikkyo", authorized: true)
         let (data, response) = try await session.data(for: request)
         try check(response, for: request)
