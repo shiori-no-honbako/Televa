@@ -28,12 +28,16 @@ final class NetworkMonitor {
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
-            // Web 版の「モバイル回線以外は全部 Wi-Fi 扱い」に合わせ、
-            // cellular のときだけモバイル回線側、それ以外は Wi-Fi 側に寄せる
-            // (Wi-Fi が無く有線だけのときも Wi-Fi 側)。
+            // 判定は「経路の費用」で行う。VPN を使うと経路の
+            // 種別が utun になり、cellular かどうかでは判定できず、
+            // VPN の下がモバイル回線でも Wi-Fi 側に倒れてしまう
+            // ため。isExpensive はモバイル回線やテザリングの経路で
+            // 真になり、VPN の下の回線の性質も引き継がれる。
+            // isConstrained (低データモード) も、通信を抑える側
+            // として同じ扱いにする。
             guard let self else { return }
             self.stateLock.lock()
-            self.storedIsCellular = path.usesInterfaceType(.cellular)
+            self.storedIsCellular = path.isExpensive || path.isConstrained
             self.stateLock.unlock()
         }
         monitor.start(queue: DispatchQueue(
