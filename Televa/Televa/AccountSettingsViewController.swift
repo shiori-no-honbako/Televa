@@ -206,7 +206,7 @@ final class AccountSettingsViewController: SettingsDetailViewController {
     private func loadValues() {
         let store = SettingsStore.shared
         usernameField.text = store.username
-        passwordField.text = store.password
+        // パスワードは保存しないため、入力欄は空で開く。
         syncSettingsSwitch.isOn = store.syncSettings
         updateLoginUI()
         if store.isLoggedIn {
@@ -362,8 +362,6 @@ final class AccountSettingsViewController: SettingsDetailViewController {
                     self.updatePasswordButton.isEnabled = true
                     return
                 }
-                // 次回のログインで使えるよう、保存済みのパスワードも差し替える。
-                store.password = password
                 self.newPasswordField.text = ""
                 self.statusLabel.text = "パスワードを更新しました。"
             } catch {

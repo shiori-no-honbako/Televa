@@ -405,7 +405,7 @@ final class APIClient {
               store.baseURL == baseURLAtStart else {
             throw APIError.loginSuperseded
         }
-        store.saveLogin(username: username, password: password, token: token.access_token)
+        store.saveLogin(username: username, token: token.access_token)
         // まだ同期したことのない端末では、サーバーに保存済みの
         // 設定があればログインのついでに自動で取り込む (Web 版と同じ
         // 動き)。アプリだけで完結するため常時有効。

@@ -355,6 +355,9 @@ final class SettingsStore {
         migrateCustomizedFeaturesIfNeeded()
         migrateCFClientSecretToKeychainIfNeeded()
         migrateKeychainAccessibility()
+        // ログインのパスワードは保存しない方針にしたため、
+        // 旧い版で保存されたものが残っていたら消す。
+        deleteStoredLoginPassword()
         // iOS の「設定」アプリ (Settings.bundle) から接続先が
         // 書き換えられた場合に備え、保存領域の変化を受ける。
         // アプリの中での書き換えでも届くが、照合側はログイン時の
@@ -373,10 +376,15 @@ final class SettingsStore {
     /// で認証の値を読めなかった。値そのものは変えず、属性だけを
     /// 新しい形 (初回のロック解除後は読める) に揃える。付け直しは
     /// 起動のたびに行っても結果は変わらない (冪等)。
+    /// 保存済みのログインのパスワードを消す (パスワードは
+    /// 保存しない方針のため。キーは、消すためだけに残す)。
+    private func deleteStoredLoginPassword() {
+        KeychainStore.setString(nil, forKey: KeychainKey.password)
+    }
+
     private func migrateKeychainAccessibility() {
         KeychainStore.migrateAccessibility(forKeys: [
             KeychainKey.cfClientSecret,
-            KeychainKey.password,
             KeychainKey.accessToken,
             KeychainKey.basicPassword,
             KeychainKey.digestPassword,
@@ -1526,12 +1534,10 @@ final class SettingsStore {
         set { defaults.set(newValue, forKey: Key.username) }
     }
 
-    /// パスワードはキーチェーンに保存する (UserDefaults には置かない)。
-    var password: String {
-        get { KeychainStore.string(forKey: KeychainKey.password) ?? "" }
-        set { KeychainStore.setString(newValue, forKey: KeychainKey.password) }
-    }
-
+    /// ログインのパスワードは保存しない。実際の認証は
+    /// アクセストークンで足り、パスワードの用途は入力欄への
+    /// 事前入力だけだったため。旧い版で保存されたものは、
+    /// 起動時とログアウトのときに消す (deleteStoredLoginPassword)。
     var accessToken: String {
         get { KeychainStore.string(forKey: KeychainKey.accessToken) ?? "" }
         set { KeychainStore.setString(newValue, forKey: KeychainKey.accessToken) }
@@ -1560,9 +1566,8 @@ final class SettingsStore {
         authConfigGeneration += 1
     }
 
-    func saveLogin(username: String, password: String, token: String) {
+    func saveLogin(username: String, token: String) {
         self.username = username
-        self.password = password
         self.accessToken = token
         // ログインしたときの接続先を控える。設定アプリ側で接続先
         // だけが書き換えられた場合に、前のサーバーのトークンを
@@ -1602,7 +1607,7 @@ final class SettingsStore {
     func clearLogin() {
         accessToken = ""
         authGeneration += 1
-        password = ""
+        deleteStoredLoginPassword()
         for key in Self.syncedLocalKeys {
             defaults.removeObject(forKey: key)
         }

@@ -665,7 +665,7 @@ final class SettingsViewController: UIViewController {
         // (認証の入力欄の読み込みは「認証」画面側の担当)。
         authEntryButton.setTitle(store.authMethod.displayName, for: .normal)
         usernameField.text = store.username
-        passwordField.text = store.password
+        // パスワードは保存しないため、入力欄は空で開く。
         syncSettingsSwitch.isOn = store.syncSettings
         pageScrollSwitch.isOn = store.scrollToTopOnPageChange
         recordedHomeSwitch.isOn = store.showRecordedHome
