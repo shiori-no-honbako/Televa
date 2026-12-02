@@ -32,20 +32,15 @@ final class HighlightsViewController: UIViewController {
     // MARK: - 画面の組み立て
 
     private func buildLayout() {
-        // 先頭の帯 (Web 版ダイアログの題名行: 絵 24px + 題名太字、右端に閉じるボタン)。
+        // 先頭の帯 (他の画面の見出し帯と同じ形: 高さ 60、題名は
+        // 22pt 中太を左寄せ、地は敷かない。モーダルで開く画面のため、
+        // 戻るボタンの代わりに右端へ閉じるボタンを置く)。
         let header = UIView()
         header.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(header)
-        let iconView = UIImageView(image: UIImage(
-            systemName: "flame.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 22))?
-            .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal))
-        iconView.contentMode = .scaleAspectFit
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        header.addSubview(iconView)
         let titleLabel = UILabel()
         titleLabel.text = "今日のハイライト"
-        titleLabel.font = .scaledSystemFont(ofSize: 20, weight: .bold)
+        titleLabel.font = .scaledSystemFont(ofSize: 22, weight: .semibold)
         titleLabel.textColor = AppPalette.text
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(titleLabel)
@@ -67,8 +62,8 @@ final class HighlightsViewController: UIViewController {
         summaryLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(summaryLabel)
 
-        // 区間の一覧。行は Web 版どおり、開始位置 (ピンクの太字)・
-        // 番組の題名・コメントの件数の並び。
+        // 区間の一覧。行は開始位置 (太字)・番組の題名・
+        // コメントの件数の並び。
         let scrollView = UIScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scrollView)
@@ -77,14 +72,18 @@ final class HighlightsViewController: UIViewController {
         listStack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(listStack)
 
-        // 再生のボタンは Web 版と同じく右下に置く。区間が無い間と
-        // 抽出中は押せない。
+        // 再生のボタンは Web 版と同じく右下に置く。形は録画一覧・
+        // ゴミ箱の操作帯のボタンと同じ (地は透明、枠線だけ、角丸 4)。
+        // 区間が無い間と抽出中は押せない。
         playButton.setTitle("ハイライトを再生", for: .normal)
-        playButton.setTitleColor(.white, for: .normal)
-        playButton.titleLabel?.font = .scaledSystemFont(ofSize: 14, weight: .semibold)
-        playButton.backgroundColor = AppPalette.accent
+        playButton.setTitleColor(AppPalette.text, for: .normal)
+        playButton.titleLabel?.font = .scaledSystemFont(ofSize: 13.5, weight: .semibold)
+        playButton.backgroundColor = .clear
         playButton.layer.cornerRadius = 4
-        playButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
+        playButton.layer.borderWidth = 1
+        playButton.layer.borderColor = AppPalette.fieldBorder.cgColor
+        playButton.clipsToBounds = true
+        playButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         playButton.addTarget(self, action: #selector(playTapped), for: .touchUpInside)
         playButton.isEnabled = false
         playButton.alpha = 0.5
@@ -96,12 +95,10 @@ final class HighlightsViewController: UIViewController {
             header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             header.heightAnchor.constraint(equalToConstant: 60),
-            iconView.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 20),
-            iconView.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 24),
-            iconView.heightAnchor.constraint(equalToConstant: 24),
-            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 12),
+            titleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 20),
             titleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: closeButton.leadingAnchor, constant: -8),
             closeButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
             closeButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             closeButton.widthAnchor.constraint(equalToConstant: 44),
@@ -120,6 +117,7 @@ final class HighlightsViewController: UIViewController {
             playButton.topAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: 16),
             playButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
             playButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            playButton.heightAnchor.constraint(equalToConstant: 36),
         ])
     }
 
@@ -261,7 +259,7 @@ final class HighlightsViewController: UIViewController {
         let timeLabel = UILabel()
         timeLabel.text = Self.playbackTime(item.start)
         timeLabel.font = .scaledSystemFont(ofSize: 12.5, weight: .bold)
-        timeLabel.textColor = AppPalette.accent
+        timeLabel.textColor = AppPalette.text
         timeLabel.setContentHuggingPriority(.required, for: .horizontal)
         timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         let titleLabel = UILabel()
