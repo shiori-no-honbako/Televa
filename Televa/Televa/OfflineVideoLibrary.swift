@@ -323,6 +323,52 @@ final class OfflineVideoLibrary {
             }
         }
         persistLocked()
+        // 控えに載っていないファイル (置き換え用の一時ファイル
+        // など) も残さない。
+        sweepOrphanedFilesLocked()
+    }
+
+    /// 置き場の中で、控えに無いファイルを消す。本体を置いた直後、
+    /// 控えへ載せる前にアプリが止められた場合の実物や、置き換え用
+    /// の一時ファイル (.new / .old) が、誰にも消されずに残る
+    /// ことがあるため。起動時に呼ぶ。
+    /// 控えの読み込みに失敗している (中身があるのに読めない) ときは、
+    /// 実物まで消してしまわないよう何もしない。
+    func removeOrphanedFiles() {
+        lock.lock()
+        defer { lock.unlock() }
+        loadIfNeeded()
+        guard let indexURL else { return }
+        if records.isEmpty,
+           let data = try? Data(contentsOf: indexURL), !data.isEmpty {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            if (try? decoder.decode([OfflineVideoRecord].self, from: data)) == nil {
+                return
+            }
+        }
+        sweepOrphanedFilesLocked()
+    }
+
+    /// 控えに無いファイルを消す本体 (呼び出し側で鍵を持っていること)。
+    private func sweepOrphanedFilesLocked() {
+        guard let directory else { return }
+        var known: Set<String> = ["index.json"]
+        for record in records {
+            for name in [record.videoFileName, record.captionsFileName,
+                         record.commentsFileName, record.thumbnailFileName] {
+                if let name { known.insert(name) }
+            }
+        }
+        let contents = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        for url in contents {
+            if known.contains(url.lastPathComponent) { continue }
+            let isDirectory = (try? url.resourceValues(
+                forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            if isDirectory { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     /// 端末の空き容量 (バイト)。取れなければ nil。

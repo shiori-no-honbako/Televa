@@ -15,6 +15,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         // 再生を始めるときに行う (開いただけで有効化すると、
         // 他のアプリの音楽が止まってしまうため)。
         PlaybackAudioSession.shared.configureCategory()
+        // オフライン動画の置き場に、控えに無いファイルが残って
+        // いれば掃除する (本体を置いた直後にアプリが止められた
+        // 場合の実物や、一時ファイルの残り)。
+        OfflineVideoLibrary.shared.removeOrphanedFiles()
         // オフライン動画の背景ダウンロードが残っていれば、進み具合の
         // 表示へ戻す (完了は背景セッションの受け手が処理する)。
         OfflineDownloadManager.shared.restoreInProgressTasksIfNeeded()
