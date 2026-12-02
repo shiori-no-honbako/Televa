@@ -1,6 +1,21 @@
 import AVFoundation
 import UIKit
 
+/// 再生中の割り込み (通話など) と、音の出口の変更 (イヤホンを
+/// 抜くなど) への対応の受け口。VLC の経路は OS 側で面倒を
+/// 見てもらえないため、再生中の画面が自分で受ける。
+/// AVPlayer の経路は OS 側で対応するため、受け口は VLC の
+/// 経路で再生している間だけ登録される。
+protocol PlaybackInterruptionHandling: AnyObject {
+    /// 音の出口の機器が外れた (イヤホンを抜いたなど)。
+    func playbackRouteDeviceBecameUnavailable()
+    /// 割り込みが始まった (通話の着信など)。
+    func playbackInterruptionBegan()
+    /// 割り込みが終わった。shouldResume は、OS が再開を
+    /// 勧めているかどうか。
+    func playbackInterruptionEnded(shouldResume: Bool)
+}
+
 /// 再生に使う音の仕組み (オーディオセッション) の用意と、
 /// 有効化・無効化をまとめる担当。
 ///
@@ -13,7 +28,22 @@ import UIKit
 final class PlaybackAudioSession {
     static let shared = PlaybackAudioSession()
 
-    private init() {}
+    /// VLC の経路で再生中の画面 (割り込み・出口の変更の受け先)。
+    /// 同時に再生するのは1つだけの前提で、弱い参照で持つ
+    /// (画面が消えたら自然に外れる)。
+    weak var interruptionHandler: PlaybackInterruptionHandling?
+
+    private init() {
+        // 割り込みと出口の変更は、再生中かどうかによらず受けて
+        // おき、届いた時点で登録されている受け先へ振り分ける。
+        let center = NotificationCenter.default
+        center.addObserver(
+            self, selector: #selector(handleRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification, object: nil)
+        center.addObserver(
+            self, selector: #selector(handleInterruption(_:)),
+            name: AVAudioSession.interruptionNotification, object: nil)
+    }
 
     /// 起動時の用意。種類の設定だけを行い、有効化はしない
     /// (有効化は再生を始めるとき)。
@@ -57,6 +87,40 @@ final class PlaybackAudioSession {
     func setVLCPlaybackKeepsScreenOn(_ keepsOn: Bool) {
         DispatchQueue.main.async {
             UIApplication.shared.isIdleTimerDisabled = keepsOn
+        }
+    }
+
+    /// 音の出口の変更。機器が外れたときだけ、受け先へ渡す
+    /// (スピーカーから急に音が出てしまわないようにするため)。
+    @objc private func handleRouteChange(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
+              reason == .oldDeviceUnavailable else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.interruptionHandler?.playbackRouteDeviceBecameUnavailable()
+        }
+    }
+
+    /// 割り込み (通話など) の始まりと終わりを受け先へ渡す。
+    /// 終わりのときは、OS が再開を勧めているかも一緒に渡す
+    /// (再開するかどうかと、そのときの有効化は受け先が決める)。
+    @objc private func handleInterruption(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            DispatchQueue.main.async { [weak self] in
+                self?.interruptionHandler?.playbackInterruptionBegan()
+            }
+        case .ended:
+            let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(
+                rawValue: optionsRaw).contains(.shouldResume)
+            DispatchQueue.main.async { [weak self] in
+                self?.interruptionHandler?.playbackInterruptionEnded(shouldResume: shouldResume)
+            }
+        @unknown default:
+            break
         }
     }
 }

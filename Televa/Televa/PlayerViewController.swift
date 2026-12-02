@@ -388,6 +388,10 @@ final class PlayerViewController: UIViewController {
     /// エラーの後に届く「止まった」の知らせを、最後まで再生した
     /// ものとして扱わないために使う (プレイヤーを作るたびに消す)。
     private var vlcSawError = false
+    /// VLCKit 経路で、割り込み (通話など) が始まったときに
+    /// 再生中だったかどうか。割り込みが終わったときの再開の
+    /// 判定に使う。
+    private var vlcInterruptedWhilePlaying = false
     /// 「再生が途中で止まりました。」の表示の予約。途中で止まった
     /// 知らせが届いてもすぐには出さず、少し待っても再生が戻ら
     /// なければ出す (小窓再生の開始・終了などで一時的に止まる
@@ -5702,6 +5706,7 @@ final class PlayerViewController: UIViewController {
         vlcDidStartPlaying = false
         vlcSawTimeUpdate = false
         vlcSawError = false
+        vlcInterruptedWhilePlaying = false
         vlcSeekWatchTarget = nil
         vlcSeekWatchStartedAt = nil
         vlcResumeAfterSeek = false
@@ -5864,6 +5869,9 @@ final class PlayerViewController: UIViewController {
         // 再生を始めるので、音の仕組みを有効化する (有効化は
         // 起動時ではなく、再生を始めるときに行う)。
         PlaybackAudioSession.shared.activate()
+        // 割り込み・出口の変更の受け先に、この画面を登録する
+        // (VLC の経路は OS 側で面倒を見てもらえないため)。
+        PlaybackAudioSession.shared.interruptionHandler = self
         // 診断の記録: この再生の開始を残す。URL はそのまま残さず、
         // 経路の種類 (VLC、中継の有無) と画質、開始位置だけにする
         // (中継の URL には合言葉類が含まれるため)。
@@ -5933,6 +5941,11 @@ final class PlayerViewController: UIViewController {
     private func teardownVLCPlayback() {
         // 画面ロックの抑止も戻す (この経路の再生は終わるため)。
         PlaybackAudioSession.shared.setVLCPlaybackKeepsScreenOn(false)
+        // 割り込み・出口の変更の受け先も外す。
+        if PlaybackAudioSession.shared.interruptionHandler === self {
+            PlaybackAudioSession.shared.interruptionHandler = nil
+        }
+        vlcInterruptedWhilePlaying = false
         // 字幕の抜き取り口も解除する (中継は他の再生と共用ため、
         // 残しておくと関係ない経路でも読み取りが続いてしまう)。
         StreamRelayServer.shared.setCaptionTap(nil)
@@ -9189,6 +9202,43 @@ extension PlayerViewController: AVPictureInPictureControllerDelegate {
 }
 
 #if canImport(VLCKit)
+// MARK: - 割り込み・出口の変更 (VLC 経路)
+
+extension PlayerViewController: PlaybackInterruptionHandling {
+    /// イヤホンを抜くなどで音の出口の機器が外れたら、再生を
+    /// 止める (スピーカーから急に音が出てしまわないように)。
+    /// 止める経路は通常の一時停止と同じにし、ボタンの表示も
+    /// 合わせる。
+    func playbackRouteDeviceBecameUnavailable() {
+        guard vlcPlayer != nil, isCurrentlyPlaying() else { return }
+        pauseEngine()
+        updatePlayPauseIcon()
+    }
+
+    /// 割り込み (通話など) が始まったら、再生中だった場合だけ
+    /// 止めておく。割り込みが終わったときの再開の判定のために、
+    /// 再生中だったかを控える。
+    func playbackInterruptionBegan() {
+        vlcInterruptedWhilePlaying = vlcPlayer != nil && isCurrentlyPlaying()
+        if vlcInterruptedWhilePlaying {
+            pauseEngine()
+            updatePlayPauseIcon()
+        }
+    }
+
+    /// 割り込みが終わったら、割り込みの前に再生していて、OS が
+    /// 再開を勧めている場合だけ再生に戻す (再開の経路の中で、
+    /// 音の仕組みも有効化し直される)。それ以外は止めたままに
+    /// する。表示は一時停止の時点で実際の状態と合っている。
+    func playbackInterruptionEnded(shouldResume: Bool) {
+        let resume = vlcInterruptedWhilePlaying && shouldResume
+        vlcInterruptedWhilePlaying = false
+        if resume {
+            playAtCurrentRate()
+        }
+    }
+}
+
 /// VLCKit の知らせの受け口 (プレイヤーごとに1つ作る)。
 /// VLCKit 4 の知らせには送り主が付いてこないため、受け口が自分の
 /// プレイヤーを控えておき、知らせと一緒に画面側へ渡す。画面側は

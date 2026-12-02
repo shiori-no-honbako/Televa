@@ -182,6 +182,9 @@ final class LivePlayerViewController: UIViewController {
     /// delegate は弱い参照のため、画面側で保持する。受け口が送り主の
     /// プレイヤーを控えていて、知らせはそこで照合してから扱う。
     private var vlcStateRelay: VLCStateRelay?
+    /// 割り込み (通話など) が始まったときに再生中だったかどうか。
+    /// 割り込みが終わったときの再開の判定に使う。
+    private var streamInterruptedWhilePlaying = false
     /// 小窓再生 (PiP) の描き先と受け口。プレイヤーを作るたびに
     /// 用意し、後片付けで破棄する。
     private var vlcPiPDrawable: VLCPiPDrawable?
@@ -2968,6 +2971,10 @@ final class LivePlayerViewController: UIViewController {
         // 再生を始めるので、音の仕組みを有効化する (有効化は
         // 起動時ではなく、再生を始めるときに行う)。
         PlaybackAudioSession.shared.activate()
+        // 割り込み・出口の変更の受け先に、この画面を登録する
+        // (VLC の経路は OS 側で面倒を見てもらえないため)。
+        streamInterruptedWhilePlaying = false
+        PlaybackAudioSession.shared.interruptionHandler = self
         // 開始の見張り: 30秒たっても再生が始まらなければ、その旨を表示する
         // (エラーの合図が来ないまま止まる場合でも無言にしないため。
         // 録画側と同じ30秒。生放送はサーバー側の用意に時間がかかることが
@@ -3050,6 +3057,10 @@ final class LivePlayerViewController: UIViewController {
         // 再開してよいことを知らせる形)。画面ロックの抑止も戻す。
         PlaybackAudioSession.shared.deactivate()
         PlaybackAudioSession.shared.setVLCPlaybackKeepsScreenOn(false)
+        // 割り込み・出口の変更の受け先も外す。
+        if PlaybackAudioSession.shared.interruptionHandler === self {
+            PlaybackAudioSession.shared.interruptionHandler = nil
+        }
     }
 
     // MARK: - 小窓再生 (PiP)
@@ -4483,6 +4494,42 @@ extension LivePlayerViewController: MiniPlayerPlayable {
 }
 
 #if canImport(VLCKit)
+// MARK: - 割り込み・出口の変更
+
+extension LivePlayerViewController: PlaybackInterruptionHandling {
+    /// イヤホンを抜くなどで音の出口の機器が外れたら、再生を
+    /// 止める (スピーカーから急に音が出てしまわないように)。
+    /// 止める経路は通常の一時停止と同じにし、ボタンの表示も
+    /// そちらで合わせる。
+    func playbackRouteDeviceBecameUnavailable() {
+        if vlcPlayer?.isPlaying == true {
+            pauseStream()
+        }
+    }
+
+    /// 割り込み (通話など) が始まったら、再生中だった場合だけ
+    /// 止めておく。割り込みが終わったときの再開の判定のために、
+    /// 再生中だったかを控える。
+    func playbackInterruptionBegan() {
+        streamInterruptedWhilePlaying = vlcPlayer?.isPlaying ?? false
+        if streamInterruptedWhilePlaying {
+            pauseStream()
+        }
+    }
+
+    /// 割り込みが終わったら、割り込みの前に再生していて、OS が
+    /// 再開を勧めている場合だけ再生に戻す (再開の経路の中で、
+    /// 音の仕組みも有効化し直される)。それ以外は止めたままに
+    /// する。表示は一時停止の時点で実際の状態と合っている。
+    func playbackInterruptionEnded(shouldResume: Bool) {
+        let resume = streamInterruptedWhilePlaying && shouldResume
+        streamInterruptedWhilePlaying = false
+        if resume {
+            playStream()
+        }
+    }
+}
+
 /// VLCKit の知らせの受け口 (プレイヤーごとに1つ作る)。
 /// VLCKit 4 の知らせには送り主が付いてこないため、受け口が自分の
 /// プレイヤーを控えておき、知らせと一緒に画面側へ渡す。画面側は
