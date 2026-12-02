@@ -155,6 +155,9 @@ final class SettingsStore {
 
     private enum Key {
         static let url = "viewer_url"
+        // ログインしたときの接続先 (正規化済みの文字列)。設定アプリ
+        // 側で接続先だけが書き換えられていないかの照合に使う。
+        static let loginBaseURL = "viewer_login_base_url"
         static let cfClientID = "viewer_cf_client_id"
         static let cfClientSecret = "viewer_cf_client_secret"
         static let authMethod = "viewer_auth_method"
@@ -344,11 +347,24 @@ final class SettingsStore {
 
     private let defaults = UserDefaults.standard
 
+    /// 保存領域の変化の受け手の控え (手放すと受け手が外れてしまうため)。
+    private var defaultsChangeObserver: NSObjectProtocol?
+
     private init() {
         migratePlaybackSettingsIfNeeded()
         migrateCustomizedFeaturesIfNeeded()
         migrateCFClientSecretToKeychainIfNeeded()
         migrateKeychainAccessibility()
+        // iOS の「設定」アプリ (Settings.bundle) から接続先が
+        // 書き換えられた場合に備え、保存領域の変化を受ける。
+        // アプリの中での書き換えでも届くが、照合側はログイン時の
+        // 接続先と実際に食い違うときだけ効くため、そのままでよい。
+        defaultsChangeObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults, queue: .main
+        ) { [weak self] _ in
+            self?.invalidateLoginIfConnectionChanged()
+        }
     }
 
     /// キーチェーンに保存済みの項目の読み取り属性を付け直す。
@@ -1540,6 +1556,10 @@ final class SettingsStore {
         self.username = username
         self.password = password
         self.accessToken = token
+        // ログインしたときの接続先を控える。設定アプリ側で接続先
+        // だけが書き換えられた場合に、前のサーバーのトークンを
+        // 新しいサーバーへ送ってしまわないための照合用。
+        defaults.set(Self.normalizeURLString(rawURLString), forKey: Key.loginBaseURL)
         authGeneration += 1
     }
 
@@ -1581,6 +1601,33 @@ final class SettingsStore {
         defaults.removeObject(forKey: Key.lastSyncedAt)
         SyncedSettingsStore.shared.reloadFromLocalAfterLogout()
         TimeTableSettingsStore.shared.reloadFromLocalAfterLogout()
+    }
+
+    /// ログインしたときの接続先と、今の接続先が食い違っていたら
+    /// ログインを消去する。アプリの中で接続先を変えた場合は、
+    /// 保存の側 (設定画面) で失効まで済んでいる。一方、iOS の
+    /// 「設定」アプリ (Settings.bundle) から書き換えられた場合は
+    /// 保存の処理を通らないため、起動時と保存領域の変化のたびに
+    /// ここで照合する。前のサーバーのトークンを、別のサーバーへ
+    /// 送ってしまわないための守り。
+    func invalidateLoginIfConnectionChanged() {
+        let current = Self.normalizeURLString(rawURLString)
+        guard let saved = defaults.string(forKey: Key.loginBaseURL) else {
+            // 控えが無いのは、この仕組みより前にログインした端末。
+            // 今の接続先を控えとして記録するだけにし、勝手に
+            // ログアウトはしない (引き継ぎ)。
+            if isLoggedIn {
+                defaults.set(current, forKey: Key.loginBaseURL)
+            }
+            return
+        }
+        guard saved != current, isLoggedIn else { return }
+        clearLogin()
+        // 前の接続先で取り込んだ Cookie も残さない (アプリの中で
+        // 接続先を変えた場合の扱いにそろえる)。認証まわりの世代も
+        // 進め、古い接続を使い回している中継に作り直させる。
+        clearBrowserLoginCookies()
+        noteAuthConfigChanged()
     }
 
     /// Cloudflare Access のサービストークンが両方そろっていれば、付けるべきヘッダーを返す。

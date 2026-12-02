@@ -7,6 +7,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
+        // iOS の「設定」アプリ側で接続先が書き換えられていたら、
+        // 前のサーバーのログインを失効させる (起動時の照合)。
+        SettingsStore.shared.invalidateLoginIfConnectionChanged()
         // 音声のみ再生やバックグラウンド再生のために、再生用のオーディオセッションにしておく。
         // 失敗を握りつぶすと音声のみ再生などが動かない原因が追えないため、
         // 失敗したら記録に残す (利用者への表示はしない)。
