@@ -21,42 +21,30 @@ final class RecordedFileInfoViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // 地の色は Web 版ダイアログのカードと同じ面の色。
-        view.backgroundColor = AppPalette.panel
+        view.backgroundColor = AppPalette.background
 
-        // 見出し行 (Web 版ダイアログの題名行と同じ並び):
-        // 絵＋「録画ファイル情報」、右端に閉じるボタン。
-        let header = UIStackView()
-        header.axis = .horizontal
-        header.alignment = .center
-        header.spacing = 12
+        // 見出し帯 (他の詳細系の画面と同じ形: 高さ 60、題名は
+        // 22pt 中太を左寄せ、地は敷かない。ページシートで開く画面の
+        // ため、戻るボタンの代わりに右端へ閉じるボタンを置く)。
+        let header = UIView()
         header.translatesAutoresizingMaskIntoConstraints = false
-        let titleIcon = UIImageView(image: UIImage(
-            systemName: "doc.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))?
-            .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal))
-        titleIcon.setContentHuggingPriority(.required, for: .horizontal)
+        view.addSubview(header)
         let titleLabel = UILabel()
         titleLabel.text = "録画ファイル情報"
-        titleLabel.font = .scaledSystemFont(ofSize: 17, weight: .bold)
+        titleLabel.font = .scaledSystemFont(ofSize: 22, weight: .semibold)
         titleLabel.textColor = AppPalette.text
-        let spacer = UIView()
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        header.addSubview(titleLabel)
         let closeButton = UIButton(type: .system)
         closeButton.setImage(UIImage(
             systemName: "xmark",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)),
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .bold)),
             for: .normal)
         closeButton.tintColor = AppPalette.text
         closeButton.accessibilityLabel = "閉じる"
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
         closeButton.translatesAutoresizingMaskIntoConstraints = false
-        closeButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        closeButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
-        header.addArrangedSubview(titleIcon)
-        header.addArrangedSubview(titleLabel)
-        header.addArrangedSubview(spacer)
-        header.addArrangedSubview(closeButton)
-        view.addSubview(header)
+        header.addSubview(closeButton)
 
         // 本文は縦スクロール (ファイルパスが長いと行が伸びるため)。
         let scrollView = UIScrollView()
@@ -74,10 +62,19 @@ final class RecordedFileInfoViewController: UIViewController {
         }
 
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
-            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 4),
+            header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            header.heightAnchor.constraint(equalToConstant: 60),
+            titleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 20),
+            titleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(
+                lessThanOrEqualTo: closeButton.leadingAnchor, constant: -8),
+            closeButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
+            closeButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            closeButton.widthAnchor.constraint(equalToConstant: 44),
+            closeButton.heightAnchor.constraint(equalToConstant: 44),
+            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
