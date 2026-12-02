@@ -18,10 +18,11 @@ permissions:
 jobs:
   smoke-tests:
     name: Simulator smoke tests
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 45
     env:
       TZ: Asia/Tokyo
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - name: Checkout
         uses: actions/checkout@v4
