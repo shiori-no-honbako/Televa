@@ -347,6 +347,35 @@ final class SettingsStore {
 
     private let defaults = UserDefaults.standard
 
+    /// キーチェーンの文字列の控え (メモリ上)。isLoggedIn や
+    /// 通信ごとの認証ヘッダーの組み立てなど、読むたびに
+    /// SecItemCopyMatching を呼ぶのは重いため、最初に読んだ値を
+    /// 控え、書き込むときに控えも合わせる。バイト列のまま保存
+    /// する値 (Cookie・証明書) は対象外。
+    private var keychainStringCache: [String: String] = [:]
+    private let keychainCacheLock = NSLock()
+
+    private func keychainString(forKey key: String) -> String {
+        keychainCacheLock.lock()
+        if let cached = keychainStringCache[key] {
+            keychainCacheLock.unlock()
+            return cached
+        }
+        keychainCacheLock.unlock()
+        let value = KeychainStore.string(forKey: key) ?? ""
+        keychainCacheLock.lock()
+        keychainStringCache[key] = value
+        keychainCacheLock.unlock()
+        return value
+    }
+
+    private func setKeychainString(_ value: String, forKey key: String) {
+        KeychainStore.setString(value, forKey: key)
+        keychainCacheLock.lock()
+        keychainStringCache[key] = value
+        keychainCacheLock.unlock()
+    }
+
     /// 保存領域の変化の受け手の控え (手放すと受け手が外れてしまうため)。
     private var defaultsChangeObserver: NSObjectProtocol?
 
@@ -407,7 +436,7 @@ final class SettingsStore {
         guard let legacy = defaults.object(forKey: Key.cfClientSecret) as? String else {
             return
         }
-        KeychainStore.setString(legacy, forKey: KeychainKey.cfClientSecret)
+        setKeychainString(legacy, forKey: KeychainKey.cfClientSecret)
         defaults.removeObject(forKey: Key.cfClientSecret)
     }
 
@@ -522,11 +551,11 @@ final class SettingsStore {
     var cfClientSecret: String {
         get {
             migrateCFClientSecretToKeychainIfNeeded()
-            return KeychainStore.string(forKey: KeychainKey.cfClientSecret) ?? ""
+            return keychainString(forKey: KeychainKey.cfClientSecret)
         }
         set {
-            let oldValue = KeychainStore.string(forKey: KeychainKey.cfClientSecret) ?? ""
-            KeychainStore.setString(newValue, forKey: KeychainKey.cfClientSecret)
+            let oldValue = keychainString(forKey: KeychainKey.cfClientSecret)
+            setKeychainString(newValue, forKey: KeychainKey.cfClientSecret)
             if newValue != oldValue { noteAuthConfigChanged() }
         }
     }
@@ -1539,17 +1568,28 @@ final class SettingsStore {
     /// 事前入力だけだったため。旧い版で保存されたものは、
     /// 起動時とログアウトのときに消す (deleteStoredLoginPassword)。
     var accessToken: String {
-        get { KeychainStore.string(forKey: KeychainKey.accessToken) ?? "" }
-        set { KeychainStore.setString(newValue, forKey: KeychainKey.accessToken) }
+        get { keychainString(forKey: KeychainKey.accessToken) }
+        set { setKeychainString(newValue, forKey: KeychainKey.accessToken) }
     }
 
     var isLoggedIn: Bool { !accessToken.isEmpty }
+
+    /// 世代の本体と、その鍵。世代はメインスレッド側で進み、
+    /// 中継のキューや通信の受け手のキューから読まれるため、
+    /// 読み書きは鍵で守る (守らないとデータ競合になる)。
+    private var authGenerationValue = 0
+    private var authConfigGenerationValue = 0
+    private let generationLock = NSLock()
 
     /// 認証の世代。ログイン・ログアウトのたびに進む。同期の処理は
     /// 開始時点の世代を控え、途中で世代が変わっていたら、別の
     /// アカウントの処理になっているため打ち切る (取得は旧アカウント、
     /// 送信は新アカウント、という取り違えを防ぐ)。
-    private(set) var authGeneration = 0
+    var authGeneration: Int {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        return authGenerationValue
+    }
 
     /// 接続先と、その手前の認証まわりの設定の世代。接続先・認証方式・
     /// 資格情報・証明書・合言葉・ブラウザでログインの Cookie のどれかが
@@ -1558,12 +1598,24 @@ final class SettingsStore {
     /// 認証のまま張られた接続を使い回さないため)。
     /// 世代はただの通し番号で、秘密の値そのものは含まない (目印に
     /// 秘密の値を混ぜないため)。
-    private(set) var authConfigGeneration = 0
+    var authConfigGeneration: Int {
+        generationLock.lock()
+        defer { generationLock.unlock() }
+        return authConfigGenerationValue
+    }
+
+    private func advanceAuthGeneration() {
+        generationLock.lock()
+        authGenerationValue += 1
+        generationLock.unlock()
+    }
 
     /// 接続先・認証まわりの設定が変わったことを記録する (世代を進める)。
     /// 各設定の書き込み口から、値が実際に変わったときだけ呼ぶ。
     private func noteAuthConfigChanged() {
-        authConfigGeneration += 1
+        generationLock.lock()
+        authConfigGenerationValue += 1
+        generationLock.unlock()
     }
 
     func saveLogin(username: String, token: String) {
@@ -1573,7 +1625,7 @@ final class SettingsStore {
         // だけが書き換えられた場合に、前のサーバーのトークンを
         // 新しいサーバーへ送ってしまわないための照合用。
         defaults.set(Self.normalizeURLString(rawURLString), forKey: Key.loginBaseURL)
-        authGeneration += 1
+        advanceAuthGeneration()
     }
 
     /// ログアウトで消す、同期まわりの端末内の控えのキー一式。
@@ -1606,7 +1658,7 @@ final class SettingsStore {
     /// 控えを持つ側の今の値も、控えから読み直して既定値に戻す。
     func clearLogin() {
         accessToken = ""
-        authGeneration += 1
+        advanceAuthGeneration()
         deleteStoredLoginPassword()
         for key in Self.syncedLocalKeys {
             defaults.removeObject(forKey: key)
@@ -1689,10 +1741,10 @@ final class SettingsStore {
 
     /// Basic認証のパスワードはキーチェーンに保存する (UserDefaults には置かない)。
     var basicPassword: String {
-        get { KeychainStore.string(forKey: KeychainKey.basicPassword) ?? "" }
+        get { keychainString(forKey: KeychainKey.basicPassword) }
         set {
-            let oldValue = KeychainStore.string(forKey: KeychainKey.basicPassword) ?? ""
-            KeychainStore.setString(newValue, forKey: KeychainKey.basicPassword)
+            let oldValue = keychainString(forKey: KeychainKey.basicPassword)
+            setKeychainString(newValue, forKey: KeychainKey.basicPassword)
             if newValue != oldValue { noteAuthConfigChanged() }
         }
     }
@@ -1711,10 +1763,10 @@ final class SettingsStore {
     /// Digest はサーバーからの求め (401) に応じて計算して返す方式なので、
     /// ヘッダーとしては用意せず、応答は ServerAuthChallengeResponder が行う。
     var digestPassword: String {
-        get { KeychainStore.string(forKey: KeychainKey.digestPassword) ?? "" }
+        get { keychainString(forKey: KeychainKey.digestPassword) }
         set {
-            let oldValue = KeychainStore.string(forKey: KeychainKey.digestPassword) ?? ""
-            KeychainStore.setString(newValue, forKey: KeychainKey.digestPassword)
+            let oldValue = keychainString(forKey: KeychainKey.digestPassword)
+            setKeychainString(newValue, forKey: KeychainKey.digestPassword)
             if newValue != oldValue { noteAuthConfigChanged() }
         }
     }
@@ -1890,7 +1942,7 @@ final class SettingsStore {
     func importClientCertificate(p12Data: Data, passphrase: String) -> Bool {
         guard let material = Self.importPKCS12(p12Data, passphrase: passphrase) else { return false }
         KeychainStore.setData(p12Data, forKey: KeychainKey.clientCertificateP12)
-        KeychainStore.setString(passphrase, forKey: KeychainKey.clientCertificatePassphrase)
+        setKeychainString(passphrase, forKey: KeychainKey.clientCertificatePassphrase)
         clientCertificateLabel = material.label
         clientCertificateLock.lock()
         cachedClientCertificate = material
@@ -1906,7 +1958,7 @@ final class SettingsStore {
     func removeClientCertificate() {
         let hadCertificate = hasClientCertificate
         KeychainStore.setData(nil, forKey: KeychainKey.clientCertificateP12)
-        KeychainStore.setString(nil, forKey: KeychainKey.clientCertificatePassphrase)
+        setKeychainString("", forKey: KeychainKey.clientCertificatePassphrase)
         clientCertificateLabel = ""
         clientCertificateLock.lock()
         cachedClientCertificate = nil
@@ -1922,7 +1974,7 @@ final class SettingsStore {
         if let cached = cachedClientCertificate, cachedClientCertificateHash == data.hashValue {
             return cached
         }
-        let passphrase = KeychainStore.string(forKey: KeychainKey.clientCertificatePassphrase) ?? ""
+        let passphrase = keychainString(forKey: KeychainKey.clientCertificatePassphrase)
         guard let material = Self.importPKCS12(data, passphrase: passphrase) else { return nil }
         cachedClientCertificate = material
         cachedClientCertificateHash = data.hashValue
@@ -1960,19 +2012,19 @@ final class SettingsStore {
     /// カスタムヘッダの値は合言葉なので、パスワードと同じく
     /// キーチェーンに保存する (UserDefaults には置かない)。
     var customHeaderValue1: String {
-        get { KeychainStore.string(forKey: KeychainKey.customHeaderValue1) ?? "" }
+        get { keychainString(forKey: KeychainKey.customHeaderValue1) }
         set {
-            let oldValue = KeychainStore.string(forKey: KeychainKey.customHeaderValue1) ?? ""
-            KeychainStore.setString(newValue, forKey: KeychainKey.customHeaderValue1)
+            let oldValue = keychainString(forKey: KeychainKey.customHeaderValue1)
+            setKeychainString(newValue, forKey: KeychainKey.customHeaderValue1)
             if newValue != oldValue { noteAuthConfigChanged() }
         }
     }
 
     var customHeaderValue2: String {
-        get { KeychainStore.string(forKey: KeychainKey.customHeaderValue2) ?? "" }
+        get { keychainString(forKey: KeychainKey.customHeaderValue2) }
         set {
-            let oldValue = KeychainStore.string(forKey: KeychainKey.customHeaderValue2) ?? ""
-            KeychainStore.setString(newValue, forKey: KeychainKey.customHeaderValue2)
+            let oldValue = keychainString(forKey: KeychainKey.customHeaderValue2)
+            setKeychainString(newValue, forKey: KeychainKey.customHeaderValue2)
             if newValue != oldValue { noteAuthConfigChanged() }
         }
     }
@@ -1993,10 +2045,10 @@ final class SettingsStore {
     /// 合言葉の値は、パスワードと同じくキーチェーンに保存する
     /// (UserDefaults には置かない)。
     var urlParameterValue: String {
-        get { KeychainStore.string(forKey: KeychainKey.urlParameterValue) ?? "" }
+        get { keychainString(forKey: KeychainKey.urlParameterValue) }
         set {
-            let oldValue = KeychainStore.string(forKey: KeychainKey.urlParameterValue) ?? ""
-            KeychainStore.setString(newValue, forKey: KeychainKey.urlParameterValue)
+            let oldValue = keychainString(forKey: KeychainKey.urlParameterValue)
+            setKeychainString(newValue, forKey: KeychainKey.urlParameterValue)
             if newValue != oldValue { noteAuthConfigChanged() }
         }
     }
@@ -2113,7 +2165,10 @@ enum ServerAuthChallengeResponder {
         // も見る。ポートが 0 の求めは、その方式の決まったポートとして
         // 扱う (通常の接続先・通常ポートでは今までどおり通る)。
         // 一度失敗した求めにも出し直さない (間違った合言葉での繰り返しを防ぐ)。
-        guard let base = store.baseURL, space.host == base.host,
+        // ホスト名の比べは大文字小文字を区別しない (URL を大文字で
+        // 入れても、Digest や証明書の応答が出るように)。
+        guard let base = store.baseURL,
+              space.host.lowercased() == base.host?.lowercased(),
               challenge.previousFailureCount == 0 else {
             completionHandler(.performDefaultHandling, nil)
             return
