@@ -193,15 +193,15 @@ final class SceneListViewController: UIViewController {
         }
     }
 
-    /// 欄の見出し (Web 版と同じ 13px 太字)。
+    /// 欄の見出し (再生画面の説明や番組詳細の詳細の節と同じ、
+    /// 中身の区切りの見出しの形: 18pt 太字)。
     private func makeSectionTitle(_ text: String) -> UILabel {
         let label = UILabel()
         label.text = text
-        label.font = .scaledSystemFont(ofSize: 13, weight: .bold)
-        label.textColor = AppPalette.text.withAlphaComponent(0.85)
-        // 見出しと下の行の間は Web 版で 8px。スタックの間隔 (20) との差し引きで、
-        // 見出し自体の下に詰め物は入れず、行側の余白で調整する代わりに
-        // 見出しはそのまま置く (間隔はやや広めになる)。
+        label.font = .scaledSystemFont(ofSize: 18, weight: .bold)
+        label.textColor = AppPalette.text
+        // 見出しと下の行の間隔はスタックの間隔 (20) のまま
+        // (見出し自体には詰め物を入れない)。
         return label
     }
 
