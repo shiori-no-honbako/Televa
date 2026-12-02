@@ -422,12 +422,15 @@ final class OfflineDownloadManager: NSObject {
     // MARK: - 変換の見張り
 
     private func startPolling(videoID: Int) {
+        // 「すでに見張っているか」の確認と登録は、同じ鍵の区間で
+        // 行う (区間を分けると、まれに見張りが2本立つ)。
+        // 作る処理の最初の動きは5秒の待ちで、鍵を取りに来る
+        // 動きはその後になるため、鍵を持ったまま作ってよい。
         lock.lock()
+        defer { lock.unlock() }
         if pollTasks[videoID] != nil {
-            lock.unlock()
             return
         }
-        lock.unlock()
         let task = Task { [weak self] in
             guard let self else { return }
             var failureCount = 0
@@ -469,9 +472,7 @@ final class OfflineDownloadManager: NSObject {
                 }
             }
         }
-        lock.lock()
         pollTasks[videoID] = task
-        lock.unlock()
     }
 
     private func stopPolling(videoID: Int) {

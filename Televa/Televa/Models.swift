@@ -937,17 +937,25 @@ enum TimeFormat {
     /// 設定が入っているときだけ、文字列の中の時刻表記について
     /// 0〜3 時台を 24〜27 時台に置き換える。日付を含む表記では、
     /// 日付 (と曜日) も 1 日前に直す。設定が切れているときは素通し。
+    /// 置き換えに使う正規表現。時計や一覧の行ごとに呼ばれるため、
+    /// 呼ぶたびに組み立てず、静的に作っておく (照合自体は
+    /// スレッドに対して安全)。
+    private static let dateTimeRegexWithWeekday: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(\d{4})/(\d{1,2})/(\d{1,2})(\s*)\((.)\)(\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?"#)
+    private static let dateTimeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(\d{4})/(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?"#)
+    private static let monthDayRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(\d{1,2})/(\d{1,2})(\s*)\((.)\)(\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?"#)
+    private static let standaloneTimeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(^|[^0-9])(\d{1,2}):(\d{2})(?::(\d{2}))?"#)
+
     static func apply28HourClock(_ text: String) -> String {
         guard SyncedSettingsStore.shared.current.use28HourClock else { return text }
         var result = text
         // 1) yyyy/MM/dd (曜) HH:mm[:ss]
-        result = shiftDateTime(in: result,
-            pattern: #"(\d{4})/(\d{1,2})/(\d{1,2})(\s*)\((.)\)(\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?"#,
-            hasWeekday: true)
+        result = shiftDateTime(in: result, regex: dateTimeRegexWithWeekday, hasWeekday: true)
         // 2) yyyy/MM/dd HH:mm[:ss]
-        result = shiftDateTime(in: result,
-            pattern: #"(\d{4})/(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?"#,
-            hasWeekday: false)
+        result = shiftDateTime(in: result, regex: dateTimeRegex, hasWeekday: false)
         // 3) M/d (曜) HH:mm[:ss] (年が無い形は月日だけを 1 日前に直す)
         result = shiftMonthDay(in: result)
         // 4) 単独の HH:mm[:ss]
@@ -957,8 +965,8 @@ enum TimeFormat {
 
     /// 日付つきの時刻表記を、日付を 1 日前に戻しつつ 0〜3 時台を
     /// 24〜27 時台に置き換える。数字の桁数は入力のまま保つ。
-    private static func shiftDateTime(in text: String, pattern: String, hasWeekday: Bool) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+    private static func shiftDateTime(in text: String, regex: NSRegularExpression?, hasWeekday: Bool) -> String {
+        guard let regex else { return text }
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
         var result = text
         for match in matches.reversed() {
@@ -1000,8 +1008,7 @@ enum TimeFormat {
     /// 年が分からないため、曜日は入力のままでは合わなくなるので、
     /// その年の同じ月日として曜日を取り直す。
     private static func shiftMonthDay(in text: String) -> String {
-        let pattern = #"(\d{1,2})/(\d{1,2})(\s*)\((.)\)(\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        guard let regex = monthDayRegex else { return text }
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
         var result = text
         for match in matches.reversed() {
@@ -1050,8 +1057,7 @@ enum TimeFormat {
 
     /// 日付を含まない単独の "HH:mm[:ss]" の 0〜3 時台を 24〜27 時台にする。
     private static func shiftStandaloneTime(in text: String) -> String {
-        let pattern = #"(^|[^0-9])(\d{1,2}):(\d{2})(?::(\d{2}))?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        guard let regex = standaloneTimeRegex else { return text }
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
         var result = text
         for match in matches.reversed() {

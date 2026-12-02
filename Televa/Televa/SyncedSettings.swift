@@ -2349,22 +2349,31 @@ final class SyncedSettingsStore {
     /// キーワードとの照合。正規化がオンのときは、Web 版と同じく
     /// 英数字・記号の大文字小文字と全角半角の違いを無視して比べる。
     /// 正規表現の作り直しを避けるための控え (式の文字列が鍵)。
+    /// 控えの読み書きは鍵で守る (照合は複数の流れから呼ばれるため)。
     private static var compiledRegexCache: [String: NSRegularExpression] = [:]
     private static var failedRegexPatterns: Set<String> = []
+    private static let regexCacheLock = NSLock()
 
     private static func matches(_ text: String, keyword: MutedCommentKeyword, normalize: Bool) -> Bool {
         if keyword.match == "regex" {
             // 正規表現はそのままの式で照合する (壊れた式は無視する)。
             // コメントごとに作り直すと重いため、作ったものは控えて使い回す。
-            if failedRegexPatterns.contains(keyword.pattern) { return false }
+            regexCacheLock.lock()
+            if failedRegexPatterns.contains(keyword.pattern) {
+                regexCacheLock.unlock()
+                return false
+            }
             let regex: NSRegularExpression
             if let cached = compiledRegexCache[keyword.pattern] {
                 regex = cached
+                regexCacheLock.unlock()
             } else if let made = try? NSRegularExpression(pattern: keyword.pattern) {
                 compiledRegexCache[keyword.pattern] = made
                 regex = made
+                regexCacheLock.unlock()
             } else {
                 failedRegexPatterns.insert(keyword.pattern)
+                regexCacheLock.unlock()
                 return false
             }
             let range = NSRange(text.startIndex..., in: text)
