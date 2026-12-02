@@ -25,6 +25,24 @@ import WebKit
 /// onVideoRect に、WebView の表示範囲に対する割合の四角で届く。
 /// 呼び出し側はこれで字幕の重ね物を窓の中に収める。nil は
 /// 「窓の指定なし (字幕は映像全体に戻す)」。
+/// ページ側からの知らせの受け手を、弱い参照で挟むための受け手。
+/// WKUserContentController は登録した受け手を強く握るため、
+/// DataBroadcastOverlay 自身を直接登録すると、WebView の設定と
+/// 受け手が互いを握り合って解放されなくなる。こちらを挟むことで、
+/// 後片付け (teardown) を呼び忘れても本体は解放される。
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+
+    init(target: WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 final class DataBroadcastOverlay: NSObject {
     /// 状態の知らせ。届く値は "loading" / "loaded" / "available" /
     /// "unavailable" / "error" / "netbusy" / "netidle" のいずれか。
@@ -56,7 +74,9 @@ final class DataBroadcastOverlay: NSObject {
 
     deinit {
         // 後片付けの呼び忘れへの備え: 受け口の登録だけは外しておく
-        // (現行の呼び出し側は必ず teardown() を呼ぶ)。
+        // (現行の呼び出し側は必ず teardown() を呼ぶ)。受け手は
+        // 弱い参照の挟み方に変えてあるため、この deinit 自体が
+        // 呼ばれるようになっている。
         if let webView {
             webView.navigationDelegate = nil
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "bmlStatus")
@@ -66,6 +86,9 @@ final class DataBroadcastOverlay: NSObject {
     }
 
     private(set) var webView: WKWebView?
+    /// ページ側からの知らせの受け手 (弱い参照で本体を指す)。
+    /// 登録先が強く握るため、登録している間はこちらで持つ。
+    private var scriptMessageHandler: WeakScriptMessageHandler?
     private var pageLoaded = false
     private var pendingStart: (psiURL: URL, serviceID: Int?, config: StartConfig)?
 
@@ -77,9 +100,11 @@ final class DataBroadcastOverlay: NSObject {
             return webView
         }
         let configuration = WKWebViewConfiguration()
-        configuration.userContentController.add(self, name: "bmlStatus")
-        configuration.userContentController.add(self, name: "bmlNvram")
-        configuration.userContentController.add(self, name: "bmlVideoRect")
+        let handler = WeakScriptMessageHandler(target: self)
+        scriptMessageHandler = handler
+        configuration.userContentController.add(handler, name: "bmlStatus")
+        configuration.userContentController.add(handler, name: "bmlNvram")
+        configuration.userContentController.add(handler, name: "bmlVideoRect")
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.isOpaque = false
@@ -123,6 +148,7 @@ final class DataBroadcastOverlay: NSObject {
             webView.removeFromSuperview()
         }
         webView = nil
+        scriptMessageHandler = nil
         pageLoaded = false
     }
 
@@ -164,6 +190,36 @@ final class DataBroadcastOverlay: NSObject {
 }
 
 extension DataBroadcastOverlay: WKNavigationDelegate {
+    /// ページの移動は、同梱の DataBroadcast フォルダの中の
+    /// ファイルだけに限る。放送の文書が外部の URL へ移動させよう
+    /// としても、WebView 自体は外へ出ない。双方向の通信は、
+    /// ページ側のつなぎがアプリ内の中継へ fetch でつなぐ形で、
+    /// WebView の移動は使わないため、この制限では止まらない。
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        // JS が作る空のフレーム (about:blank) は害が無いため通す。
+        if url.scheme == "about" {
+            decisionHandler(.allow)
+            return
+        }
+        guard url.isFileURL,
+              let folderURL = Bundle.main.url(
+                  forResource: "DataBroadcast", withExtension: nil) else {
+            decisionHandler(.cancel)
+            return
+        }
+        let folderPath = folderURL.standardizedFileURL.path
+        let targetPath = url.standardizedFileURL.path
+        let isInside = targetPath == folderPath
+            || targetPath.hasPrefix(folderPath + "/")
+        decisionHandler(isInside ? .allow : .cancel)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pageLoaded = true
         runPendingStartIfReady()
