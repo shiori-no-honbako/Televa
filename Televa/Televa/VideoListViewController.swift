@@ -1389,6 +1389,13 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                 }
                 self.loadedChunkCount = nextPage
                 self.total = response.total
+                // 返ってきた刻みが空なら、サーバーの件数と中身が
+                // 合っていない (件数にだけ数えられる録画がある等)
+                // ため、ここで打ち切る。打ち切らないと「まだある」
+                // 判定のままになり、末尾で通信が止まらなくなる。
+                if response.recorded_programs.isEmpty {
+                    self.total = self.programs.count
+                }
                 // 読み足しの間に先頭へ新しい録画が増えていると、刻みの
                 // 境目がずれて同じ録画が重なることがあるため、ID で重なりを除く。
                 let existing = Set(self.programs.map { $0.id })
