@@ -21,6 +21,11 @@ import UIKit
 /// - Simple Icons: Twitter パネルの Bluesky のアイコン素材 (CC0 1.0)。
 /// - Charm Icons: Twitter パネルのハッシュタグリストの見出しの
 ///   アイコン素材 (MIT)。
+/// - Kosugi / Kosugi Maru: データ放送で同梱しているフォント
+///   (Apache License 2.0)。著作権表示はフォント自体の記録から
+///   取ったもの。
+/// - KonomiTV: このアプリの土台になっているサーバー側の
+///   ソフトウェア (MIT)。全文は上流の License.txt の実物。
 final class LicenseViewController: SettingsDetailViewController {
     struct Component {
         let name: String
@@ -60,6 +65,12 @@ final class LicenseViewController: SettingsDetailViewController {
         Component(name: "Charm Icons",
                   licenseName: "MIT License",
                   resourceName: "CharmIcons"),
+        Component(name: "Kosugi / Kosugi Maru",
+                  licenseName: "Apache License 2.0",
+                  resourceName: "Kosugi"),
+        Component(name: "KonomiTV",
+                  licenseName: "MIT License",
+                  resourceName: "KonomiTV"),
     ]
 
     init() {
