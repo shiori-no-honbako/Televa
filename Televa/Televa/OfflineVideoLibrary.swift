@@ -142,8 +142,21 @@ final class OfflineVideoLibrary {
             let dir = base.appendingPathComponent("OfflineVideos", isDirectory: true)
             try? FileManager.default.createDirectory(
                 at: dir, withIntermediateDirectories: true)
+            // 変換版はサーバーから取り直せるデータで、数 GB に
+            // なるため、バックアップの対象から外す。
+            Self.excludeFromBackup(dir)
             directory = dir
         }
+    }
+
+    /// ファイルやフォルダをバックアップの対象から外す。
+    /// 置き場のフォルダ自体に付けるのが本筋で、置いた実物の
+    /// ファイルにも念のため付ける。
+    static func excludeFromBackup(_ url: URL) {
+        var url = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
     }
 
     private var indexURL: URL? { directory?.appendingPathComponent("index.json") }

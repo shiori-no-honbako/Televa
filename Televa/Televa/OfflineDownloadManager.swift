@@ -558,6 +558,7 @@ final class OfflineDownloadManager: NSObject {
                !data.isEmpty,
                let url = library.fileURL(fileName: "video-\(videoID).captions.ts"),
                (try? data.write(to: url, options: .atomic)) != nil {
+                OfflineVideoLibrary.excludeFromBackup(url)
                 captionsFileName = "video-\(videoID).captions.ts"
                 hasCaptions = true
             }
@@ -566,12 +567,14 @@ final class OfflineDownloadManager: NSObject {
                !data.isEmpty,
                let url = library.fileURL(fileName: "video-\(videoID).comments.json"),
                (try? data.write(to: url, options: .atomic)) != nil {
+                OfflineVideoLibrary.excludeFromBackup(url)
                 commentsFileName = "video-\(videoID).comments.json"
             }
             var thumbnailFileName: String?
             if let data = try? await APIClient.shared.fetchThumbnail(videoID: videoID),
                let url = library.fileURL(fileName: "video-\(videoID).thumbnail.jpg"),
                (try? data.write(to: url, options: .atomic)) != nil {
+                OfflineVideoLibrary.excludeFromBackup(url)
                 thumbnailFileName = "video-\(videoID).thumbnail.jpg"
             }
             let record: OfflineVideoRecord
@@ -691,6 +694,9 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
         try fileManager.moveItem(at: location, to: staged)
         guard fileManager.fileExists(atPath: destination.path) else {
             try fileManager.moveItem(at: staged, to: destination)
+            // 置いた実物もバックアップの対象から外す (置き場の
+            // フォルダ側にも付けてあるが、念のため)。
+            OfflineVideoLibrary.excludeFromBackup(destination)
             return
         }
         if fileManager.fileExists(atPath: backup.path) {
@@ -705,6 +711,7 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
             throw error
         }
         try? fileManager.removeItem(at: backup)
+        OfflineVideoLibrary.excludeFromBackup(destination)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
