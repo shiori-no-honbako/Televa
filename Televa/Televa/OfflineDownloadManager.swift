@@ -210,8 +210,14 @@ final class OfflineDownloadManager: NSObject {
         if OfflineVideoLibrary.shared.contains(videoID: videoID) {
             return .alreadyDownloaded
         }
-        if phase(for: videoID) != nil {
-            return .alreadyInProgress
+        // 何か進んでいるものは始め直さない。ただし失敗した状態は、
+        // カードのメニューの「再試行」から始め直せるようにする
+        // (失敗の表示だけ消して、状態の相談から進める)。
+        if let currentPhase = phase(for: videoID) {
+            guard case .failed = currentPhase else {
+                return .alreadyInProgress
+            }
+            setPhase(nil, for: videoID)
         }
         storePendingProgram(program)
         let status: ConversionStatus
