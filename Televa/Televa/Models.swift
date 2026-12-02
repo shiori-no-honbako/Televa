@@ -851,15 +851,44 @@ struct TimeTableResponse: Codable {
     }
 }
 
+/// 放送の時刻を扱うための共通の物差し。放送は日本時間前提のため、
+/// 表示用の Formatter と Calendar は Asia/Tokyo に固定する
+/// (端末のタイムゾーンが日本以外でも、番組の時刻の表示と
+/// 番組表の日の区切りがずれないように)。端末の現在時刻そのものを
+/// 出す箇所 (プレイヤーの時計など、現地の時刻が正しいもの) は
+/// 対象外で、そちらは端末のタイムゾーンのままにする。
+enum BroadcastTime {
+    static let timeZone = TimeZone(identifier: "Asia/Tokyo")!
+
+    /// 放送用のカレンダー (グレゴリオ暦・日本時間・日本語)。
+    static func calendar() -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        calendar.locale = Locale(identifier: "ja_JP")
+        return calendar
+    }
+
+    /// 放送時刻の表示用の Formatter を作る (日本時間に固定)。
+    static func formatter(dateFormat: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.dateFormat = dateFormat
+        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.timeZone = timeZone
+        return formatter
+    }
+}
+
 enum DateParser {
     private static let withFraction: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = BroadcastTime.timeZone
         return formatter
     }()
     private static let plain: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = BroadcastTime.timeZone
         return formatter
     }()
 
@@ -900,9 +929,7 @@ enum TimeFormat {
 
     static func dateTime(_ date: Date?) -> String {
         guard let date else { return "" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "M/d(E) HH:mm"
-        formatter.locale = Locale(identifier: "ja_JP")
+        let formatter = BroadcastTime.formatter(dateFormat: "M/d(E) HH:mm")
         return apply28HourClock(formatter.string(from: date))
     }
 
@@ -948,8 +975,7 @@ enum TimeFormat {
                   let minute = group(hourIndex + 1),
                   hour <= 3,
                   let whole = Range(match.range, in: result) else { continue }
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.locale = Locale(identifier: "ja_JP")
+            let calendar = BroadcastTime.calendar()
             guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)),
                   let previous = calendar.date(byAdding: .day, value: -1, to: date) else { continue }
             let pc = calendar.dateComponents([.year, .month, .day, .weekday], from: previous)
@@ -990,8 +1016,7 @@ enum TimeFormat {
                   let minute = group(7),
                   hour <= 3,
                   let whole = Range(match.range, in: result) else { continue }
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.locale = Locale(identifier: "ja_JP")
+            let calendar = BroadcastTime.calendar()
             // 年の無い表記なので、いまの年・前年・翌年の候補のうち
             // 今日に一番近い日付を選ぶ (年末年始をまたぐ表示で年を
             // 取り違えないため)。2月29日のようにその年に無い日は、
@@ -1068,12 +1093,8 @@ enum TimeFormat {
     /// 設定が入っていれば 28 時間表記の置き換えも行う (Web 版と同じ)。
     static func recordingTimeText(start: Date?, end: Date?, durationSeconds: Double) -> String {
         guard let start, let end else { return "" }
-        let startFormatter = DateFormatter()
-        startFormatter.dateFormat = "yyyy/MM/dd (E) HH:mm"
-        startFormatter.locale = Locale(identifier: "ja_JP")
-        let endFormatter = DateFormatter()
-        endFormatter.dateFormat = "HH:mm"
-        endFormatter.locale = Locale(identifier: "ja_JP")
+        let startFormatter = BroadcastTime.formatter(dateFormat: "yyyy/MM/dd (E) HH:mm")
+        let endFormatter = BroadcastTime.formatter(dateFormat: "HH:mm")
         return apply28HourClock("\(startFormatter.string(from: start)) ～ \(endFormatter.string(from: end)) (\(minutesText(durationSeconds: durationSeconds))分)")
     }
 
@@ -1083,12 +1104,8 @@ enum TimeFormat {
     /// 設定が入っていれば 28 時間表記の置き換えも行う (Web 版と同じ)。
     static func recordingPeriodText(start: Date?, end: Date?, durationSeconds: Double) -> String {
         guard let start, let end else { return "" }
-        let startFormatter = DateFormatter()
-        startFormatter.dateFormat = "yyyy/MM/dd (E) HH:mm:ss"
-        startFormatter.locale = Locale(identifier: "ja_JP")
-        let endFormatter = DateFormatter()
-        endFormatter.dateFormat = "HH:mm:ss"
-        endFormatter.locale = Locale(identifier: "ja_JP")
+        let startFormatter = BroadcastTime.formatter(dateFormat: "yyyy/MM/dd (E) HH:mm:ss")
+        let endFormatter = BroadcastTime.formatter(dateFormat: "HH:mm:ss")
         return apply28HourClock("\(startFormatter.string(from: start)) ～ \(endFormatter.string(from: end)) (\(minutesText(durationSeconds: durationSeconds))分)")
     }
 
@@ -1096,17 +1113,13 @@ enum TimeFormat {
     /// 設定が入っていれば 28 時間表記の置き換えも行う (他の表記と同じ)。
     static func shortDateTime(_ date: Date?) -> String {
         guard let date else { return "" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "M/d (E) H:mm"
-        formatter.locale = Locale(identifier: "ja_JP")
+        let formatter = BroadcastTime.formatter(dateFormat: "M/d (E) H:mm")
         return apply28HourClock(formatter.string(from: date))
     }
 
     /// 時刻を "19:00" の形にする。設定が入っていれば 28 時間表記にする。
     static func hourMinute(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "H:mm"
-        formatter.locale = Locale(identifier: "ja_JP")
+        let formatter = BroadcastTime.formatter(dateFormat: "H:mm")
         return apply28HourClock(formatter.string(from: date))
     }
 }

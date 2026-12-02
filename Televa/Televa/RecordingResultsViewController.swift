@@ -374,9 +374,11 @@ private final class RecordingResultCell: UITableViewCell {
         let startFormatter = DateFormatter()
         startFormatter.locale = Locale(identifier: "ja_JP")
         startFormatter.dateFormat = "M/d(EEE) HH:mm"
+        startFormatter.timeZone = BroadcastTime.timeZone
         let endFormatter = DateFormatter()
         endFormatter.locale = Locale(identifier: "ja_JP")
         endFormatter.dateFormat = "HH:mm"
+        endFormatter.timeZone = BroadcastTime.timeZone
         var line = "\(result.channel_name) ・ \(startFormatter.string(from: result.startDate))"
             + "〜\(endFormatter.string(from: result.endDate))"
         if let duration = result.duration {

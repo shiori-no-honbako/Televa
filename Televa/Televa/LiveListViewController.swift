@@ -1412,6 +1412,7 @@ final class LiveChannelCell: UITableViewCell {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
         formatter.locale = Locale(identifier: "ja_JP")
+        formatter.timeZone = BroadcastTime.timeZone
         return TimeFormat.apply28HourClock("\(formatter.string(from: start)) ～ \(formatter.string(from: end))")
     }
 
@@ -1492,6 +1493,7 @@ final class LiveChannelTileCell: UICollectionViewCell {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
         formatter.locale = Locale(identifier: "ja_JP")
+        formatter.timeZone = BroadcastTime.timeZone
         return TimeFormat.apply28HourClock("\(formatter.string(from: start)) ～ \(formatter.string(from: end))")
     }
 

@@ -31,12 +31,19 @@ struct LiveJikkyoComment {
                       color: colorHex, author: userID, text: text)
     }
 
-    /// 一覧の時刻表示 (HH:mm:ss。28時間表記は設定に従う)。
-    var timeText: String {
+    /// 一覧の時刻表示用の Formatter。コメント行ごとに呼ばれるため、
+    /// 毎回作らず静的に1つ持つ。時刻は放送の時刻なので日本時間に固定。
+    private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "HH:mm:ss"
-        return TimeFormat.apply28HourClock(formatter.string(from: date))
+        formatter.timeZone = BroadcastTime.timeZone
+        return formatter
+    }()
+
+    /// 一覧の時刻表示 (HH:mm:ss。28時間表記は設定に従う)。
+    var timeText: String {
+        TimeFormat.apply28HourClock(Self.timeFormatter.string(from: date))
     }
 }
 
@@ -924,11 +931,13 @@ final class LiveCommentSession {
         guard let string else { return nil }
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        withFraction.timeZone = BroadcastTime.timeZone
         if let date = withFraction.date(from: string) {
             return date
         }
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]
+        plain.timeZone = BroadcastTime.timeZone
         return plain.date(from: string)
     }
 }

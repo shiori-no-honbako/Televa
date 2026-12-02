@@ -635,7 +635,8 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
     /// 放送日の開始 (その日の 4:00)。4:00 より前は前日の放送日になる
     /// (Web 版の番組表の日付の切り替わりと同じ)。
     static func broadcastDayStart(of date: Date) -> Date {
-        let calendar = Calendar.current
+        // 放送日の区切りは日本時間で数える (端末のタイムゾーンに寄らない)。
+        let calendar = BroadcastTime.calendar()
         var components = calendar.dateComponents([.year, .month, .day], from: date)
         components.hour = 4
         components.minute = 0
@@ -656,6 +657,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ja_JP")
         formatter.dateFormat = "M/d (E)"
+        formatter.timeZone = BroadcastTime.timeZone
         return formatter.string(from: dayStart)
     }
 
@@ -893,7 +895,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
 
     /// 時刻軸 (1時間ごとの色帯と時刻の文字) を作る。
     private func buildTimeScale(totalHeight: CGFloat) {
-        let calendar = Calendar.current
+        let calendar = BroadcastTime.calendar()
         for hourIndex in 0..<24 {
             let hourDate = selectedDayStart.addingTimeInterval(Double(hourIndex) * 3600)
             let hour = calendar.component(.hour, from: hourDate)
@@ -949,6 +951,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
                 let formatter = DateFormatter()
                 formatter.locale = Locale(identifier: "ja_JP")
                 formatter.dateFormat = "M/d"
+                formatter.timeZone = BroadcastTime.timeZone
                 dateLabel.text = formatter.string(from: displayDate)
                 dateLabel.font = .systemFont(ofSize: 10, weight: .bold)
                 dateLabel.textColor = UIColor.white.withAlphaComponent(0.9)
@@ -1189,6 +1192,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             selectedType = matched
         }
         let formatter = ISO8601DateFormatter()
+        formatter.timeZone = BroadcastTime.timeZone
         guard let dateText = state["date"] as? String, let savedDate = formatter.date(from: dateText),
               Self.broadcastDayStart(of: savedDate) >= Self.broadcastDayStart(of: Date()) else { return }
         selectedDayStart = Self.broadcastDayStart(of: savedDate)
@@ -1226,6 +1230,7 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         let topTime = selectedDayStart.addingTimeInterval(
             Double(gridScrollView.contentOffset.y / hourHeight) * 3600)
         let formatter = ISO8601DateFormatter()
+        formatter.timeZone = BroadcastTime.timeZone
         UserDefaults.standard.set([
             "date": formatter.string(from: selectedDayStart),
             "display_top_time": formatter.string(from: topTime),
@@ -1303,7 +1308,8 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         // カレンダーと同じ選び方)。ホイールの大きなシートはやめる。
         picker.preferredDatePickerStyle = .inline
         picker.locale = Locale(identifier: "ja_JP")
-        picker.calendar = Calendar(identifier: .gregorian)
+        picker.calendar = BroadcastTime.calendar()
+        picker.timeZone = BroadcastTime.timeZone
         picker.date = selectedDayStart
         if let range = dateRange {
             if let earliest = range.earliestDate {
@@ -1344,12 +1350,13 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         doneButton.addAction(UIAction { [weak self, weak picker] _ in
             guard let self, let picker else { return }
             // 選んだ日付の 4:00 を、その放送日の開始とする。
-            var components = Calendar.current.dateComponents(
+            let calendar = BroadcastTime.calendar()
+            var components = calendar.dateComponents(
                 [.year, .month, .day], from: picker.date)
             components.hour = 4
             components.minute = 0
             components.second = 0
-            if let dayStart = Calendar.current.date(from: components), dayStart != self.selectedDayStart {
+            if let dayStart = calendar.date(from: components), dayStart != self.selectedDayStart {
                 self.selectedDayStart = dayStart
                 self.updateControls()
                 self.saveViewState()
@@ -1574,7 +1581,7 @@ private final class TimeTableProgramCellView: RippleSurfaceView {
     private func setUpLabels() {
         // 開始の分 (Web 版は分の数字だけを太字11pxで出す)。
         if let start = program.startDate {
-            minuteLabel.text = String(format: "%02d", Calendar.current.component(.minute, from: start))
+            minuteLabel.text = String(format: "%02d", BroadcastTime.calendar().component(.minute, from: start))
         }
         minuteLabel.font = .systemFont(ofSize: 11, weight: .bold)
         minuteLabel.textColor = Self.cellTextColor.withAlphaComponent(minuteAlpha)

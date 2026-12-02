@@ -30,12 +30,14 @@ final class TimeTableSearchViewController: UIViewController,
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ja_JP")
         formatter.dateFormat = "M月d日(E)"
+        formatter.timeZone = BroadcastTime.timeZone
         return formatter
     }()
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ja_JP")
         formatter.dateFormat = "HH:mm"
+        formatter.timeZone = BroadcastTime.timeZone
         return formatter
     }()
 

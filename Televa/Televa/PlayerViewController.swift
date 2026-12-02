@@ -2826,9 +2826,11 @@ final class PlayerViewController: UIViewController {
         let startFormatter = DateFormatter()
         startFormatter.dateFormat = "yyyy/MM/dd (E) HH:mm"
         startFormatter.locale = Locale(identifier: "ja_JP")
+        startFormatter.timeZone = BroadcastTime.timeZone
         let endFormatter = DateFormatter()
         endFormatter.dateFormat = "HH:mm"
         endFormatter.locale = Locale(identifier: "ja_JP")
+        endFormatter.timeZone = BroadcastTime.timeZone
         let minutes = TimeFormat.minutesText(durationSeconds: program.duration)
         return TimeFormat.apply28HourClock("\(startFormatter.string(from: start)) ～ \(endFormatter.string(from: end)) (\(minutes)分)")
     }
@@ -3758,10 +3760,12 @@ final class PlayerViewController: UIViewController {
         if let start = program.startDate {
             let startFormatter = DateFormatter()
             startFormatter.dateFormat = "yyyy/MM/dd (E) HH:mm"
+            startFormatter.timeZone = BroadcastTime.timeZone
             var text = startFormatter.string(from: start)
             if let end = program.endDate {
                 let endFormatter = DateFormatter()
                 endFormatter.dateFormat = "HH:mm"
+                endFormatter.timeZone = BroadcastTime.timeZone
                 text += " 〜 " + endFormatter.string(from: end)
             }
             metaParts.append(text)
@@ -6503,16 +6507,24 @@ final class PlayerViewController: UIViewController {
         let scope = SettingsStore.shared.playerClockScope
         clockLabel.isHidden = !(scope == .both || scope == .recordedOnly)
         var date = Date()
+        var showsBroadcastTime = false
         if SyncedSettingsStore.shared.current.showOriginalBroadcastTimeDuringPlayback,
            let start = program.recorded_video.recordingStartDate ?? program.startDate {
             let position = currentPosition()
             if position.isFinite {
                 date = start.addingTimeInterval(position)
+                showsBroadcastTime = true
             }
         }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "HH:mm:ss"
+        if showsBroadcastTime {
+            // 放送時の時刻を出すときだけ日本時間に固定する。
+            // 現在時刻を出すときは、現地の時刻が正しいため
+            // 端末のタイムゾーンのままにする。
+            formatter.timeZone = BroadcastTime.timeZone
+        }
         clockLabel.text = TimeFormat.apply28HourClock(formatter.string(from: date))
     }
 
@@ -7699,6 +7711,7 @@ final class PlayerViewController: UIViewController {
                     let formatter = DateFormatter()
                     formatter.locale = Locale(identifier: "ja_JP")
                     formatter.dateFormat = "M/d H:mm"
+                    formatter.timeZone = BroadcastTime.timeZone
                     self.showPlayerNotice(
                         "次回「\(next.title)」(\(formatter.string(from: start))〜) を予約しました。")
                 } else {

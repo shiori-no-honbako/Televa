@@ -223,6 +223,7 @@ final class SeriesDetailViewController: UIViewController, UITableViewDataSource,
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ja_JP")
         formatter.dateFormat = "yyyy/MM/dd"
+        formatter.timeZone = BroadcastTime.timeZone
         var dates: [String] = []
         if let start = DateParser.parse(period.start_date ?? "") {
             dates.append(formatter.string(from: start))

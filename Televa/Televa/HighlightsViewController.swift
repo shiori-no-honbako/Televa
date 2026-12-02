@@ -136,7 +136,8 @@ final class HighlightsViewController: UIViewController {
         summaryLabel.text = "今日の録画から盛り上がり区間を探しています…"
         Task { [weak self] in
             guard let self else { return }
-            let todayStart = Calendar.current.startOfDay(for: Date())
+            // 「今日」は放送の区切り (日本時間) で数える。
+            let todayStart = BroadcastTime.calendar().startOfDay(for: Date())
             // 今日の録画を新しい順に集める (今日より古い番組が出たら打ち切る)。
             // 取得に失敗したかどうかは控えておく (失敗を「盛り上がりが
             // 無かった」と取り違えないよう、表示を分けるため)。

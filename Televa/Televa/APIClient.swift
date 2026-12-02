@@ -1015,6 +1015,7 @@ final class APIClient {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
+        formatter.timeZone = BroadcastTime.timeZone
         // "+" を空白と解釈されないよう、クエリの値は自前でエスケープする
         // (Web 版の URLSearchParams も "+" を %2B にする)。
         var allowed = CharacterSet.urlQueryAllowed

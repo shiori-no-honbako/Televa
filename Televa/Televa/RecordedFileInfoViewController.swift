@@ -200,6 +200,7 @@ final class RecordedFileInfoViewController: UIViewController {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy/MM/dd (E) HH:mm:ss"
         formatter.locale = Locale(identifier: "ja_JP")
+        formatter.timeZone = BroadcastTime.timeZone
         return TimeFormat.apply28HourClock(formatter.string(from: date))
     }
 
