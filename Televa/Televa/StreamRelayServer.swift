@@ -35,7 +35,12 @@ import Network
 /// 先頭に入れる。中継は認証の合言葉を付けて転送するため、同じ
 /// 端末の別の発信元 (ブラウザで開いたページなど) から勝手に
 /// 使われると認証を素通りされてしまう。値の合わない要求は
-/// 元のサーバーへ渡さず、その場で断る。
+/// 元のサーバーへ渡さず、その場で断る。あわせて、転送する経路は
+/// 再生に使う範囲 (/api/streams/) とデータ放送の範囲
+/// (/api/data-broadcasting/) だけに絞っている。データ放送の
+/// 双方向では放送内容から来る値で経路が組み立てられるため、
+/// 値を知っている発信元からでも、許可した範囲の外の口へは
+/// 認証付きで届かないようにするため。
 final class StreamRelayServer {
     static let shared = StreamRelayServer()
 
@@ -629,6 +634,33 @@ private final class RelayConnection: NSObject {
         return .length(value)
     }
 
+    /// 中継が元のサーバーへ転送してよい経路かどうか。
+    /// 再生に使う経路 (プレイリスト・区切りファイル・初期化ファイル・
+    /// 生放送の流れ) とデータ放送の材料の口は /api/streams/ の下にあり、
+    /// データ放送の双方向の口は /api/data-broadcasting/ の下にある。
+    /// 許可するのはこの2つの範囲だけとする。POST はデータ放送の代理の
+    /// 口だけで使うため、/api/data-broadcasting/ の下だけに限る
+    /// (ログインの合言葉を付けるのも、この範囲の POST だけになる)。
+    /// あわせて、経路の中に「.」や「..」だけの区切りがある場合は、
+    /// 符号化された形 (%2e など) も含めて断る。区切りの詰め込みで
+    /// 許可した範囲の外へ出る経路を、転送先の組み立てやサーバー側の
+    /// 解釈に頼らず、ここで止めるため。
+    private static func isAllowedRelayTarget(path: String, method: String) -> Bool {
+        for segment in path.split(separator: "/", omittingEmptySubsequences: false) {
+            let decoded = segment.removingPercentEncoding ?? String(segment)
+            if decoded == "." || decoded == ".." { return false }
+        }
+        switch method {
+        case "GET":
+            return path.hasPrefix("/api/streams/")
+                || path.hasPrefix("/api/data-broadcasting/")
+        case "POST":
+            return path.hasPrefix("/api/data-broadcasting/")
+        default:
+            return false
+        }
+    }
+
     private func handleRequest(head: String, body: Data) {
         let lines = head.components(separatedBy: "\r\n")
         guard let firstLine = lines.first else { finish(); return }
@@ -647,13 +679,20 @@ private final class RelayConnection: NSObject {
             respondSimple(status: 403)
             return
         }
+        let pathPart = target.split(separator: "?").first.map(String.init) ?? target
+        // 転送してよい経路を許可リストで絞る。データ放送の双方向では、
+        // 放送内容から来る値で経路が組み立てられるため、許可した範囲の
+        // 外の経路は、認証を付けて転送せず、その場で断る。
+        guard Self.isAllowedRelayTarget(path: pathPart, method: method) else {
+            respondSimple(status: 403)
+            return
+        }
         guard let base = SettingsStore.shared.baseURL,
               let origin = StreamRelayServer.originURL(base: base, target: target) else {
             respondSimple(status: 502)
             return
         }
         originURL = origin
-        let pathPart = target.split(separator: "?").first.map(String.init) ?? target
         // プレイリスト扱い (全部受けてから書き換える対象) は、本来の
         // 経路だけに限る。「playlist」の文字列を含むだけの別の通信
         // (データ放送の双方向など) まで対象にすると、応答を文字列
@@ -896,10 +935,19 @@ private final class RelayConnection: NSObject {
             }
             lines.append("\(name): \(value)")
         }
-        // データ放送の検証ページ (アプリ同梱の WebView) が材料の口を
-        // fetch で取りに行けるよう、サーバー側に印が無いときは足す。
-        // 中継は端末の中だけに閉じているため、相手を問わない印で問題ない。
-        // 再生側 (VLCKit) はこの印を見ないので影響しない。
+        // データ放送のページ (アプリ同梱の WebView) が材料の口や双方向の
+        // 口を fetch で取りに行けるよう、サーバー側に印が無いときは足す。
+        // この印は「応答を読んでよい相手」の指定にすぎず、要求を送れる
+        // かどうかは、経路の先頭の推測できない値の確認と、転送する経路の
+        // 許可リストで決まる (合わない要求へのエラー応答には、この印を
+        // 付けていない)。中継は端末の中だけに閉じ、待ち受け番号も OS の
+        // 任せで固定ではないため、値と番号を知らない相手は要求の形自体を
+        // 作れない。応答を読む必要があるのは同梱の WebView だけで、その
+        // 送り元の印は file:// の読み込みでは不透明な値 (null) になる。
+        // null に絞る書き方では、同じ不透明な送り元を持つ他の埋め込みと
+        // 区別できないため絞る意味が薄く、読み込み方しだいでデータ放送が
+        // 壊れる恐れがあるので、相手を問わない形のままにしている。
+        // 再生側 (VLCKit / AVPlayer) はこの印を見ないので影響しない。
         if !hasCORSHeader {
             lines.append("Access-Control-Allow-Origin: *")
         }
