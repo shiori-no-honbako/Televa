@@ -191,10 +191,14 @@ final class OfflineDownloadManager: NSObject {
             _ = try await APIClient.shared.fetchConversionStatus(videoID: videoID)
             conversionAPIAvailable = true
         } catch {
-            // 口が無いサーバーでは 404 等で失敗する。通常の通信失敗と
-            // 区別は付かないが、入口を出さない側に倒す (設計書の決まり)。
-            if conversionAPIAvailable == nil {
-                conversionAPIAvailable = false
+            // 口が無いサーバーでは、変換の口への問い合わせが
+            // 404・405 で失敗する。それ以外 (通信そのものの失敗や
+            // 500 など) では口が無いと決めず、判定を変えない
+            // (一度の通信失敗で入口が消えてしまわないように)。
+            if case APIError.badStatus(let code) = error, code == 404 || code == 405 {
+                if conversionAPIAvailable == nil {
+                    conversionAPIAvailable = false
+                }
             }
         }
     }
@@ -225,9 +229,17 @@ final class OfflineDownloadManager: NSObject {
             status = try await APIClient.shared.fetchConversionStatus(videoID: videoID)
             conversionAPIAvailable = true
         } catch {
-            conversionAPIAvailable = false
-            clearPendingProgram(videoID: videoID)
-            return .apiUnavailable
+            if case APIError.badStatus(let code) = error, code == 404 || code == 405 {
+                // 変換の口が無いサーバー。
+                conversionAPIAvailable = false
+                clearPendingProgram(videoID: videoID)
+                return .apiUnavailable
+            }
+            // それ以外は通信の失敗として扱う。入口の判定は変えず、
+            // 材料も残して、失敗の表示にする (カードのメニュー
+            // からやり直せる)。
+            setPhase(.failed(message: "通信に失敗しました。"), for: videoID)
+            return .failed("通信に失敗しました。")
         }
         switch status.state {
         case .ready:
