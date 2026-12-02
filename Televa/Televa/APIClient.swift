@@ -325,7 +325,10 @@ final class APIClient {
     /// Web 版と同じ multipart (フィールド名 image) で、JPEG は
     /// 再圧縮せずそのまま送る。通常の API 通信と同じ組み立て
     /// (選択中のサーバー前認証を通す。再生用の中継は通さない)。
-    /// サーバーは形式が JPEG/PNG であれば保存し、成功は 204。
+    /// サーバーは形式が JPEG/PNG であれば保存する。成功の
+    /// ステータスは本家が 201、改造サーバーが 204 のことがあるため、
+    /// 200 番台を成功とみなす (204 だけに限ると、本家では保存されて
+    /// いるのに失敗と表示され、送り直しで重複する)。
     func uploadCapture(jpeg: Data, fileName: String) async throws {
         let boundary = "Boundary-\(UUID().uuidString)"
         var body = Data()
@@ -346,7 +349,7 @@ final class APIClient {
         guard let http = response as? HTTPURLResponse else {
             throw APIError.invalidResponse
         }
-        guard http.statusCode == 204 else {
+        guard (200..<300).contains(http.statusCode) else {
             throw APIError.badStatus(http.statusCode)
         }
     }
