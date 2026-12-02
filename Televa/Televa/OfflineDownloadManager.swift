@@ -481,6 +481,16 @@ final class OfflineDownloadManager: NSObject {
     }
 
     /// 続きの材料を控える。nil を渡すと捨てる。
+    /// 終わったダウンロードの控え (タスクと進み具合の記録) を
+    /// 片付ける。失敗の分岐でも残すと、進み具合の計算が古い
+    /// 記録を使い続けてしまうため、終わった時点で必ず消す。
+    private func clearFinishedDownloadBookkeeping(videoID: Int) {
+        lock.lock()
+        downloadTasks[videoID] = nil
+        downloadBytes[videoID] = nil
+        lock.unlock()
+    }
+
     private func storeResumeData(_ data: Data?, for videoID: Int) {
         lock.lock()
         resumeDataStore[videoID] = data
@@ -717,6 +727,11 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
         // ファイルは移さず、失敗として扱う。
         guard let http = downloadTask.response as? HTTPURLResponse,
               (200 ..< 300).contains(http.statusCode) else {
+            // エラーで終わった分も、タスクと進み具合の控えを
+            // 片付ける。再開用のデータには古い要求 (認証の情報
+            // 込み) が入っているため、401・403 を含め必ず捨てる。
+            clearFinishedDownloadBookkeeping(videoID: videoID)
+            storeResumeData(nil, for: videoID)
             setPhase(.failed(message: "サーバーからエラーの応答が返りました。"), for: videoID)
             return
         }
@@ -724,12 +739,14 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
         // その場で置き場へ移す。
         let library = OfflineVideoLibrary.shared
         guard let destination = library.fileURL(fileName: "video-\(videoID).mp4") else {
+            clearFinishedDownloadBookkeeping(videoID: videoID)
             setPhase(.failed(message: "保存先を用意できませんでした。"), for: videoID)
             return
         }
         do {
             try Self.placeDownloadedFile(from: location, to: destination)
         } catch {
+            clearFinishedDownloadBookkeeping(videoID: videoID)
             setPhase(.failed(message: "ダウンロードしたファイルを保存できませんでした。"), for: videoID)
             return
         }
