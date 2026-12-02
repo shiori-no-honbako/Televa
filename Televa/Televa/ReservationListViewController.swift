@@ -12,6 +12,9 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     private let noticeView = BottomNoticeView()
     /// 横滑り削除の部品 (帯はカードの高さいっぱいに広がる形)。
     private let swipeDelete = SwipeDeleteController()
+    /// 横滑り削除を実行中の予約の ID。削除の応答が返るまでの間に
+    /// 同じ予約をもう一度滑らせても、二重に削除を送らないため。
+    private var swipeDeletingReservationIDs: Set<Int> = []
     private let headerView = SPHeaderView()
     private let listHeaderView = UIView()
     private let countLabel = UILabel()
@@ -544,8 +547,13 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     /// 削除の口は詳細画面と同じ deleteReservation を使う。
     /// 詳細画面の削除 (確認の窓つき) はそのまま残してある。
     private func swipeDeleteReservation(_ reservation: Reservation) {
+        // 削除の実行中は、同じ予約への操作を受け付けない
+        // (2回続けて滑らせたときに、削除を二重に送ったり、
+        // 行の取り除きが重なったりしないように)。
+        guard swipeDeletingReservationIDs.insert(reservation.id).inserted else { return }
         Task { [weak self] in
             guard let self else { return }
+            defer { self.swipeDeletingReservationIDs.remove(reservation.id) }
             do {
                 try await APIClient.shared.deleteReservation(id: reservation.id)
                 if let row = self.reservations.firstIndex(where: { $0.id == reservation.id }) {
