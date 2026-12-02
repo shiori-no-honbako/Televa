@@ -643,6 +643,10 @@
 
     // 双方向の通信先 (サーバー側の代理の口) を、アプリ内の中継経由の
     // URL にする。中継が使えないときは null。
+    // 代理の口へ渡す uri は、呼び出し側で encodeURIComponent してから
+    // 付けること。uri は放送内容から来る値で、そのまま付けると中の
+    // ../ で fetch が経路を詰め、中継の許可した範囲の外の口へ
+    // 要求が届いてしまうため。
     function proxyURL(path) {
         return ipConfig.proxyBase !== null ? ipConfig.proxyBase + path : null;
     }
@@ -757,7 +761,7 @@
                     if (!ipConfig.internetEnabled) {
                         return {};
                     }
-                    var getURL = proxyURL('/api/data-broadcasting/request/' + uri);
+                    var getURL = proxyURL('/api/data-broadcasting/request/' + encodeURIComponent(uri));
                     if (getURL === null) {
                         return {};
                     }
@@ -780,7 +784,7 @@
                     if (!ipConfig.internetEnabled) {
                         return failure;
                     }
-                    var postURL = proxyURL('/api/data-broadcasting/request/' + uri);
+                    var postURL = proxyURL('/api/data-broadcasting/request/' + encodeURIComponent(uri));
                     if (postURL === null) {
                         return failure;
                     }
