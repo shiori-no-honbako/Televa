@@ -3047,8 +3047,9 @@ final class LivePlayerViewController: UIViewController {
             nowPlayingBegun = false
         }
         // 再生が終わるので、音の仕組みを無効化する (他のアプリへ
-        // 再開してよいことを知らせる形)。
+        // 再開してよいことを知らせる形)。画面ロックの抑止も戻す。
         PlaybackAudioSession.shared.deactivate()
+        PlaybackAudioSession.shared.setVLCPlaybackKeepsScreenOn(false)
     }
 
     // MARK: - 小窓再生 (PiP)
@@ -4522,6 +4523,10 @@ extension LivePlayerViewController {
     /// プレイヤーであることは受け口側で照合済み。ここはメイン側で
     /// 呼ばれる。
     private func handleVLCStateChanged(_ newState: VLCMediaPlayerState) {
+        // VLC の経路では、映像を再生している間は画面が自動で
+        // 消えないようにする (一時停止・終了・音声のみの間は戻す)。
+        PlaybackAudioSession.shared.setVLCPlaybackKeepsScreenOn(
+            (newState == .playing || newState == .opening) && !audioOnly)
         // 小窓再生の窓側へ、再生の状態が変わったことを知らせ
         // 直す (窓側の表示が今の状態に追いつくように)。
         vlcPiPDrawable?.invalidatePlaybackState()

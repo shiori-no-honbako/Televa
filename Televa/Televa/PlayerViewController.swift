@@ -5931,6 +5931,8 @@ final class PlayerViewController: UIViewController {
 
     /// VLCKit 経路の後片付け。
     private func teardownVLCPlayback() {
+        // 画面ロックの抑止も戻す (この経路の再生は終わるため)。
+        PlaybackAudioSession.shared.setVLCPlaybackKeepsScreenOn(false)
         // 字幕の抜き取り口も解除する (中継は他の再生と共用ため、
         // 残しておくと関係ない経路でも読み取りが続いてしまう)。
         StreamRelayServer.shared.setCaptionTap(nil)
@@ -9326,6 +9328,10 @@ extension PlayerViewController {
     private func handleVLCStateChanged(_ newState: VLCMediaPlayerState) {
         // 診断の記録: 状態の移り変わりを残す。
         PlaybackDiagnostics.shared.log("state", Self.vlcStateName(newState))
+        // VLC の経路では、映像を再生している間は画面が自動で
+        // 消えないようにする (一時停止・終了・音声のみの間は戻す)。
+        PlaybackAudioSession.shared.setVLCPlaybackKeepsScreenOn(
+            (newState == .playing || newState == .opening) && !audioOnly)
         // 小窓再生の窓側へ、再生の状態が変わったことを知らせ
         // 直す (窓側の表示が今の状態に追いつくように)。
         vlcPiPDrawable?.invalidatePlaybackState()

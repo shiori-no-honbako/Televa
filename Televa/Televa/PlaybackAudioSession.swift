@@ -49,4 +49,14 @@ final class PlaybackAudioSession {
             NSLog("音声の仕組みの無効化に失敗しました: %@", error.localizedDescription)
         }
     }
+
+    /// VLC の経路で映像を再生している間だけ、画面が自動で
+    /// 消えないようにする。VLC には AVPlayer のような OS 側の
+    /// 面倒見が無いため、再生状態に合わせてこちらで出し入れ
+    /// する。AVPlayer の経路では呼ばない。
+    func setVLCPlaybackKeepsScreenOn(_ keepsOn: Bool) {
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = keepsOn
+        }
+    }
 }
