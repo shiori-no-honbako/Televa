@@ -70,6 +70,10 @@ final class ReservationDetailViewController: UIViewController {
     /// 中のボタンは rebuildActions で状態に合わせて作り直す。
     private let actionsBar = UIView()
     private let actionsStack = UIStackView()
+    /// 見出し帯 (設定の詳細画面などと同じ形)。ナビゲーションバーは
+    /// 隠し、戻るボタンと題名はここに出す。
+    private let headingBar = UIView()
+    private let backButton = RippleButton()
     /// スクロール範囲の下端の決まり。帯が出ているときは帯の上端に、
     /// 帯が無いときは画面の下端に付ける (2本を持って切り替える)。
     private var scrollBottomToBarConstraint: NSLayoutConstraint?
@@ -109,6 +113,43 @@ final class ReservationDetailViewController: UIViewController {
         super.viewDidLoad()
         title = "番組詳細"
         view.backgroundColor = AppPalette.background
+
+        // 見出し帯 (設定の詳細画面などと同じ形: 高さ 60、左端は
+        // 矢印だけの戻るボタン、題名は 22pt の中太で左寄せ、地は
+        // 敷かず画面の地へそのまま載せる)。ナビゲーションバーは
+        // viewWillAppear で隠す。
+        headingBar.backgroundColor = .clear
+        headingBar.translatesAutoresizingMaskIntoConstraints = false
+        backButton.setImage(
+            UIImage(systemName: "chevron.left")?
+                .withTintColor(AppPalette.text, renderingMode: .alwaysOriginal),
+            for: .normal)
+        backButton.addTarget(self, action: #selector(goBack), for: .touchUpInside)
+        // 矢印だけでも押しやすいよう、当たり判定は広めに取る。
+        backButton.contentEdgeInsets = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        let headingLabel = UILabel()
+        headingLabel.text = "番組詳細"
+        headingLabel.font = .scaledSystemFont(ofSize: 22, weight: .semibold)
+        headingLabel.textColor = AppPalette.text
+        let headingStack = UIStackView(arrangedSubviews: [backButton, headingLabel])
+        headingStack.axis = .horizontal
+        headingStack.alignment = .center
+        headingStack.spacing = 4
+        headingStack.translatesAutoresizingMaskIntoConstraints = false
+        headingBar.addSubview(headingStack)
+        view.addSubview(headingBar)
+        NSLayoutConstraint.activate([
+            headingBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            headingBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headingBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            headingBar.heightAnchor.constraint(equalToConstant: 60),
+            headingStack.leadingAnchor.constraint(equalTo: headingBar.leadingAnchor, constant: 8),
+            headingStack.centerYAnchor.constraint(equalTo: headingBar.centerYAnchor),
+            headingStack.trailingAnchor.constraint(lessThanOrEqualTo: headingBar.trailingAnchor, constant: -16),
+        ])
+        // 画面の左端からの横スワイプでも前の画面へ戻れるようにする
+        // (見出し帯の矢印ボタンと両立させる)。
+        installEdgeSwipeBack(action: #selector(goBack))
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scrollView)
@@ -157,7 +198,7 @@ final class ReservationDetailViewController: UIViewController {
         scrollBottomToViewConstraint?.isActive = true
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scrollView.topAnchor.constraint(equalTo: headingBar.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
@@ -170,6 +211,23 @@ final class ReservationDetailViewController: UIViewController {
         rebuildContent()
         loadLogo()
         loadBackendAndReservation()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // 見出し帯を自前で出すため、ナビゲーションバーは隠す
+        // (設定の詳細画面などと同じ扱い)。
+        navigationController?.setNavigationBarHidden(true, animated: animated)
+        navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: animated)
+    }
+
+    @objc private func goBack() {
+        navigationController?.popViewController(animated: true)
     }
 
     // MARK: - 読み込み
@@ -333,25 +391,25 @@ final class ReservationDetailViewController: UIViewController {
             contentStack.addArrangedSubview(descriptionLabel)
         }
 
-        // ジャンルの印。
+        // ジャンルの印。再生画面の番組情報と同じ形 (地は pressed、
+        // 字は 10.5pt、内側の余白は 3pt、印の間隔は横 4pt・行間 4pt)
+        // で、幅に収まらなければ次の行へ折り返す。
         if let genres = program.genres, !genres.isEmpty {
-            let chipRow = UIStackView()
-            chipRow.axis = .horizontal
-            chipRow.spacing = 6
-            chipRow.alignment = .leading
+            let chipFlow = ChipFlowView()
+            chipFlow.horizontalSpacing = 4
+            chipFlow.verticalSpacing = 4
             for genre in genres {
                 let chip = BadgeLabel()
                 chip.text = "\(genre.major) / \(genre.middle)"
-                chip.font = .scaledSystemFont(ofSize: 11)
+                chip.font = .scaledSystemFont(ofSize: 10.5)
                 chip.textColor = AppPalette.text
-                chip.backgroundColor = AppPalette.panel
+                chip.backgroundColor = AppPalette.pressed
                 chip.layer.cornerRadius = 4
                 chip.clipsToBounds = true
-                chip.textInsets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
-                chip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-                chipRow.addArrangedSubview(chip)
+                chip.textInsets = UIEdgeInsets(top: 3, left: 3, bottom: 3, right: 3)
+                chipFlow.addSubview(chip)
             }
-            contentStack.addArrangedSubview(chipRow)
+            contentStack.addArrangedSubview(chipFlow)
         }
 
         // 映像・音声の情報。
@@ -382,22 +440,29 @@ final class ReservationDetailViewController: UIViewController {
 
         // 詳細情報 (見出しと本文の組)。並びは見出しの順にそろえる
         // (Web 版はサーバーの返した順だが、こちらでは順序を保てないため)。
+        // 見出しと本文の形は、再生画面の説明の並びと同じ (見出しは
+        // 18pt 太字、本文は 12pt で行間 168% 相当、見出しと本文の
+        // 間は 8pt)。
         if let detail = program.detail {
             for heading in detail.keys.sorted() {
                 guard let body = detail[heading], !body.isEmpty else { continue }
                 let headingLabel = UILabel()
                 headingLabel.text = heading
-                headingLabel.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
+                headingLabel.font = .scaledSystemFont(ofSize: 18, weight: .bold)
                 headingLabel.textColor = AppPalette.text
                 headingLabel.numberOfLines = 0
                 let bodyLabel = UILabel()
-                bodyLabel.text = body
-                bodyLabel.font = .scaledSystemFont(ofSize: 12.5)
-                bodyLabel.textColor = AppPalette.metaText
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = 12 * 0.68
+                bodyLabel.attributedText = NSAttributedString(string: body, attributes: [
+                    .font: UIFont.scaledSystemFont(ofSize: 12),
+                    .foregroundColor: AppPalette.metaText,
+                    .paragraphStyle: paragraph,
+                ])
                 bodyLabel.numberOfLines = 0
                 let section = UIStackView(arrangedSubviews: [headingLabel, bodyLabel])
                 section.axis = .vertical
-                section.spacing = 4
+                section.spacing = 8
                 contentStack.addArrangedSubview(section)
             }
         }
@@ -530,7 +595,7 @@ final class ReservationDetailViewController: UIViewController {
         if reservationLoadFailed, reservation == nil, reservationID != nil {
             if canWatchNow {
                 let button = makeActionButton(
-                    title: "視聴", systemImage: "play.fill", filled: true,
+                    title: "視聴", systemImage: "play.fill",
                     action: #selector(watchTapped))
                 watchButton = button
                 actionsStack.addArrangedSubview(button)
@@ -545,23 +610,23 @@ final class ReservationDetailViewController: UIViewController {
         // (Web 版の番組詳細で、操作ボタンの先頭に「視聴」があるのと同じ)。
         if canWatchNow {
             let button = makeActionButton(
-                title: "視聴", systemImage: "play.fill", filled: true,
+                title: "視聴", systemImage: "play.fill",
                 action: #selector(watchTapped))
             watchButton = button
             actionsStack.addArrangedSubview(button)
         }
         if reservation != nil {
-            // 「予約を削除」。Web 版は地のないボタン (文字と絵だけ)。
+            // 「予約を削除」。
             let button = makeActionButton(
-                title: "予約を削除", systemImage: "trash", filled: false,
+                title: "予約を削除", systemImage: "trash",
                 action: #selector(deleteTapped))
             button.isEnabled = !isWorking
             deleteButton = button
             actionsStack.addArrangedSubview(button)
         } else {
-            // 「予約を追加」。Web 版と同じく secondary の地つき。
+            // 「予約を追加」。
             let button = makeActionButton(
-                title: "予約を追加", systemImage: "timer", filled: true,
+                title: "予約を追加", systemImage: "timer",
                 action: #selector(addTapped))
             // 土台が EDCB でない間は押せない (Web 版と同じ)。
             button.isEnabled = backendIsEDCB == true && !isWorking
@@ -570,13 +635,13 @@ final class ReservationDetailViewController: UIViewController {
             actionsStack.addArrangedSubview(button)
         }
         // 「シリーズ予約」。Web 版の予約詳細と同じく、並びの最後に
-        // 地のないボタンで出す。押すと、この番組の名前から作った
+        // 出す。押すと、この番組の名前から作った
         // キーワード + 同じチャンネルの自動予約の条件が作られ、
         // 以後は自動で予約される。拡張オプションのトグルからは
         // 外し、「予約を追加」と同じ条件 (土台が EDCB のときだけ
         // 押せる) に寄せた。
         let seriesActionButton = makeActionButton(
-            title: "シリーズ予約", systemImage: "calendar.badge.plus", filled: false,
+            title: "シリーズ予約", systemImage: "calendar.badge.plus",
             action: #selector(seriesTapped))
         // 土台が EDCB でない間は押せない (Web 版と同じ)。
         seriesActionButton.isEnabled = backendIsEDCB == true && !isWorking && !isCreatingSeries
@@ -600,19 +665,19 @@ final class ReservationDetailViewController: UIViewController {
         }
     }
 
-    /// 操作ボタンの共通の作り (Web 版のボタンの標準の形)。
-    /// 高さ 36、角丸 4、文字は 13 の中太、左右の余白 9、
-    /// 絵と文字の間は 4。地つきは secondary の地に白、
-    /// 地なしは透明の地に通常の文字色。
+    /// 操作ボタンの共通の作り (録画一覧・ゴミ箱の操作帯のボタンと
+    /// 同じ形)。塗りつぶしは使わず、地は透明、枠線 1pt、角丸 4、
+    /// 文字は 13.5 の太字、内側の余白は上下 8・左右 12、
+    /// 絵と文字の間は 4。高さは 36 に固定する。
     /// 3つ並ぶと幅が足りず文字が途中で切れたため (実機の報告)、
-    /// 文字と余白を少し詰め、それでも足りないときは文字を
-    /// 小さくして収める (切れるより読める形を優先する)。
+    /// それでも足りないときは文字を小さくして収める
+    /// (切れるより読める形を優先する)。
     private func makeActionButton(
-        title: String, systemImage: String, filled: Bool, action: Selector
+        title: String, systemImage: String, action: Selector
     ) -> RippleButton {
         let button = RippleButton()
         button.setTitle(title, for: .normal)
-        button.titleLabel?.font = .scaledSystemFont(ofSize: 13, weight: .medium)
+        button.titleLabel?.font = .scaledSystemFont(ofSize: 13.5, weight: .semibold)
         button.titleLabel?.adjustsFontSizeToFitWidth = true
         button.titleLabel?.minimumScaleFactor = 0.75
         let icon = UIImage(
@@ -621,17 +686,13 @@ final class ReservationDetailViewController: UIViewController {
         button.setImage(icon, for: .normal)
         button.imageEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 2)
         button.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 0)
-        button.contentEdgeInsets = UIEdgeInsets(top: 0, left: 9, bottom: 0, right: 9)
-        if filled {
-            button.setTitleColor(.white, for: .normal)
-            button.tintColor = .white
-            button.backgroundColor = AppPalette.secondary
-        } else {
-            button.setTitleColor(AppPalette.text, for: .normal)
-            button.tintColor = AppPalette.text
-            button.backgroundColor = .clear
-        }
+        button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        button.setTitleColor(AppPalette.text, for: .normal)
+        button.tintColor = AppPalette.text
+        button.backgroundColor = .clear
         button.layer.cornerRadius = 4
+        button.layer.borderWidth = 1
+        button.layer.borderColor = AppPalette.fieldBorder.cgColor
         button.clipsToBounds = true
         button.heightAnchor.constraint(equalToConstant: 36).isActive = true
         button.addTarget(self, action: action, for: .touchUpInside)
