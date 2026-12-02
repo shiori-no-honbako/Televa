@@ -31,8 +31,12 @@ final class TSID3Extractor {
     }
 
     /// 字幕の流れの PID (配信側で確認済みの固定値)。
-    /// PMT から特定できた場合はそちらを優先し、これは受け皿。
+    /// PMT から特定できた場合はそちらだけを受け、これは
+    /// PMT が読めるまでの受け皿。
     private static let captionPID = 0x103
+    /// 字幕の PES をためる大きさの上限 (バイト)。次の PES の頭が
+    /// 来ないまま伸び続ける場合に、際限なくためないため。
+    private static let maxCaptionPESSize = 1_048_576
     /// 字幕の流れの種類 (PMT の stream_type)。時刻つきデータ
     /// (メタデータ) の流れで、字幕の ID3 はこの種類で載る。
     private static let captionStreamType: UInt8 = 0x15
@@ -131,6 +135,17 @@ final class TSID3Extractor {
         return nil
     }
 
+    /// 字幕の流れの PID かどうか。PMT から字幕の PID が分かった
+    /// あとはその PID だけを受ける (番号が振り直された TS で、
+    /// 固定の 0x103 が別の流れだった場合に混ざらないため)。
+    /// 固定値は、PMT がまだ読めていない間だけ使う。
+    private func isCaptionPID(_ pid: Int) -> Bool {
+        if let learnedCaptionPID {
+            return pid == learnedCaptionPID
+        }
+        return pid == Self.captionPID
+    }
+
     private func handlePacket(_ packet: Data) {
         guard packet.count == 188, packet[0] == 0x47 else { return }
         let pusi = (packet[1] >> 6) & 1 == 1
@@ -152,13 +167,19 @@ final class TSID3Extractor {
             feedSection(pid: pid, pusi: pusi, payload: payload) { [weak self] section in
                 self?.parsePMT(section)
             }
-        } else if pid == Self.captionPID || pid == learnedCaptionPID {
+        } else if isCaptionPID(pid) {
             if pusi {
                 flushCaptionPES()
                 captionPES = payload
                 captionPESStarted = true
             } else if captionPESStarted {
                 captionPES.append(payload)
+                // 次の PES の頭が来ないまま伸び続ける場合の上限。
+                // 超えたら、その PES は壊れているものとして捨てる。
+                if captionPES.count > Self.maxCaptionPESSize {
+                    captionPES = Data()
+                    captionPESStarted = false
+                }
             }
         } else if let videoPID, pid == videoPID {
             // 映像の PES の頭を読み、時刻印を拾う。最初の時刻印
