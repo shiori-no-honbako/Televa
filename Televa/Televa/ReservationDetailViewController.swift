@@ -329,16 +329,14 @@ final class ReservationDetailViewController: UIViewController {
 
         // 題名。本家の予約カードと同じく letter-spacing 0.07em を
         // カーニングで当てる。
-        let titleLabel = UILabel()
-        titleLabel.font = .scaledSystemFont(ofSize: 17, weight: .bold)
-        titleLabel.textColor = AppPalette.text
-        titleLabel.attributedText = NSAttributedString(
+        let titleFont = UIFont.scaledSystemFont(ofSize: 17, weight: .bold)
+        let titleText = makeSelectableTextView()
+        titleText.attributedText = NSAttributedString(
             string: program.title,
-            attributes: [.font: titleLabel.font,
+            attributes: [.font: titleFont,
                          .foregroundColor: AppPalette.text])
-            .applyingLetterSpacing(titleLabel.font.pointSize * 0.07)
-        titleLabel.numberOfLines = 0
-        contentStack.addArrangedSubview(titleLabel)
+            .applyingLetterSpacing(titleFont.pointSize * 0.07)
+        contentStack.addArrangedSubview(titleText)
 
         // 局ロゴ + 「Ch: 番号 局名」と時刻。
         logoView.contentMode = .scaleAspectFill
@@ -353,22 +351,22 @@ final class ReservationDetailViewController: UIViewController {
             logoView.heightAnchor.constraint(equalToConstant: 24).isActive = true
         }
 
-        let channelLabel = UILabel()
+        let channelText = makeSelectableTextView()
         let channelNumber = channel.channel_number.map { "Ch: \($0) " } ?? ""
-        channelLabel.text = channelNumber + channel.name
-        channelLabel.font = .scaledSystemFont(ofSize: 13)
-        channelLabel.textColor = AppPalette.text
-        channelLabel.numberOfLines = 1
-        channelLabel.lineBreakMode = .byTruncatingTail
+        channelText.font = .scaledSystemFont(ofSize: 13)
+        channelText.textColor = AppPalette.text
+        channelText.text = channelNumber + channel.name
+        // ラベルのときと同じく1行で末尾を省略する。
+        channelText.textContainer.maximumNumberOfLines = 1
+        channelText.textContainer.lineBreakMode = .byTruncatingTail
 
-        let timeLabel = UILabel()
-        timeLabel.text = TimeFormat.recordingTimeText(
+        let timeText = makeSelectableTextView()
+        timeText.font = .scaledSystemFont(ofSize: 12)
+        timeText.textColor = AppPalette.metaText
+        timeText.text = TimeFormat.recordingTimeText(
             start: program.startDate, end: program.endDate, durationSeconds: program.duration)
-        timeLabel.font = .scaledSystemFont(ofSize: 12)
-        timeLabel.textColor = AppPalette.metaText
-        timeLabel.numberOfLines = 0
 
-        let channelStack = UIStackView(arrangedSubviews: [channelLabel, timeLabel])
+        let channelStack = UIStackView(arrangedSubviews: [channelText, timeText])
         channelStack.axis = .vertical
         channelStack.spacing = 2
         let broadcasterRow = UIStackView(arrangedSubviews: [logoView, channelStack])
@@ -379,16 +377,14 @@ final class ReservationDetailViewController: UIViewController {
 
         // 説明文。題名と同じく letter-spacing 0.07em を当てる。
         if let description = program.description, !description.isEmpty {
-            let descriptionLabel = UILabel()
-            descriptionLabel.font = .scaledSystemFont(ofSize: 13)
-            descriptionLabel.textColor = AppPalette.text
-            descriptionLabel.attributedText = NSAttributedString(
+            let descriptionFont = UIFont.scaledSystemFont(ofSize: 13)
+            let descriptionText = makeSelectableTextView()
+            descriptionText.attributedText = NSAttributedString(
                 string: description,
-                attributes: [.font: descriptionLabel.font,
+                attributes: [.font: descriptionFont,
                              .foregroundColor: AppPalette.text])
-                .applyingLetterSpacing(descriptionLabel.font.pointSize * 0.07)
-            descriptionLabel.numberOfLines = 0
-            contentStack.addArrangedSubview(descriptionLabel)
+                .applyingLetterSpacing(descriptionFont.pointSize * 0.07)
+            contentStack.addArrangedSubview(descriptionText)
         }
 
         // ジャンルの印。再生画面の番組情報と同じ形 (地は pressed、
@@ -430,12 +426,11 @@ final class ReservationDetailViewController: UIViewController {
             statusLines.append(line)
         }
         for line in statusLines {
-            let label = UILabel()
-            label.text = line
-            label.font = .scaledSystemFont(ofSize: 12)
-            label.textColor = AppPalette.metaText
-            label.numberOfLines = 0
-            contentStack.addArrangedSubview(label)
+            let text = makeSelectableTextView()
+            text.font = .scaledSystemFont(ofSize: 12)
+            text.textColor = AppPalette.metaText
+            text.text = line
+            contentStack.addArrangedSubview(text)
         }
 
         // 詳細情報 (見出しと本文の組)。並びは見出しの順にそろえる
@@ -446,21 +441,19 @@ final class ReservationDetailViewController: UIViewController {
         if let detail = program.detail {
             for heading in detail.keys.sorted() {
                 guard let body = detail[heading], !body.isEmpty else { continue }
-                let headingLabel = UILabel()
-                headingLabel.text = heading
-                headingLabel.font = .scaledSystemFont(ofSize: 18, weight: .bold)
-                headingLabel.textColor = AppPalette.text
-                headingLabel.numberOfLines = 0
-                let bodyLabel = UILabel()
+                let headingText = makeSelectableTextView()
+                headingText.font = .scaledSystemFont(ofSize: 18, weight: .bold)
+                headingText.textColor = AppPalette.text
+                headingText.text = heading
+                let bodyText = makeSelectableTextView()
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.lineSpacing = 12 * 0.68
-                bodyLabel.attributedText = NSAttributedString(string: body, attributes: [
+                bodyText.attributedText = NSAttributedString(string: body, attributes: [
                     .font: UIFont.scaledSystemFont(ofSize: 12),
                     .foregroundColor: AppPalette.metaText,
                     .paragraphStyle: paragraph,
                 ])
-                bodyLabel.numberOfLines = 0
-                let section = UIStackView(arrangedSubviews: [headingLabel, bodyLabel])
+                let section = UIStackView(arrangedSubviews: [headingText, bodyText])
                 section.axis = .vertical
                 section.spacing = 8
                 contentStack.addArrangedSubview(section)
@@ -476,14 +469,13 @@ final class ReservationDetailViewController: UIViewController {
                 buildReservationSection(reservation: reservation, isRecording: isRecording)
             } else if reservationID != nil {
                 // 番組表から開いて予約本体を取り直している途中 (または失敗)。
-                let label = UILabel()
-                label.text = reservationLoadFailed
+                let text = makeSelectableTextView()
+                text.font = .scaledSystemFont(ofSize: 13)
+                text.textColor = AppPalette.metaText
+                text.text = reservationLoadFailed
                     ? "予約の情報を読み込めませんでした。画面を開き直してください。"
                     : "読み込み中…"
-                label.font = .scaledSystemFont(ofSize: 13)
-                label.textColor = AppPalette.metaText
-                label.numberOfLines = 0
-                contentStack.addArrangedSubview(label)
+                contentStack.addArrangedSubview(text)
             }
         }
         rebuildActions(isPast: isPast)
@@ -496,10 +488,10 @@ final class ReservationDetailViewController: UIViewController {
         statusRow.axis = .horizontal
         statusRow.spacing = 8
         statusRow.alignment = .center
-        let statusTitle = UILabel()
-        statusTitle.text = "予約の状態"
+        let statusTitle = makeSelectableTextView()
         statusTitle.font = .scaledSystemFont(ofSize: 13, weight: .semibold)
         statusTitle.textColor = AppPalette.text
+        statusTitle.text = "予約の状態"
         let chip = BadgeLabel()
         chip.text = ReservationStatusDisplay.text(
             isRecording: isRecording, availability: reservation.recording_availability)
@@ -516,19 +508,18 @@ final class ReservationDetailViewController: UIViewController {
         contentStack.addArrangedSubview(statusRow)
 
         if !reservation.comment.isEmpty {
-            let commentLabel = UILabel()
-            commentLabel.text = "コメント: \(reservation.comment)"
-            commentLabel.font = .scaledSystemFont(ofSize: 12)
-            commentLabel.textColor = AppPalette.metaText
-            commentLabel.numberOfLines = 0
-            contentStack.addArrangedSubview(commentLabel)
+            let commentText = makeSelectableTextView()
+            commentText.font = .scaledSystemFont(ofSize: 12)
+            commentText.textColor = AppPalette.metaText
+            commentText.text = "コメント: \(reservation.comment)"
+            contentStack.addArrangedSubview(commentText)
         }
-        let sizeLabel = UILabel()
-        sizeLabel.text = "録画予定サイズ: "
+        let sizeText = makeSelectableTextView()
+        sizeText.font = .scaledSystemFont(ofSize: 12)
+        sizeText.textColor = AppPalette.metaText
+        sizeText.text = "録画予定サイズ: "
             + ReservationStatusDisplay.sizeText(bytes: reservation.estimated_recording_file_size)
-        sizeLabel.font = .scaledSystemFont(ofSize: 12)
-        sizeLabel.textColor = AppPalette.metaText
-        contentStack.addArrangedSubview(sizeLabel)
+        contentStack.addArrangedSubview(sizeText)
 
         // 有効/無効の切り替え。録画中は切り替えられない (Web 版と同じ)。
         // 手動予約には録画側に「無効」の状態が無いため、切り替え自体を
@@ -699,24 +690,41 @@ final class ReservationDetailViewController: UIViewController {
         return button
     }
 
+    /// 選択してコピーできる本文の表示 (編集不可・選択可のテキスト表示)。
+    /// 見た目が UILabel と同じになるよう、内側の余白と行の断片の
+    /// 余白を消し、地は透明にする。リンクや電話番号などの自動検出は
+    /// 付けない。自分ではスクロールせず、画面のスクロールの中で
+    /// 一緒に動く (選択の長押しとスクロールのドラッグは取り合わない)。
+    private func makeSelectableTextView() -> UITextView {
+        let textView = UITextView()
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isScrollEnabled = false
+        textView.backgroundColor = .clear
+        textView.textContainerInset = .zero
+        textView.textContainer.lineFragmentPadding = 0
+        textView.contentInset = .zero
+        textView.dataDetectorTypes = []
+        return textView
+    }
+
     private func makeBanner(text: String, color: UIColor) -> UIView {
-        let label = UILabel()
-        label.text = text
-        label.font = .scaledSystemFont(ofSize: 12.5)
-        label.textColor = AppPalette.text
-        label.numberOfLines = 0
+        let textView = makeSelectableTextView()
+        textView.font = .scaledSystemFont(ofSize: 12.5)
+        textView.textColor = AppPalette.text
+        textView.text = text
         let container = UIView()
         container.backgroundColor = color.withAlphaComponent(0.18)
         container.layer.cornerRadius = 12
         container.layer.borderWidth = 1
         container.layer.borderColor = color.withAlphaComponent(0.7).cgColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(label)
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(textView)
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
-            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
-            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
-            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+            textView.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            textView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            textView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            textView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
         ])
         return container
     }
