@@ -63,10 +63,18 @@ final class OfflineDownloadManager: NSObject {
     /// ダウンロードの材料 (番組情報)。完了時に控えを作るために使う。
     /// アプリの再起動をまたいでも失わないよう、端末にも控える。
     private var pendingPrograms: [Int: RecordedProgram] = [:]
+    /// 材料を用意したときの接続先の識別子。録画 ID は接続先ごとに
+    /// 独立しているため、材料も接続先と組で扱う。識別子の控えが
+    /// 無い旧い材料は、今の接続先のものとして扱う。
+    private var pendingProgramServers: [Int: String] = [:]
     /// 失敗・取り消しで止まったダウンロードの続きの材料
     /// (OS が返す再開用データ)。端末に控え、次に始めるときに
     /// 途中から取り直せるようにする。
     private var resumeDataStore: [Int: Data] = [:]
+    /// 続きの材料を控えたときの接続先の識別子。続きの材料には
+    /// 最初の要求 (接続先と認証の情報) がそのまま入っているため、
+    /// 別の接続先では使わない。
+    private var resumeDataServers: [Int: String] = [:]
     private var didRestore = false
 
     /// 背景ダウンロードのセッション。認証の求めへの応答は、
@@ -83,7 +91,26 @@ final class OfflineDownloadManager: NSObject {
     var backgroundCompletionHandler: (() -> Void)?
 
     private static let pendingProgramsDefaultsKey = "OfflineDownloadPendingPrograms"
+    private static let pendingProgramServersDefaultsKey = "OfflineDownloadPendingProgramServers"
     private static let resumeDataDefaultsKey = "OfflineDownloadResumeData"
+    private static let resumeDataServersDefaultsKey = "OfflineDownloadResumeDataServers"
+
+    /// 置き場のファイル名に付ける、接続先ごとの短い印。
+    /// 識別子 (URL) から FNV-1a で作る決定的な値で、同じ録画 ID
+    /// でも接続先が違えばファイル名が重ならないようにする。
+    private static func serverFileTag(for identifier: String) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in identifier.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return String(hash, radix: 16)
+    }
+
+    /// 接続先で区別した置き場のファイル名を作る。
+    private static func scopedFileName(videoID: Int, identifier: String, suffix: String) -> String {
+        "video-\(videoID)-\(serverFileTag(for: identifier))\(suffix)"
+    }
 
     private override init() {
         super.init()
@@ -308,11 +335,19 @@ final class OfflineDownloadManager: NSObject {
             return
         }
         // 前回、失敗や取り消しで止まった続きの材料があれば、
-        // 最初からではなく途中から取り直す。
+        // 最初からではなく途中から取り直す。ただし、続きの材料は
+        // 用意したときの接続先でしか使えない (最初の要求がそのまま
+        // 入っているため)。別の接続先の材料は捨てて、最初から取る。
+        let savedResumeData = resumeData(for: videoID)
         let task: URLSessionDownloadTask
-        if let resumeData = resumeData(for: videoID) {
+        if let resumeData = savedResumeData,
+           resumeServerIdentifier(for: videoID)
+               == SettingsStore.shared.currentServerIdentifier {
             task = backgroundSession.downloadTask(withResumeData: resumeData)
         } else {
+            if savedResumeData != nil {
+                storeResumeData(nil, for: videoID)
+            }
             guard let request = try? APIClient.shared.convertedFileRequest(videoID: videoID) else {
                 setPhase(.failed(message: "接続先が設定されていません。"), for: videoID)
                 return
@@ -365,6 +400,15 @@ final class OfflineDownloadManager: NSObject {
     /// 再試行しても何も始まらなくなってしまうため)。
     func retry(videoID: Int) {
         guard let program = pendingProgram(for: videoID) else { return }
+        // 別の接続先で用意した材料は、今の接続先ではやり直せない
+        // (同じ録画 ID が別の番組を指すため)。材料は片付ける。
+        if pendingServerIdentifier(for: videoID)
+            != SettingsStore.shared.currentServerIdentifier {
+            storeResumeData(nil, for: videoID)
+            clearPendingProgram(videoID: videoID)
+            setPhase(nil, for: videoID)
+            return
+        }
         setPhase(nil, for: videoID)
         Task { [weak self] in
             guard let self else { return }
@@ -443,6 +487,7 @@ final class OfflineDownloadManager: NSObject {
     private func storePendingProgram(_ program: RecordedProgram) {
         lock.lock()
         pendingPrograms[program.id] = program
+        pendingProgramServers[program.id] = SettingsStore.shared.currentServerIdentifier
         lock.unlock()
         persistPendingPrograms()
     }
@@ -450,13 +495,24 @@ final class OfflineDownloadManager: NSObject {
     private func clearPendingProgram(videoID: Int) {
         lock.lock()
         pendingPrograms[videoID] = nil
+        pendingProgramServers[videoID] = nil
         lock.unlock()
         persistPendingPrograms()
+    }
+
+    /// 材料を用意したときの接続先の識別子。控えが無い旧い材料は、
+    /// 今の接続先のものとして扱う。
+    private func pendingServerIdentifier(for videoID: Int) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return pendingProgramServers[videoID]
+            ?? SettingsStore.shared.currentServerIdentifier
     }
 
     private func persistPendingPrograms() {
         lock.lock()
         let snapshot = pendingPrograms
+        let serverSnapshot = pendingProgramServers
         lock.unlock()
         var stored: [String: Data] = [:]
         let encoder = JSONEncoder()
@@ -466,9 +522,27 @@ final class OfflineDownloadManager: NSObject {
             }
         }
         UserDefaults.standard.set(stored, forKey: Self.pendingProgramsDefaultsKey)
+        var storedServers: [String: String] = [:]
+        for (videoID, identifier) in serverSnapshot {
+            storedServers[String(videoID)] = identifier
+        }
+        UserDefaults.standard.set(
+            storedServers, forKey: Self.pendingProgramServersDefaultsKey)
     }
 
     private func restorePendingPrograms() {
+        if let storedServers = UserDefaults.standard.dictionary(
+            forKey: Self.pendingProgramServersDefaultsKey) as? [String: String] {
+            var restoredServers: [Int: String] = [:]
+            for (key, identifier) in storedServers {
+                if let videoID = Int(key) {
+                    restoredServers[videoID] = identifier
+                }
+            }
+            lock.lock()
+            pendingProgramServers = restoredServers
+            lock.unlock()
+        }
         guard let stored = UserDefaults.standard.dictionary(
             forKey: Self.pendingProgramsDefaultsKey) as? [String: Data] else { return }
         let decoder = JSONDecoder()
@@ -506,22 +580,55 @@ final class OfflineDownloadManager: NSObject {
     private func storeResumeData(_ data: Data?, for videoID: Int) {
         lock.lock()
         resumeDataStore[videoID] = data
+        if data != nil {
+            resumeDataServers[videoID] = SettingsStore.shared.currentServerIdentifier
+        } else {
+            resumeDataServers[videoID] = nil
+        }
         lock.unlock()
         persistResumeData()
+    }
+
+    /// 続きの材料を控えたときの接続先の識別子。控えが無い旧い
+    /// 材料は、今の接続先のものとして扱う。
+    private func resumeServerIdentifier(for videoID: Int) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return resumeDataServers[videoID]
+            ?? SettingsStore.shared.currentServerIdentifier
     }
 
     private func persistResumeData() {
         lock.lock()
         let snapshot = resumeDataStore
+        let serverSnapshot = resumeDataServers
         lock.unlock()
         var stored: [String: Data] = [:]
         for (videoID, data) in snapshot {
             stored[String(videoID)] = data
         }
         UserDefaults.standard.set(stored, forKey: Self.resumeDataDefaultsKey)
+        var storedServers: [String: String] = [:]
+        for (videoID, identifier) in serverSnapshot {
+            storedServers[String(videoID)] = identifier
+        }
+        UserDefaults.standard.set(
+            storedServers, forKey: Self.resumeDataServersDefaultsKey)
     }
 
     private func restoreResumeData() {
+        if let storedServers = UserDefaults.standard.dictionary(
+            forKey: Self.resumeDataServersDefaultsKey) as? [String: String] {
+            var restoredServers: [Int: String] = [:]
+            for (key, identifier) in storedServers {
+                if let videoID = Int(key) {
+                    restoredServers[videoID] = identifier
+                }
+            }
+            lock.lock()
+            resumeDataServers = restoredServers
+            lock.unlock()
+        }
         guard let stored = UserDefaults.standard.dictionary(
             forKey: Self.resumeDataDefaultsKey) as? [String: Data] else { return }
         var restored: [Int: Data] = [:]
@@ -584,9 +691,16 @@ final class OfflineDownloadManager: NSObject {
     /// 失敗していれば失敗の表示にする。サーバー側に状態が
     /// 残っていなければ、変換の要求からやり直す。
     private func resumeConversionWatchIfNeeded(videoID: Int) {
-        // 既に何か進んでいる場合は触らない。ダウンロード済みに
-        // なっていたら、残っていた材料は片付ける。
+        // 既に何か進んでいる場合は触らない。
         if phase(for: videoID) != nil { return }
+        // 別の接続先で用意した材料は、今の接続先では取り直さない
+        // (同じ録画 ID が別の番組を指すため)。材料はそのまま残し、
+        // 接続先を戻したときに改めて扱う。
+        if pendingServerIdentifier(for: videoID)
+            != SettingsStore.shared.currentServerIdentifier {
+            return
+        }
+        // ダウンロード済みになっていたら、残っていた材料は片付ける。
         if OfflineVideoLibrary.shared.contains(videoID: videoID) {
             clearPendingProgram(videoID: videoID)
             return
@@ -637,30 +751,40 @@ final class OfflineDownloadManager: NSObject {
             self.storeResumeData(nil, for: videoID)
             let library = OfflineVideoLibrary.shared
             let program = self.pendingProgram(for: videoID)
+            // 副ファイルの名前と控えの識別子は、ダウンロードを
+            // 用意したときの接続先に合わせる (完了までの間に
+            // 接続先が変わっていても、材料を用意した側に付ける)。
+            let identifier = self.pendingServerIdentifier(for: videoID)
+            let captionsName = Self.scopedFileName(
+                videoID: videoID, identifier: identifier, suffix: ".captions.ts")
+            let commentsName = Self.scopedFileName(
+                videoID: videoID, identifier: identifier, suffix: ".comments.json")
+            let thumbnailName = Self.scopedFileName(
+                videoID: videoID, identifier: identifier, suffix: ".thumbnail.jpg")
             var captionsFileName: String?
             var hasCaptions = false
             if let data = await APIClient.shared.fetchConvertedCaptions(videoID: videoID),
                !data.isEmpty,
-               let url = library.fileURL(fileName: "video-\(videoID).captions.ts"),
+               let url = library.fileURL(fileName: captionsName),
                (try? data.write(to: url, options: .atomic)) != nil {
                 OfflineVideoLibrary.excludeFromBackup(url)
-                captionsFileName = "video-\(videoID).captions.ts"
+                captionsFileName = captionsName
                 hasCaptions = true
             }
             var commentsFileName: String?
             if let data = await APIClient.shared.fetchJikkyoCommentsData(videoID: videoID),
                !data.isEmpty,
-               let url = library.fileURL(fileName: "video-\(videoID).comments.json"),
+               let url = library.fileURL(fileName: commentsName),
                (try? data.write(to: url, options: .atomic)) != nil {
                 OfflineVideoLibrary.excludeFromBackup(url)
-                commentsFileName = "video-\(videoID).comments.json"
+                commentsFileName = commentsName
             }
             var thumbnailFileName: String?
             if let data = try? await APIClient.shared.fetchThumbnail(videoID: videoID),
-               let url = library.fileURL(fileName: "video-\(videoID).thumbnail.jpg"),
+               let url = library.fileURL(fileName: thumbnailName),
                (try? data.write(to: url, options: .atomic)) != nil {
                 OfflineVideoLibrary.excludeFromBackup(url)
-                thumbnailFileName = "video-\(videoID).thumbnail.jpg"
+                thumbnailFileName = thumbnailName
             }
             let record: OfflineVideoRecord
             if let program {
@@ -686,7 +810,8 @@ final class OfflineDownloadManager: NSObject {
                     hasCaptions: hasCaptions,
                     fileHash: nil,
                     lastPosition: 0,
-                    lastPositionUpdatedAt: nil)
+                    lastPositionUpdatedAt: nil,
+                    serverIdentifier: identifier)
             } else {
                 // 材料が失われていた場合の最低限の控え (本体が
                 // 孤児にならないようにするため)。
@@ -712,7 +837,8 @@ final class OfflineDownloadManager: NSObject {
                     hasCaptions: hasCaptions,
                     fileHash: nil,
                     lastPosition: 0,
-                    lastPositionUpdatedAt: nil)
+                    lastPositionUpdatedAt: nil,
+                    serverIdentifier: identifier)
             }
             library.upsert(record)
             self.clearPendingProgram(videoID: videoID)
@@ -748,9 +874,15 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
             return
         }
         // 届いたファイルは、この呼び出しが終わると消されるため、
-        // その場で置き場へ移す。
+        // その場で置き場へ移す。ファイル名は、ダウンロードを
+        // 用意したときの接続先で区別する (別の接続先の同じ録画 ID
+        // のファイルと重ならないように)。
         let library = OfflineVideoLibrary.shared
-        guard let destination = library.fileURL(fileName: "video-\(videoID).mp4") else {
+        let destinationName = Self.scopedFileName(
+            videoID: videoID,
+            identifier: pendingServerIdentifier(for: videoID),
+            suffix: ".mp4")
+        guard let destination = library.fileURL(fileName: destinationName) else {
             clearFinishedDownloadBookkeeping(videoID: videoID)
             setPhase(.failed(message: "保存先を用意できませんでした。"), for: videoID)
             return

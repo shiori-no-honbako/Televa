@@ -1511,6 +1511,14 @@ final class SettingsStore {
 
     var isConfigured: Bool { baseURL != nil }
 
+    /// 今の接続先を表す識別子 (正規化済みの URL 文字列そのまま)。
+    /// オフライン動画の控えなど、端末内に残すものを接続先ごとに
+    /// 区別するために使う。ログインの保存先の比べ方 (項目1の直し)
+    /// と同じ正規化を使うため、表記の揺れでは別物にならない。
+    var currentServerIdentifier: String {
+        Self.normalizeURLString(rawURLString)
+    }
+
     // MARK: - KonomiTV ログイン (保護の切り替えに必要)
 
     var username: String {

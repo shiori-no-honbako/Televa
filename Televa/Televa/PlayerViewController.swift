@@ -5482,7 +5482,12 @@ final class PlayerViewController: UIViewController {
             guard let data = await APIClient.shared.fetchConvertedCaptions(videoID: videoID),
                   !data.isEmpty else { return }
             let library = OfflineVideoLibrary.shared
-            let fileName = "video-\(videoID).captions.ts"
+            // ファイル名は控えの本体ファイル名から派生させる
+            // (接続先で区別した名前付け・旧い名前付けのどちらにも合う)。
+            guard let existing = library.record(videoID: videoID) else { return }
+            let fileName = existing.videoFileName.hasSuffix(".mp4")
+                ? String(existing.videoFileName.dropLast(4)) + ".captions.ts"
+                : existing.videoFileName + ".captions.ts"
             guard let url = library.fileURL(fileName: fileName),
                   (try? data.write(to: url, options: .atomic)) != nil else { return }
             if let current = library.record(videoID: videoID),

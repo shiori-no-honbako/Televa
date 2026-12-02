@@ -56,6 +56,11 @@ struct OfflineVideoRecord: Codable, Equatable, Identifiable {
     /// サーバーの同期済みの位置と比べて新しい方を使うための材料。
     var lastPosition: Double
     var lastPositionUpdatedAt: Date?
+    /// ダウンロードしたときの接続先の識別子 (正規化済みの URL)。
+    /// 録画 ID は接続先ごとに独立しているため、控えはこの識別子と
+    /// 組で区別する。識別子を持たない旧い控え (この項目が nil) は、
+    /// 読み込み時に今の接続先のものとして移行する。
+    var serverIdentifier: String?
 
     /// 進捗の割合 (0.0〜1.0)。進捗バーの表示に使う。
     var watchedRatio: Double? {
@@ -161,7 +166,23 @@ final class OfflineVideoLibrary {
 
     private var indexURL: URL? { directory?.appendingPathComponent("index.json") }
 
+    /// 今の接続先の識別子。
+    private var currentServerIdentifier: String {
+        SettingsStore.shared.currentServerIdentifier
+    }
+
+    /// 控えが今の接続先のものかどうか。識別子が無い旧い控えは、
+    /// 読み込み時の移行で今の接続先の印が付くため、ここでも
+    /// 今の接続先のものとして扱う。
+    private func belongsToCurrentServer(_ record: OfflineVideoRecord) -> Bool {
+        (record.serverIdentifier ?? currentServerIdentifier) == currentServerIdentifier
+    }
+
     /// 控えの一覧を読み込む (最初の利用時に1回だけ)。
+    /// 識別子を持たない旧い控えは、今の接続先でダウンロードした
+    /// ものとして移行する (この直しより前に置かれた控えは、
+    /// その時点でつないでいた接続先のものしかあり得ないため)。
+    /// 移行したら、その場で書き出して印を残す。
     private func loadIfNeeded() {
         guard !didLoad else { return }
         didLoad = true
@@ -170,6 +191,13 @@ final class OfflineVideoLibrary {
         decoder.dateDecodingStrategy = .iso8601
         if let decoded = try? decoder.decode([OfflineVideoRecord].self, from: data) {
             records = decoded
+            if records.contains(where: { $0.serverIdentifier == nil }) {
+                let identifier = currentServerIdentifier
+                for index in records.indices where records[index].serverIdentifier == nil {
+                    records[index].serverIdentifier = identifier
+                }
+                persistLocked()
+            }
         }
     }
 
@@ -189,40 +217,48 @@ final class OfflineVideoLibrary {
         }
     }
 
-    /// 全件を、ダウンロードした日時の新しい順で返す。
+    /// 今の接続先の控えを、ダウンロードした日時の新しい順で返す。
+    /// 別の接続先の控えは、接続先を戻したときにそのまま使えるよう、
+    /// 置き場には残したまま表には出さない。
     func allRecords() -> [OfflineVideoRecord] {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeeded()
-        return records.sorted { $0.downloadedAt > $1.downloadedAt }
+        return records
+            .filter { belongsToCurrentServer($0) }
+            .sorted { $0.downloadedAt > $1.downloadedAt }
     }
 
-    /// 1件分の控えを返す。無ければ nil。
+    /// 今の接続先での1件分の控えを返す。無ければ nil。
     func record(videoID: Int) -> OfflineVideoRecord? {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeeded()
-        return records.first { $0.videoID == videoID }
+        return records.first {
+            $0.videoID == videoID && belongsToCurrentServer($0)
+        }
     }
 
-    /// ダウンロード済みかどうか。
+    /// 今の接続先でダウンロード済みかどうか。
     func contains(videoID: Int) -> Bool {
         record(videoID: videoID) != nil
     }
 
-    /// 件数と合計容量 (バイト)。
+    /// 件数と合計容量 (バイト)。どちらも今の接続先の控えだけを数える。
     var count: Int {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeeded()
-        return records.count
+        return records.filter { belongsToCurrentServer($0) }.count
     }
 
     var totalBytes: Int64 {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeeded()
-        return records.reduce(0) { $0 + $1.fileSize }
+        return records
+            .filter { belongsToCurrentServer($0) }
+            .reduce(0) { $0 + $1.fileSize }
     }
 
     /// MP4 本体の置き場所。
@@ -254,18 +290,24 @@ final class OfflineVideoLibrary {
         directory?.appendingPathComponent(fileName)
     }
 
-    /// 控えを足す (同じ録画 ID が既にあれば差し替える)。
-    /// 実物のファイルは呼び出し側が先に置いておくこと。
+    /// 控えを足す (同じ録画 ID・同じ接続先の控えが既にあれば
+    /// 差し替える)。実物のファイルは呼び出し側が先に置いておくこと。
     func upsert(_ record: OfflineVideoRecord) {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeeded()
-        if let index = records.firstIndex(where: { $0.videoID == record.videoID }) {
+        let identifier = record.serverIdentifier ?? currentServerIdentifier
+        if let index = records.firstIndex(where: {
+            $0.videoID == record.videoID
+                && ($0.serverIdentifier ?? currentServerIdentifier) == identifier
+        }) {
             let old = records[index]
             records[index] = record
-            // 差し替えで使わなくなった副ファイルは消す。
-            for name in [old.captionsFileName, old.commentsFileName, old.thumbnailFileName]
-            where name != nil && name != record.captionsFileName
+            // 差し替えで使わなくなったファイル (本体・副ファイル) は消す。
+            for name in [old.videoFileName, old.captionsFileName,
+                         old.commentsFileName, old.thumbnailFileName]
+            where name != nil && name != record.videoFileName
+                && name != record.captionsFileName
                 && name != record.commentsFileName && name != record.thumbnailFileName {
                 if let name, let url = fileURL(fileName: name) {
                     try? FileManager.default.removeItem(at: url)
@@ -284,19 +326,23 @@ final class OfflineVideoLibrary {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeeded()
-        guard let index = records.firstIndex(where: { $0.videoID == videoID }) else { return }
+        guard let index = records.firstIndex(where: {
+            $0.videoID == videoID && belongsToCurrentServer($0)
+        }) else { return }
         records[index].lastPosition = position
         records[index].lastPositionUpdatedAt = updatedAt
         persistLocked()
     }
 
     /// 端末内の写しを消す (MP4 本体・副ファイル・控え)。
-    /// サーバーの録画・変換版には触らない。
+    /// 今の接続先の控えだけが対象。サーバーの録画・変換版には触らない。
     func remove(videoID: Int) {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeeded()
-        guard let index = records.firstIndex(where: { $0.videoID == videoID }) else { return }
+        guard let index = records.firstIndex(where: {
+            $0.videoID == videoID && belongsToCurrentServer($0)
+        }) else { return }
         let record = records.remove(at: index)
         for name in [record.videoFileName, record.captionsFileName,
                      record.commentsFileName, record.thumbnailFileName] {
@@ -307,13 +353,14 @@ final class OfflineVideoLibrary {
         persistLocked()
     }
 
-    /// すべて消す。
+    /// 今の接続先の控えをすべて消す。別の接続先の控えとファイルは
+    /// 残す (接続先を戻せばそのまま使える)。
     func removeAll() {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeeded()
-        let removed = records
-        records = []
+        let removed = records.filter { belongsToCurrentServer($0) }
+        records = records.filter { !belongsToCurrentServer($0) }
         for record in removed {
             for name in [record.videoFileName, record.captionsFileName,
                          record.commentsFileName, record.thumbnailFileName] {
