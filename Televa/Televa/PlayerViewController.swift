@@ -3812,6 +3812,9 @@ final class PlayerViewController: UIViewController {
     /// AVPlayer の play() は速度が 1倍に戻るため、再生の開始はここへ集約する
     /// (VLCKit 経路でも、再生を始めてから速度を合わせる順番は同じにする)。
     private func playAtCurrentRate() {
+        // 割り込みの後など、音の仕組みが無効に戻っている場合に
+        // 備え、再生の再開でも有効化する。
+        PlaybackAudioSession.shared.activate()
         playbackIntentPlaying = true
         // 明示的に再生する操作が来たら、開始待ちへの「止める」印は消す
         // (開始の用意ができたときに、そのまま再生が始まるように)。
@@ -5521,6 +5524,9 @@ final class PlayerViewController: UIViewController {
     /// 中継の URL を非同期に解決してから材料を作って渡す (用意が
     /// できなかった場合は、呼び出し側が失敗として知らせる)。
     private func startAVPlayback(asset: AVURLAsset, at seconds: Double) {
+        // 再生を始めるので、音の仕組みを有効化する (有効化は
+        // 起動時ではなく、再生を始めるときに行う)。
+        PlaybackAudioSession.shared.activate()
         // 診断の記録: この再生の開始を残す。VLC 経路と同じく、
         // URL はそのまま残さず、経路の種類 (中継の有無) と画質、
         // 開始位置だけにする (中継は端末内のサーバー経由のため、
@@ -5855,6 +5861,9 @@ final class PlayerViewController: UIViewController {
         vlc.delegate = relay
         vlc.media = media
         vlcPlayer = vlc
+        // 再生を始めるので、音の仕組みを有効化する (有効化は
+        // 起動時ではなく、再生を始めるときに行う)。
+        PlaybackAudioSession.shared.activate()
         // 診断の記録: この再生の開始を残す。URL はそのまま残さず、
         // 経路の種類 (VLC、中継の有無) と画質、開始位置だけにする
         // (中継の URL には合言葉類が含まれるため)。
@@ -6284,6 +6293,9 @@ final class PlayerViewController: UIViewController {
 #endif
         teardownAVPlayback()
         NowPlayingManager.shared.end(owner: self)
+        // 再生が終わるので、音の仕組みを無効化する (他のアプリへ
+        // 再開してよいことを知らせる形)。
+        PlaybackAudioSession.shared.deactivate()
     }
 
     /// 再生中は定期的に keep-alive を送り、サーバー側のセッションを維持する。

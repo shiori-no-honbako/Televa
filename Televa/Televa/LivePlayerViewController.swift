@@ -2965,6 +2965,9 @@ final class LivePlayerViewController: UIViewController {
         player.delegate = relay
         player.media = media
         vlcPlayer = player
+        // 再生を始めるので、音の仕組みを有効化する (有効化は
+        // 起動時ではなく、再生を始めるときに行う)。
+        PlaybackAudioSession.shared.activate()
         // 開始の見張り: 30秒たっても再生が始まらなければ、その旨を表示する
         // (エラーの合図が来ないまま止まる場合でも無言にしないため。
         // 録画側と同じ30秒。生放送はサーバー側の用意に時間がかかることが
@@ -3043,6 +3046,9 @@ final class LivePlayerViewController: UIViewController {
             NowPlayingManager.shared.end(owner: self)
             nowPlayingBegun = false
         }
+        // 再生が終わるので、音の仕組みを無効化する (他のアプリへ
+        // 再開してよいことを知らせる形)。
+        PlaybackAudioSession.shared.deactivate()
     }
 
     // MARK: - 小窓再生 (PiP)
@@ -3287,6 +3293,9 @@ final class LivePlayerViewController: UIViewController {
 
     private func playStream() {
 #if canImport(VLCKit)
+        // 割り込みの後など、音の仕組みが無効に戻っている場合に
+        // 備え、再生の再開でも有効化する。
+        PlaybackAudioSession.shared.activate()
         // 明示的に再生する操作が来たら、開始待ちへの「止める」印は消す
         // (開始の用意ができたときに、そのまま再生が始まるように)。
         pendingStreamStartPause = false

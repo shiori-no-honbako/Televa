@@ -2193,6 +2193,9 @@ final class LiveHLSPlayerViewController: UIViewController {
         }
         updatePlayPauseButton()
         updateCaptureButton()
+        // 再生を始めるので、音の仕組みを有効化する (有効化は
+        // 起動時ではなく、再生を始めるときに行う)。
+        PlaybackAudioSession.shared.activate()
         // 止めたままつなぎ直した場合は、始めてすぐ止める
         // (つなぎ直しの側で印を付ける)。
         if pauseAfterStart {
@@ -2275,6 +2278,9 @@ final class LiveHLSPlayerViewController: UIViewController {
         }
         player = nil
         updateCaptureButton()
+        // 再生が終わるので、音の仕組みを無効化する (他のアプリへ
+        // 再開してよいことを知らせる形)。
+        PlaybackAudioSession.shared.deactivate()
     }
 
     // MARK: - 字幕
