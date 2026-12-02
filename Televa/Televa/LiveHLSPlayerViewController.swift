@@ -82,7 +82,7 @@ enum LivePlayerFactory {
 /// AVPlayerLayer で行い、PiP はその層から起こす。録画の
 /// AVPlayer 経路と同じ作り)。
 /// 読み込みに失敗したときは、従来の再生画面へ自動で切り替える。
-final class LiveHLSPlayerViewController: UIViewController {
+final class LiveHLSPlayerViewController: UIViewController, PlaybackScreen {
 
     private let channel: LiveChannel
     /// 回線の区分と画質は、再生中の設定パネルからの切り替えで

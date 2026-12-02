@@ -289,7 +289,14 @@ private func programMarkChipImage(_ mark: String, baseFont: UIFont) -> UIImage {
 /// CM チャプター移動、前後スキップ (秒数は設定値)、シークバー、画質切り替え、
 /// 音声のみ切り替え、再生速度の切り替え、CM自動スキップ、前回見た位置からの
 /// 再開 (巻き戻し付き) を持つ (どちらの仕組みでも同じに効かせる)。
-final class PlayerViewController: UIViewController {
+
+/// 再生を行う画面の共通の印。録画の再生画面・生放送の再生画面
+/// (HLS / VLC の両方) が持つ。小窓再生中に別の再生画面へ進んだ
+/// かどうかを判定するために使う (進んだ先が再生画面なら、
+/// 前の再生は引き継がれるものとして片付ける)。
+protocol PlaybackScreen: AnyObject {}
+
+final class PlayerViewController: UIViewController, PlaybackScreen {
     private let program: RecordedProgram
 
     /// 端末内にダウンロード済みの録画を再生するときの控え。
@@ -1645,7 +1652,7 @@ final class PlayerViewController: UIViewController {
         // (小窓再生も後片付けの中で終える。2つの再生を重ねないため)。
         if pipInProgress {
             if let top = navigationController?.topViewController,
-               top !== self, top is PlayerViewController {
+               top !== self, top is PlaybackScreen {
                 didLeaveScreen = true
                 stopPlayback()
                 return
@@ -6492,7 +6499,23 @@ final class PlayerViewController: UIViewController {
     }
 
     deinit {
+        // 後片付け (stopPlayback) を通らずに解放される経路でも、
+        // タイマーが空回りし続けないよう、全部のタイマーを止める。
+        // タイマーの受け手は [weak self] のため落ちはしないが、
+        // 止めないと実行ループに残り続けてしまう。
         clockTimer?.invalidate()
+        hideTimer?.invalidate()
+        vlcTimeTimer?.invalidate()
+        vlcStartWatchdog?.invalidate()
+        fmp4StartWatchdog?.invalidate()
+        avStartWatchdog?.invalidate()
+        keepAliveTimer?.invalidate()
+        keepAliveFirstTimer?.invalidate()
+        historyRegistrationTimer?.invalidate()
+        sleepTimerTicker?.invalidate()
+        autoplayTimer?.invalidate()
+        midStopNoticeWorkItem?.cancel()
+        fmp4RetryWorkItem?.cancel()
         if let foregroundObserver {
             NotificationCenter.default.removeObserver(foregroundObserver)
         }

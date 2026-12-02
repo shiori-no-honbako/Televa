@@ -7,7 +7,7 @@ import VLCKit
 /// 生放送の再生画面。サーバーは MPEG-TS の流しっぱなし形式しか出していないため、
 /// AVPlayer ではなく VLCKit で再生する。
 /// VLCKit が組み込まれていないビルドでは、その旨を表示するだけになる。
-final class LivePlayerViewController: UIViewController {
+final class LivePlayerViewController: UIViewController, PlaybackScreen {
     private let channel: LiveChannel
     private var audioOnly = false
     /// 再生を始めるときに決めた回線の区分。この再生の間は固定する
