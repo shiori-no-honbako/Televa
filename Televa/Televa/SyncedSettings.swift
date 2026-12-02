@@ -1474,7 +1474,8 @@ final class SyncedSettingsStore {
                             pinnedOrderIntent: pinnedOrderIntent,
                             hashtagOrderIntent: hashtagOrderIntent,
                             to: &clientSettings)
-            clientSettings["last_synced_at"] = Date().timeIntervalSince1970
+            clientSettings["last_synced_at"] =
+                APIClient.nextSyncedAt(fetchedSettings: fetched)
             do {
                 try await APIClient.shared.updateClientSettings(
                     clientSettings, expectedAuthGeneration: generation)

@@ -706,6 +706,17 @@ final class APIClient {
         }
     }
 
+    /// 保存で送る last_synced_at の値。サーバーは、保存済みの値より
+    /// 古い last_synced_at を 422 で断る。端末の時計が遅れていると、
+    /// 取得した値より前の時刻を送ってしまい、取り直して送り直して
+    /// も同じ 422 が続く。そのため、送る値は取得したサーバー側の
+    /// 値より必ず後にする (時計が合っていれば今の時刻が勝つ)。
+    static func nextSyncedAt(fetchedSettings: [String: Any]) -> Double {
+        let serverValue =
+            (fetchedSettings["last_synced_at"] as? NSNumber)?.doubleValue ?? 0
+        return max(Date().timeIntervalSince1970, serverValue + 0.001)
+    }
+
     private static func formEncode(_ value: String) -> String {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
@@ -1493,7 +1504,8 @@ final class WatchedHistorySync {
                     (($0 as? [String: Any])?["video_id"] as? NSNumber)?.intValue == videoID
                 }
                 settings["watched_history"] = history
-                settings["last_synced_at"] = Date().timeIntervalSince1970
+                settings["last_synced_at"] =
+                    APIClient.nextSyncedAt(fetchedSettings: settings)
                 try await APIClient.shared.updateClientSettings(
                     settings, expectedAuthGeneration: generation)
                 return true
@@ -1632,7 +1644,8 @@ final class WatchedHistorySync {
                     return
                 }
                 settings["watched_history"] = history
-                settings["last_synced_at"] = now
+                settings["last_synced_at"] =
+                    APIClient.nextSyncedAt(fetchedSettings: settings)
                 try await APIClient.shared.updateClientSettings(
                     settings, expectedAuthGeneration: generation)
                 // 書き戻せた位置は、表示用の控えへも先に反映する
