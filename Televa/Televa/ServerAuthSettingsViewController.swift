@@ -66,6 +66,9 @@ final class ServerAuthSettingsViewController: UIViewController {
     private var customHeaderValue1GroupView: UIStackView?
     private var customHeaderName2GroupView: UIStackView?
     private var customHeaderValue2GroupView: UIStackView?
+    /// サーバー側の認証とアプリのログインで Authorization が
+    /// 重なる組み合わせのときに出す注意書き。
+    private var authorizationConflictWarningLabel: UILabel?
     /// ブラウザでログインの区分 (説明・状態・ボタン)。
     private let browserLoginStatusLabel = UILabel()
     private let browserLoginButton = RippleButton()
@@ -398,9 +401,13 @@ final class ServerAuthSettingsViewController: UIViewController {
         // カスタムヘッダは名前と値の組を2組まで。2組目は空でもよい。
         // 値は合言葉なので、パスワードと同じく伏せて入力する。
         configure(customHeaderName1Field, placeholder: "X-Auth-Token", keyboard: .asciiCapable)
+        customHeaderName1Field.addTarget(
+            self, action: #selector(authHeaderNameChanged), for: .editingChanged)
         configure(customHeaderValue1Field, placeholder: "値", keyboard: .asciiCapable)
         customHeaderValue1Field.isSecureTextEntry = true
         configure(customHeaderName2Field, placeholder: "X-Auth-Token", keyboard: .asciiCapable)
+        customHeaderName2Field.addTarget(
+            self, action: #selector(authHeaderNameChanged), for: .editingChanged)
         configure(customHeaderValue2Field, placeholder: "値", keyboard: .asciiCapable)
         customHeaderValue2Field.isSecureTextEntry = true
 
@@ -503,8 +510,14 @@ final class ServerAuthSettingsViewController: UIViewController {
         // 項目どうしの間隔は、親画面で項目が並ぶ間隔 (一覧の形への
         // 組み直し後) と同じ 14px。隠れた方式の欄は積み重ねの対象から
         // 外れるため、跡に空きは残らない。
+        // Authorization が重なる組み合わせのときにだけ出す注意書き
+        // (出し分けは refreshAuthFieldVisibility)。
+        let conflictWarning = makeDescriptionLabel("この設定では、サーバーへの認証に使う Authorization と、アプリのログインに使う Authorization が重なるため、ログインが要る機能 (録画の保護・ゴミ箱・削除、設定の同期など) は使えません。")
+        authorizationConflictWarningLabel = conflictWarning
+
         let stack = UIStackView(arrangedSubviews: [
             itemGroup(title: "認証方式", field: authMethodButton),
+            conflictWarning,
             cfIDGroup,
             cfSecretGroup,
             basicUserGroup,
@@ -588,8 +601,34 @@ final class ServerAuthSettingsViewController: UIViewController {
         clientCertGroupView?.isHidden = selectedAuthMethod != .clientCertificate
         urlParameterNameGroupView?.isHidden = selectedAuthMethod != .urlParameter
         urlParameterValueGroupView?.isHidden = selectedAuthMethod != .urlParameter
+        authorizationConflictWarningLabel?.isHidden = !hasAuthorizationConflict
         // 隠れた欄はリターンキーの移動先からも外れるため、表示を付け直す。
         refreshReturnKeyTypes()
+    }
+
+    /// サーバー側の認証とアプリのログインで、Authorization が
+    /// 重なる組み合わせかどうか。Basic 認証は Authorization を
+    /// 使うため常に対象。カスタムヘッダーは、ヘッダ名に
+    /// Authorization が含まれる場合だけ対象。
+    private var hasAuthorizationConflict: Bool {
+        switch selectedAuthMethod {
+        case .basic:
+            return true
+        case .customHeader:
+            return [customHeaderName1Field, customHeaderName2Field].contains { field in
+                (field.text ?? "")
+                    .trimmingCharacters(in: .whitespaces)
+                    .lowercased() == "authorization"
+            }
+        default:
+            return false
+        }
+    }
+
+    /// カスタムヘッダのヘッダ名が変わったら、注意書きの出し分けを
+    /// 付け直す。
+    @objc private func authHeaderNameChanged() {
+        authorizationConflictWarningLabel?.isHidden = !hasAuthorizationConflict
     }
 
     /// Digest認証の入力欄を保存する (保存とログイン前の保存で共用)。
