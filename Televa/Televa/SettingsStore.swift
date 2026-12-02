@@ -1574,6 +1574,27 @@ final class SettingsStore {
 
     var isLoggedIn: Bool { !accessToken.isEmpty }
 
+    /// サーバーから 401 で断られたトークンの控えと、その鍵。
+    private var rejectedToken: String?
+    private let rejectedTokenLock = NSLock()
+
+    /// ログイン済みのトークンがサーバーから断られた状態かどうか。
+    /// 断られたトークンと今のトークンが一致している間だけ真で、
+    /// 別のトークンでログインし直せば自然に解ける。
+    var isSessionExpired: Bool {
+        rejectedTokenLock.lock()
+        defer { rejectedTokenLock.unlock() }
+        guard let rejectedToken, !rejectedToken.isEmpty else { return false }
+        return rejectedToken == accessToken
+    }
+
+    /// 401 を受けたときに、その要求に付いていたトークンを控える。
+    func noteSessionRejected(token: String) {
+        rejectedTokenLock.lock()
+        rejectedToken = token
+        rejectedTokenLock.unlock()
+    }
+
     /// 世代の本体と、その鍵。世代はメインスレッド側で進み、
     /// 中継のキューや通信の受け手のキューから読まれるため、
     /// 読み書きは鍵で守る (守らないとデータ競合になる)。

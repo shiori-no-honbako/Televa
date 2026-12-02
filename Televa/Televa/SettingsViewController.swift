@@ -675,7 +675,12 @@ final class SettingsViewController: UIViewController {
     private func updateLoginUI() {
         let store = SettingsStore.shared
         let loggedIn = store.isLoggedIn
-        if loggedIn {
+        // トークンがサーバーから断られた状態 (401) では、ログイン
+        // し直しが必要なことを出し、入力欄も出し直す。
+        let expired = loggedIn && store.isSessionExpired
+        if expired {
+            loginStatusLabel.text = "ログインの有効期限が切れています。ログインし直してください。"
+        } else if loggedIn {
             loginStatusLabel.text = "ログイン中: \(store.username)"
         } else {
             loginStatusLabel.text = AppEdition.protectionEnabled
@@ -683,13 +688,14 @@ final class SettingsViewController: UIViewController {
                 : "未ログインです。設定の同期にはログインが必要です。"
         }
         // ログイン中は入力欄と「ログイン」を隠し、「ログアウト」だけを出す。
-        // 未ログインではその逆にする。
-        usernameFieldGroup?.isHidden = loggedIn
-        passwordFieldGroup?.isHidden = loggedIn
-        loginButton.isHidden = loggedIn
+        // 未ログインではその逆にする。期限切れのときは、ログイン
+        // し直せるよう入力欄と「ログイン」も出す。
+        usernameFieldGroup?.isHidden = loggedIn && !expired
+        passwordFieldGroup?.isHidden = loggedIn && !expired
+        loginButton.isHidden = loggedIn && !expired
         logoutButton.isHidden = !loggedIn
         // 同期はログインが前提なので、未ログインの間はスイッチを操作できないようにする。
-        syncSettingsSwitch.isEnabled = loggedIn
+        syncSettingsSwitch.isEnabled = loggedIn && !expired
         if mode == .tab {
             // 分類一覧から開いたときは、ログインと同期は「アカウント」の
             // 画面側の担当なので、上の出し分けに関わらず隠したままにする。

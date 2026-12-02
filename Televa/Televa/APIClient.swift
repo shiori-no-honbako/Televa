@@ -133,9 +133,20 @@ final class APIClient {
         return request
     }
 
-    private func check(_ response: URLResponse) throws {
+    /// 応答のステータスを確認する。要求を渡した呼び出しで 401 が
+    /// 返り、その要求に Bearer トークンが付いていたら、断られた
+    /// トークンを設定側へ知らせる (ログイン状態の表示を
+    /// 「要ログインし直し」に変えるため)。サーバー前認証 (Basic 等)
+    /// の 401 は、ログインのトークンとは無関係なため対象にしない。
+    private func check(_ response: URLResponse, for request: URLRequest? = nil) throws {
         guard let http = response as? HTTPURLResponse else { return }
         guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 401, let request,
+               let authorization = request.value(forHTTPHeaderField: "Authorization"),
+               authorization.hasPrefix("Bearer ") {
+                SettingsStore.shared.noteSessionRejected(
+                    token: String(authorization.dropFirst("Bearer ".count)))
+            }
             throw APIError.badStatus(http.statusCode)
         }
     }
@@ -270,7 +281,7 @@ final class APIClient {
     func requestConversion(videoID: Int) async throws -> ConversionStatus {
         let request = try request(forPath: "/api/videos/\(videoID)/conversion", method: "POST", authorized: true)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         return try JSONDecoder().decode(ConversionStatus.self, from: data)
     }
 
@@ -418,7 +429,7 @@ final class APIClient {
     func fetchCurrentUser() async throws -> UserInfo {
         let request = try request(forPath: "/api/users/me", authorized: true)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         return try JSONDecoder().decode(UserInfo.self, from: data)
     }
 
@@ -427,7 +438,7 @@ final class APIClient {
     func fetchCurrentUserIcon() async throws -> Data {
         let request = try request(forPath: "/api/users/me/icon", authorized: true)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         return data
     }
 
@@ -451,7 +462,7 @@ final class APIClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (_, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         guard store.authGeneration == generationAtStart,
               store.baseURL == baseURLAtStart else {
             throw APIError.staleSession
@@ -518,7 +529,7 @@ final class APIClient {
         }
         let request = try twitterRequest(forPath: path)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         return try JSONDecoder().decode(TimelineTweetsResult.self, from: data)
     }
 
@@ -669,7 +680,7 @@ final class APIClient {
     func fetchClientSettings() async throws -> [String: Any] {
         let request = try request(forPath: "/api/settings/client", authorized: true)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         let object = try JSONSerialization.jsonObject(with: data)
         guard let settings = object as? [String: Any] else {
             throw APIError.invalidResponse
@@ -697,7 +708,7 @@ final class APIClient {
             throw APIError.encodingFailed
         }
         let (_, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         // 送れた時点で、この端末はサーバーと同期したことになる
         // (ログイン時の自動取り込みの判定に使う端末側の控え)。
         if let expectedAuthGeneration,
@@ -754,14 +765,14 @@ final class APIClient {
             forPath: "/api/videos/\(videoID)/reanalyze", method: "POST", authorized: true)
         request.timeoutInterval = 600
         let (_, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
     }
 
     /// 現在の保護状態を取る (管理者ログイン必須)。
     func fetchProtection(videoID: Int) async throws -> ProtectionState {
         let request = try request(forPath: "/api/videos/\(videoID)/protection", authorized: true)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         return try JSONDecoder().decode(ProtectionState.self, from: data)
     }
 
@@ -801,7 +812,7 @@ final class APIClient {
             "is_protected": next,
         ])
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         let result = try JSONDecoder().decode(ProtectionState.self, from: data)
         return result.is_protected ?? next
     }
@@ -826,7 +837,7 @@ final class APIClient {
             "is_protected": protected,
         ])
         let (_, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
     }
 
     // MARK: - ゴミ箱 (ローカル改造の口、拡張版だけが使う)
@@ -836,7 +847,7 @@ final class APIClient {
     func fetchTrashList() async throws -> TrashListResponse {
         let request = try request(forPath: "/api/recorder/trash", authorized: true)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         return try JSONDecoder().decode(TrashListResponse.self, from: data)
     }
 
@@ -846,7 +857,7 @@ final class APIClient {
     func moveToTrash(videoID: Int) async throws {
         let request = try request(forPath: "/api/recorder/trash/\(videoID)", method: "POST", authorized: true)
         let (_, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
     }
 
     /// 録画をゴミ箱から復元する (管理者ログイン必須、成功は 204)。
@@ -855,7 +866,7 @@ final class APIClient {
         let request = try request(
             forPath: "/api/recorder/trash/\(videoID)/restore", method: "POST", authorized: true)
         let (_, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
     }
 
     /// 完全削除の事前確認を取る (管理者ログイン必須)。
@@ -863,7 +874,7 @@ final class APIClient {
     func fetchDeletePreview(videoID: Int) async throws -> RecordingDeletePreview {
         let request = try request(forPath: "/api/videos/\(videoID)/delete-preview", authorized: true)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         return try JSONDecoder().decode(RecordingDeletePreview.self, from: data)
     }
 
@@ -878,7 +889,7 @@ final class APIClient {
             request.setValue(confirmationToken, forHTTPHeaderField: "X-Recording-Confirmation")
         }
         let (_, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         guard let http = response as? HTTPURLResponse else { return false }
         return http.value(forHTTPHeaderField: "X-Recording-Sync") == "JellyfinPending"
     }
@@ -921,7 +932,7 @@ final class APIClient {
         let encoded = channelID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? channelID
         let request = try request(forPath: "/api/channels/\(encoded)/jikkyo", authorized: true)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         return try JSONDecoder().decode(JikkyoWebSocketInfo.self, from: data)
     }
 
@@ -933,7 +944,7 @@ final class APIClient {
     func fetchNiconicoAuthURL() async throws -> String {
         let request = try request(forPath: "/api/niconico/auth", authorized: true)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let url = object["authorization_url"] as? String else {
             throw APIError.invalidResponse
@@ -945,7 +956,7 @@ final class APIClient {
     func logoutNiconico() async throws {
         let request = try request(forPath: "/api/niconico/logout", method: "DELETE", authorized: true)
         let (_, response) = try await session.data(for: request)
-        try check(response)
+        try check(response, for: request)
     }
 
     // MARK: - 録画再生 (HLS)

@@ -216,12 +216,18 @@ final class AccountSettingsViewController: SettingsDetailViewController {
 
     private func updateLoginUI() {
         let loggedIn = SettingsStore.shared.isLoggedIn
-        loginFormGroup?.isHidden = loggedIn
+        // トークンがサーバーから断られた状態 (401) では、
+        // ログインし直せるよう入力欄を出し直し、その旨を出す。
+        let expired = loggedIn && SettingsStore.shared.isSessionExpired
+        loginFormGroup?.isHidden = loggedIn && !expired
         userInfoGroup?.isHidden = !loggedIn
         usernameEditGroup?.isHidden = !loggedIn
         passwordEditGroup?.isHidden = !loggedIn
         // 同期はログインが前提なので、未ログインの間は操作できないようにする。
-        syncSettingsSwitch.isEnabled = loggedIn
+        syncSettingsSwitch.isEnabled = loggedIn && !expired
+        if expired {
+            statusLabel.text = "ログインの有効期限が切れています。ログインし直してください。"
+        }
         if loggedIn {
             userNameLabel.text = SettingsStore.shared.username
             newUsernameField.text = SettingsStore.shared.username
