@@ -521,9 +521,11 @@ final class OfflineDownloadManager: NSObject {
         lock.unlock()
         backgroundSession.getAllTasks { [weak self] tasks in
             guard let self else { return }
+            var restoredDownloadIDs: Set<Int> = []
             for case let task as URLSessionDownloadTask in tasks {
                 guard let description = task.taskDescription,
                       let videoID = Int(description) else { continue }
+                restoredDownloadIDs.insert(videoID)
                 self.lock.lock()
                 self.downloadTasks[videoID] = task
                 self.downloadBytes[videoID] = (
@@ -535,6 +537,61 @@ final class OfflineDownloadManager: NSObject {
                     ? Double(task.countOfBytesReceived) / Double(task.countOfBytesExpectedToReceive)
                     : 0
                 self.setPhase(.downloading(fraction: fraction), for: videoID)
+            }
+            // 変換の見張りはメモリ上にしか無いため、アプリを
+            // 閉じると消えてしまう。材料 (番組情報) が残っていて
+            // ダウンロードのタスクが無い録画は、変換の状態を
+            // 取り直して見張りを再開する。
+            self.lock.lock()
+            let pendingIDs = Array(self.pendingPrograms.keys)
+            self.lock.unlock()
+            for videoID in pendingIDs where !restoredDownloadIDs.contains(videoID) {
+                self.resumeConversionWatchIfNeeded(videoID: videoID)
+            }
+        }
+    }
+
+    /// 再起動後の、変換の見張りの再開。状態を取り直し、出来て
+    /// いればダウンロードを始め、変換中なら見張りを再開し、
+    /// 失敗していれば失敗の表示にする。サーバー側に状態が
+    /// 残っていなければ、変換の要求からやり直す。
+    private func resumeConversionWatchIfNeeded(videoID: Int) {
+        // 既に何か進んでいる場合は触らない。ダウンロード済みに
+        // なっていたら、残っていた材料は片付ける。
+        if phase(for: videoID) != nil { return }
+        if OfflineVideoLibrary.shared.contains(videoID: videoID) {
+            clearPendingProgram(videoID: videoID)
+            return
+        }
+        guard let program = pendingProgram(for: videoID) else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let status: ConversionStatus
+            do {
+                status = try await APIClient.shared.fetchConversionStatus(videoID: videoID)
+                self.conversionAPIAvailable = true
+            } catch {
+                // 取り直せなかった場合は、材料だけ残して今回は
+                // 見張らない (変換の口の有無の判定も変えない)。
+                return
+            }
+            // 待っている間に別の経路で進み始めていたら触らない。
+            if self.phase(for: videoID) != nil { return }
+            switch status.state {
+            case .ready:
+                self.startFileDownload(program: program, status: status)
+            case .queued:
+                self.setPhase(.waitingConversion, for: videoID)
+                self.startPolling(videoID: videoID)
+            case .converting:
+                self.setPhase(.converting(progress: status.progress), for: videoID)
+                self.startPolling(videoID: videoID)
+            case .failed:
+                self.setPhase(.failed(
+                    message: status.failureReason ?? "変換に失敗しました。"),
+                    for: videoID)
+            case .none, .unknown:
+                _ = await self.requestConversionAndPoll(program: program)
             }
         }
     }
@@ -854,7 +911,7 @@ enum OfflineDownloadUI {
                 showNotice(
                     presenter: presenter,
                     title: "変換を始めました",
-                    message: "変換が終わると自動でダウンロードが始まります。進み具合はこの画面とマイページの「オフライン動画」で見られます。")
+                    message: "変換が終わると自動でダウンロードが始まります。アプリを閉じている間は進まないため、次にアプリを開いたときに続きから進みます。進み具合はこの画面とマイページの「オフライン動画」で見られます。")
             case .alreadyInProgress:
                 showNotice(
                     presenter: presenter,
