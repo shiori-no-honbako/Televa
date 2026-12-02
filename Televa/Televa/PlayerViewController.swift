@@ -4724,9 +4724,9 @@ final class PlayerViewController: UIViewController, PlaybackScreen {
     /// 押すたびに オフ → 15分 → 30分 → 60分 → 番組の終わりで停止 → オフ と巡り、
     /// 切り替えるたびに知らせを出す。分モードは残り時間を1秒ごとに減らし、
     /// 0 になったら再生を止める (Web 版と同じく、止めている間も減り続ける)。
-    /// 「番組の終わりで停止」は Web 版では次の話の自動再生を止めるための印で、
-    /// アプリには自動再生が無いため、番組の終わりで止まる通常の終わり方と
-    /// 結果は同じになる (印と表示だけが Web 版どおりに働く)。
+    /// 「番組の終わりで停止」は、次の話の自動再生を止めるための印
+    /// (Web 版と同じ)。自動再生の数え下げが始まらず、番組の
+    /// 終わりでそのまま止まる。
     @objc private func cycleSleepTimer() {
         let modes = Self.sleepTimerModes
         applySleepTimerMode(modes[(sleepTimerModeIndex + 1) % modes.count])

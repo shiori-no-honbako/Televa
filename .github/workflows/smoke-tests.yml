@@ -46,7 +46,7 @@ jobs:
           curl -sf "http://127.0.0.1:18080/api/videos" | head -c 200
           echo
 
-      # 再生部品 (MobileVLCKit) と字幕の部品 (libaribcaption) を
+      # 再生部品 (VLCKit) と字幕の部品 (libaribcaption) を
       # CocoaPods で入れる (IPA のビルドと同じ)。
       - name: Install CocoaPods dependencies
         working-directory: Televa

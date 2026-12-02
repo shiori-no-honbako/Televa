@@ -27,6 +27,9 @@ enum OfflinePrepareResult {
     /// 変換を要求し (または変換中を検知し)、出来上がりを見張り始めた。
     /// 変換が終われば、そのまま自動でダウンロードを始める。
     case conversionInProgress
+    /// 変換を要求したら即座に出来ていたため、確認なしで
+    /// そのままダウンロードを始めた。
+    case downloadingStarted
     /// 既に変換・ダウンロードが進んでいる。
     case alreadyInProgress
     /// 既にダウンロード済み。
@@ -299,7 +302,7 @@ final class OfflineDownloadManager: NSObject {
                 // ダウンロードへ進む (大きさは状態に含まれない
                 // ことがあるため、ここでは確認を挟まない)。
                 startFileDownload(program: program, status: status)
-                return .conversionInProgress
+                return .downloadingStarted
             case .failed:
                 let message = status.failureReason ?? "変換に失敗しました。"
                 setPhase(.failed(message: message), for: videoID)
@@ -1080,6 +1083,11 @@ enum OfflineDownloadUI {
                     presenter: presenter,
                     title: "変換を始めました",
                     message: "変換が終わると自動でダウンロードが始まります。アプリを閉じている間は進まないため、次にアプリを開いたときに続きから進みます。進み具合はこの画面とマイページの「オフライン動画」で見られます。")
+            case .downloadingStarted:
+                showNotice(
+                    presenter: presenter,
+                    title: "ダウンロードを始めました",
+                    message: "変換版はすでに出来ていたため、そのままダウンロードを始めました。進み具合はこの画面とマイページの「オフライン動画」で見られます。")
             case .alreadyInProgress:
                 showNotice(
                     presenter: presenter,

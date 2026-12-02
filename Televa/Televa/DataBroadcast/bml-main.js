@@ -20,7 +20,7 @@
 // - 状態 (読み込み中・データ放送の有無・失敗・通信中) は Swift 側へ
 //   知らせ、表示はアプリ側の知らせ表示に任せる。
 //
-// Swift 側からの入口は window.BMLSpike の3つ:
+// Swift 側からの入口は window.BMLBridge の3つ:
 //   start({ psiUrl, serviceId, internetEnabled, proxyBase,
 //           zipCode, prefecture, nvram, hasNvram })
 //   stop() / sendKey(aribKeyCode)
@@ -934,7 +934,7 @@
         }
     }
 
-    window.BMLSpike = {
+    window.BMLBridge = {
         start: start,
         stop: stop,
         sendKey: sendKey,

@@ -2322,7 +2322,8 @@ final class SyncedSettingsStore {
     }
 
     /// 色付きかどうか。Web 版はプレイヤーの文字色の既定 (#FFEAEA) と
-    /// 一致しないものを色付きとみなす。
+    /// 一致しないものを色付きとみなす。こちらでは、純白 (FFFFFF) も
+    /// 色付きに含めない (Web 版には無い除外で、意図した違い)。
     private static func isColored(_ colorHex: String) -> Bool {
         var s = colorHex.trimmingCharacters(in: .whitespaces).uppercased()
         if s.hasPrefix("#") { s.removeFirst() }

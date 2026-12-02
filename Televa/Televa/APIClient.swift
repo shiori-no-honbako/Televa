@@ -857,7 +857,7 @@ final class APIClient {
         try check(response, for: request)
     }
 
-    // MARK: - ゴミ箱 (ローカル改造の口、拡張版だけが使う)
+    // MARK: - ゴミ箱 (改造サーバー側の口。拡張オプションのトグルで使う)
 
     /// ゴミ箱の中身を取る (ログイン必須)。
     /// 並びはサーバー側で完全に削除される予定の早い順になっている。
@@ -911,7 +911,7 @@ final class APIClient {
         return http.value(forHTTPHeaderField: "X-Recording-Sync") == "JellyfinPending"
     }
 
-    // MARK: - 録画結果 (ローカル改造の口、拡張版だけが使う)
+    // MARK: - 録画結果 (改造サーバー側の口。拡張オプションのトグルで使う)
 
     /// 予約録画の結果の一覧を取る (新しい順)。
     /// サーバー側で予約・録画と照合して記録されているものが返る。

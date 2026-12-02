@@ -45,7 +45,7 @@ jobs:
           echo "IPA_NAME=Televa-unsigned-0.$NUM.ipa" >> "$GITHUB_ENV"
           echo "Version: 0.$NUM (run ${{ github.run_number }})"
 
-      # 再生部品 (MobileVLCKit) と字幕の文字化の部品 (libaribcaption) を
+      # 再生部品 (VLCKit) と字幕の文字化の部品 (libaribcaption) を
       # CocoaPods で入れる。libaribcaption は公式の podspec が無いため、
       # ソースを Televa/Vendor/ に置いたローカルの pod として
       # Podfile から取り込む (この pod install の中で一緒に組み立てられる)。

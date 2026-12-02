@@ -134,7 +134,7 @@ final class DataBroadcastOverlay: NSObject {
     /// データ放送を止める (ページ側の解読と描画を破棄する)。
     func stop() {
         pendingStart = nil
-        webView?.evaluateJavaScript("window.BMLSpike && window.BMLSpike.stop()")
+        webView?.evaluateJavaScript("window.BMLBridge && window.BMLBridge.stop()")
     }
 
     /// WebView を手放す (画面を離れるときに呼ぶ)。
@@ -154,7 +154,7 @@ final class DataBroadcastOverlay: NSObject {
 
     /// リモコンのキーを送る (ARIB のキーコード)。
     func sendKey(_ aribKeyCode: Int) {
-        webView?.evaluateJavaScript("window.BMLSpike && window.BMLSpike.sendKey(\(aribKeyCode))")
+        webView?.evaluateJavaScript("window.BMLBridge && window.BMLBridge.sendKey(\(aribKeyCode))")
     }
 
     private func runPendingStartIfReady() {
@@ -185,7 +185,7 @@ final class DataBroadcastOverlay: NSObject {
             onStatus?("error")
             return
         }
-        webView.evaluateJavaScript("window.BMLSpike && window.BMLSpike.start(\(json))")
+        webView.evaluateJavaScript("window.BMLBridge && window.BMLBridge.start(\(json))")
     }
 }
 
