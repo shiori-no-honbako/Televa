@@ -1141,14 +1141,21 @@ final class ReservationDetailViewController: UIViewController {
             guard let self else { return }
             do {
                 try await APIClient.shared.deleteReservation(id: reservation.id)
-                self.isWorking = false
-                self.onChanged?(.removed(programID: self.program.id))
-                self.navigationController?.popViewController(animated: true)
+            } catch APIError.reservationNotFound {
+                // サーバー側に予約が既に無い = 消す目的は果たせている
+                // (他の端末で先に削除された等)。失敗を知らせてこの
+                // 画面に残すと、利用者は消せていないと誤解し、もう
+                // 一度押しても同じ結果が返り続ける。削除できたときと
+                // 同じ後処理 (変更の通知と画面を閉じる) にする。
             } catch {
                 self.isWorking = false
                 self.showAlert(title: "録画予約を削除できませんでした",
                                message: Self.message(from: error, fallback: "録画予約の削除に失敗しました。"))
+                return
             }
+            self.isWorking = false
+            self.onChanged?(.removed(programID: self.program.id))
+            self.navigationController?.popViewController(animated: true)
         }
     }
 
@@ -1175,6 +1182,11 @@ final class ReservationDetailViewController: UIViewController {
             }
             do {
                 try await APIClient.shared.deleteReservation(id: reservation.id)
+            } catch APIError.reservationNotFound {
+                // 条件を消したときに、その条件で作られた予約も
+                // サーバー側で一緒に消える動きがある (実機で確認)。
+                // 予約は実際に消えているため、失敗ではなく削除完了
+                // として扱い、下の後処理へ進む。
             } catch {
                 self.isWorking = false
                 self.showAlert(
