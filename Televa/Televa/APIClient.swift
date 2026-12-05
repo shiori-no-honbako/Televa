@@ -17,6 +17,12 @@ enum APIError: Error {
     case invalidResponse
     /// サーバー側で保護の仕組みが無効なため切り替えられない。
     case protectionUnavailable
+    /// 削除しようとした録画予約が、サーバー側に既に無かった。
+    /// 条件の削除に付いて予約も消えた場合や、他の端末で先に
+    /// 削除された場合に返る。「消す」という目的自体は果たせて
+    /// いるため、呼び出し側で成功とみなせるよう、文の失敗
+    /// (message) とは分けて返す。
+    case reservationNotFound
     /// サーバーからの応答内容をもとに作った、ユーザー向けの文が入っている失敗。
     case message(String)
     /// ログインの応答が返るまでの間に、接続先の変更・ログアウト・
@@ -1177,10 +1183,18 @@ final class APIClient {
     }
 
     /// 予約を削除する。
+    /// サーバー側にその予約が既に無い場合は reservationNotFound を返す
+    /// (「見つかりませんでした」の文には直さない)。条件の削除に付いて
+    /// 予約も一緒に消えるサーバーの動きや、他の端末での先行削除では、
+    /// 予約は実際に消えているため、失敗の文で知らせると利用者が
+    /// 消せていないと誤解する。成功とみなすかどうかは呼び出し側が決める。
     func deleteReservation(id: Int) async throws {
         let request = try request(forPath: "/api/recording/reservations/\(id)", method: "DELETE")
         let (data, response) = try await session.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            if Self.detailString(data: data) == "Specified reservation_id was not found" {
+                throw APIError.reservationNotFound
+            }
             throw APIError.message(Self.reservationFailureMessage(
                 data: data, operation: .delete))
         }
