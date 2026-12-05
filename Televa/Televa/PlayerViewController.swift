@@ -1128,6 +1128,11 @@ final class PlayerViewController: UIViewController, PlaybackScreen {
     /// 次回予約・シリーズ予約の実行中フラグ (二重実行の防止)。
     private var isReservingNext = false
     private var isCreatingSeries = false
+    /// この番組のシリーズ予約の条件 (特定できた場合だけ持つ)。
+    /// ある間はボタンを「シリーズ予約を削除」に出し分ける。
+    private var seriesCondition: ReservationCondition?
+    /// シリーズ予約の削除中フラグ (二重実行の防止)。
+    private var isDeletingSeries = false
     /// ジャンルの印の並び (Web 版パネルの genre-container に相当)。材料が無いときは隠す。
     private let genreFlowView = ChipFlowView()
     /// おやすみタイマーの状態 (Web 版 SleepTimerManager の写し)。
@@ -1277,6 +1282,14 @@ final class PlayerViewController: UIViewController, PlaybackScreen {
         // 「次に観る」の欄の中身を取りに行く (再生と並行して行い、
         // 取れた時点で欄を出す)。
         loadUpNextIfNeeded()
+        // シリーズ予約の条件の有無を確かめ、ボタンの出し分けに
+        // 反映する (端末内モードではボタンを出さないため確かめない)。
+        if !isOfflineMode {
+            Task { [weak self] in
+                guard let self else { return }
+                await self.refreshSeriesCondition()
+            }
+        }
         // コメントの重ね物に再生位置の読み取り口を渡し、見張りを始める。
         // 過去ログコメントの取得は再生と並行して行う (取れた時点で流れ始める)。
         commentOverlay.positionProvider = { [weak self] in self?.currentPosition() ?? 0 }
@@ -7774,11 +7787,84 @@ final class PlayerViewController: UIViewController, PlaybackScreen {
             case .created(let keyword):
                 self.showPlayerNotice(
                     "シリーズ予約を作成しました。以後の「\(keyword)」は自動で予約されます。")
+                // 作成の結果に合わせて条件の有無を取り直し、
+                // ボタンの出し分けに反映する。
+                await self.refreshSeriesCondition()
             case .duplicate:
                 self.showPlayerNotice("このシリーズの自動予約はすでに作成されています。")
+                await self.refreshSeriesCondition()
             case .failed(let error):
                 self.showPlayerNotice(Self.noticeMessage(
                     from: error, fallback: "シリーズ予約を作成できませんでした。"))
+            }
+        }
+    }
+
+    /// シリーズ予約のボタンの出し分け。条件が特定できている間は
+    /// 「シリーズ予約を削除」にし、押したときの動きも削除に切り替える。
+    private func updateSeriesReserveButton() {
+        seriesReserveButton.removeTarget(self, action: nil, for: .touchUpInside)
+        if seriesCondition != nil {
+            seriesReserveButton.setTitle("シリーズ予約を削除", for: .normal)
+            seriesReserveButton.addTarget(
+                self, action: #selector(deleteSeriesReservation), for: .touchUpInside)
+        } else {
+            seriesReserveButton.setTitle("シリーズ予約", for: .normal)
+            seriesReserveButton.addTarget(
+                self, action: #selector(createSeriesReservation), for: .touchUpInside)
+        }
+        actionButtonStack.setNeedsLayout()
+    }
+
+    /// この番組のシリーズ予約の条件を取り直し、ボタンの出し分けに
+    /// 反映する。特定できなかった場合 (取得の失敗・一致なし・
+    /// 複数一致) は、条件が無いものとして「シリーズ予約」の表示に倒す。
+    private func refreshSeriesCondition() async {
+        seriesCondition = await ReservationConditions.findCreatingCondition(
+            title: program.title, seriesTitle: program.series_title,
+            networkID: program.network_id, serviceID: program.service_id,
+            transportStreamID: program.channel?.transport_stream_id)
+        updateSeriesReserveButton()
+    }
+
+    /// シリーズ予約 (キーワード自動予約の条件) を消す。確認を挟んで
+    /// から条件を削除する。条件を消しても、その条件で作られた
+    /// 録画予約はそのまま残る (サーバー側の仕様)。
+    @objc private func deleteSeriesReservation() {
+        guard let condition = seriesCondition,
+              !isDeletingSeries, !isCreatingSeries else { return }
+        let search = condition.program_search_condition
+        let keywordText = search.keyword.isEmpty
+            ? "キーワード指定なし" : "「\(search.keyword)」"
+        let hasChannel = !(search.service_ranges?.isEmpty ?? true)
+        let channelText = hasChannel
+            ? (program.channel?.name ?? "このチャンネル") : "全チャンネル"
+        let alert = UIAlertController(
+            title: "シリーズ予約を削除しますか？",
+            message: "キーワード自動予約（\(keywordText)・\(channelText)）の条件を削除します。\nすでに作成された録画予約はそのまま残ります。",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+        alert.addAction(UIAlertAction(title: "削除する", style: .destructive) { [weak self] _ in
+            self?.performSeriesDelete(condition: condition)
+        })
+        present(alert, animated: true)
+    }
+
+    private func performSeriesDelete(condition: ReservationCondition) {
+        guard !isDeletingSeries else { return }
+        isDeletingSeries = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isDeletingSeries = false }
+            do {
+                try await APIClient.shared.deleteReservationCondition(id: condition.id)
+                self.seriesCondition = nil
+                self.updateSeriesReserveButton()
+                self.showPlayerNotice(
+                    "シリーズ予約を削除しました。すでに作成された録画予約はそのまま残ります。")
+            } catch {
+                self.showPlayerNotice(Self.noticeMessage(
+                    from: error, fallback: "シリーズ予約を削除できませんでした。"))
             }
         }
     }
