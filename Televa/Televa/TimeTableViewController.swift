@@ -182,6 +182,10 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
     /// 同時使用数がこの総数以上になった区間だけを「満杯」として色を付ける。
     /// 総数が分からない (応答に無い・null) ときは満杯の色付けをしない。
     private var tunerTotalCount: Int?
+    /// 直近の番組表の応答に、予約の要約が付いていたか (土台が EDCB の
+    /// ときだけ付く)。要約が付かない土台では、予約の変更を手元の
+    /// データへは反映せず、従来どおり取り直しに任せる。
+    private var timetableHasReservationSummaries = false
     private var isLoading = false
 
     // MARK: 表示位置の保存と復元 (拡張版だけ)
@@ -778,6 +782,12 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
                         ? SyncedSettingsStore.shared.current.pinnedChannelIDs : nil)
                 self.loadedBaseURLString = baseURLAtStart
                 self.channels = response.channels
+                self.timetableHasReservationSummaries = response.channels.contains { entry in
+                    entry.programs.contains { $0.reservation != nil }
+                        || (entry.subchannels?.contains {
+                            $0.programs.contains { $0.reservation != nil }
+                        } ?? false)
+                }
                 self.dateRange = response.date_range
                 // チューナーの使用帯は、番組表の表示設定の専用スイッチが
                 // オンのときだけ受け取る (トグルの対象からは外した)。
@@ -1076,18 +1086,123 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
     }
 
     /// 番組の詳細を開く (格子の枠と検索の結果で共通)。詳細で予約が
-    /// 変わったら、戻ってきたときに番組表を取り直して色分けへ
-    /// 反映する。
+    /// 変わったら、その場で手元の番組データへ反映して枠を描き直す
+    /// (番組表の取り直しはしない)。
     private func openProgramDetail(program: TimeTableProgram, channel: ChannelInfo) {
         let detail = ReservationDetailViewController(
             program: program, channel: channel, reservationSummary: program.reservation)
-        detail.onChanged = { [weak self] in
-            self?.load(scrollToNowAfter: false)
+        detail.onChanged = { [weak self] change in
+            self?.applyReservationChange(change)
         }
         detail.onWatchRequested = { [weak self] channel in
             self?.handleWatchRequested(channel)
         }
         navigationController?.pushViewController(detail, animated: true)
+    }
+
+    // MARK: - 予約の変更の反映
+
+    /// 詳細での予約の変更を、手元の番組データへ反映する。
+    /// 追加・切り替え・削除は、変更後の状態がその場で分かるため、
+    /// 番組表を取り直さずに要約だけを書き換えて枠を描き直す。
+    /// 状態が特定できない変更 (シリーズ予約の作成など) は、
+    /// 従来どおり番組表の取り直しに任せる。
+    private func applyReservationChange(_ change: ReservationChange) {
+        switch change {
+        case .updated(let reservation):
+            let summary = Self.reservationSummary(from: reservation)
+            // 要約が付かない土台では、手元に要約を持たない作りのままにし、
+            // 取り直しに任せる (取り直しても要約は付かないため、見た目は
+            // 従来どおり変わらない)。
+            guard timetableHasReservationSummaries
+                    || currentReservationSummary(programID: reservation.program.id) != nil
+            else {
+                load(scrollToNowAfter: false)
+                return
+            }
+            if updateReservationSummaries({ program in
+                program.id == reservation.program.id ? summary : program.reservation
+            }) {
+                buildGrid()
+            }
+        case .removed(let programID):
+            // 要約が付いていない番組では、書き換えるものが無い
+            // (updateReservationSummaries が変わなしを返す)。
+            if updateReservationSummaries({ program in
+                program.id == programID ? nil : program.reservation
+            }) {
+                buildGrid()
+            }
+        case .needsReload:
+            load(scrollToNowAfter: false)
+        }
+    }
+
+    /// 予約本体から、番組表の枠に付ける要約を作る。状態の対応は、
+    /// サーバーの番組表が付ける要約と同じ (録画中 → Recording、
+    /// 無効 → Disabled、それ以外 → Reserved)。
+    private static func reservationSummary(
+        from reservation: Reservation
+    ) -> TimeTableProgramReservation {
+        let status: String
+        if reservation.is_recording_in_progress {
+            status = "Recording"
+        } else if !reservation.record_settings.is_enabled {
+            status = "Disabled"
+        } else {
+            status = "Reserved"
+        }
+        return TimeTableProgramReservation(
+            id: reservation.id, status: status,
+            recording_availability: reservation.recording_availability)
+    }
+
+    /// 手元の番組データにある、指定した番組の予約の要約。
+    /// 番組が無い場合と、要約が付いていない場合はどちらも nil。
+    private func currentReservationSummary(programID: String) -> TimeTableProgramReservation? {
+        for entry in channels {
+            if let program = entry.programs.first(where: { $0.id == programID }) {
+                return program.reservation
+            }
+            for subchannel in entry.subchannels ?? [] {
+                if let program = subchannel.programs.first(where: { $0.id == programID }) {
+                    return program.reservation
+                }
+            }
+        }
+        return nil
+    }
+
+    /// 手元の番組データの予約の要約を、決め方に沿って書き換える。
+    /// 実際に変わった番組があったときだけ true を返す。
+    private func updateReservationSummaries(
+        _ resolve: (TimeTableProgram) -> TimeTableProgramReservation?
+    ) -> Bool {
+        var changed = false
+        func mapPrograms(_ programs: [TimeTableProgram]) -> [TimeTableProgram] {
+            programs.map { program in
+                let summary = resolve(program)
+                if summary != program.reservation {
+                    changed = true
+                    return program.withReservation(summary)
+                }
+                return program
+            }
+        }
+        let newChannels = channels.map { entry in
+            TimeTableChannelEntry(
+                channel: entry.channel,
+                programs: mapPrograms(entry.programs),
+                subchannels: entry.subchannels?.map { subchannel in
+                    TimeTableSubchannel(
+                        channel: subchannel.channel,
+                        programs: mapPrograms(subchannel.programs))
+                })
+        }
+        if changed {
+            channels = newChannels
+        }
+        return changed
     }
 
     /// 検索の入り口が押されたら、読み込んだ範囲 (表示中の種別・

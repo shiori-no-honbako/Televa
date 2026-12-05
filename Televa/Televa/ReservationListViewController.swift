@@ -593,7 +593,7 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
         tableView.deselectRow(at: indexPath, animated: true)
         let reservation = reservations[indexPath.row]
         let detail = ReservationDetailViewController(reservation: reservation)
-        detail.onChanged = { [weak self] in self?.load() }
+        detail.onChanged = { [weak self] _ in self?.load() }
         // 放送中の番組の詳細で「視聴」が押されたら、同じナビゲーションへ
         // 再生画面を積む (戻ると詳細に戻る)。
         detail.onWatchRequested = { [weak self] channel in

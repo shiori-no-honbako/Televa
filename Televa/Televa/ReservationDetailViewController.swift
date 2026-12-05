@@ -29,6 +29,17 @@ enum ReservationStatusDisplay {
     }
 }
 
+/// 予約の変更の内容。詳細画面から、開いた側 (番組表・予約一覧) へ知らせる。
+enum ReservationChange {
+    /// 追加・有効/無効の切り替えが済んだあと (変更後の予約本体)。
+    case updated(Reservation)
+    /// 削除が済んだあと (対象の番組の ID)。
+    case removed(programID: String)
+    /// 変更後の状態が手元では特定できないため、開いた側での取り直しが要る
+    /// (追加した予約が特定できなかった場合と、シリーズ予約の作成)。
+    case needsReload
+}
+
 /// 番組の詳細画面。番組表で番組を押したときと、予約一覧で予約を押したときの
 /// 両方から開く (Web 版の予約詳細の引き出しにあたる画面)。
 /// 中身は Web 版の番組情報の並び: 題名 → 局と時刻 → 説明 → ジャンル →
@@ -37,8 +48,9 @@ enum ReservationStatusDisplay {
 /// 「予約を削除」を出す。録画設定そのものの編集はこの画面では行わない。
 final class ReservationDetailViewController: UIViewController {
 
-    /// 追加・切り替え・削除が成功したときに、開いた側 (番組表・予約一覧) へ知らせる。
-    var onChanged: (() -> Void)?
+    /// 追加・切り替え・削除が成功したときに、変更の内容を開いた側
+    /// (番組表・予約一覧) へ知らせる。
+    var onChanged: ((ReservationChange) -> Void)?
     /// 「視聴」が押されたときに、開いた側へ生放送の再生画面への
     /// 移り方を委ねる (番組表から開いた場合は番組表を閉じる必要があるため)。
     /// 未設定の場合は、この画面が属するナビゲーションへそのまま積む。
@@ -765,21 +777,22 @@ final class ReservationDetailViewController: UIViewController {
                 try await APIClient.shared.addReservation(
                     programID: self.program.id, recordSettings: settings)
                 // 追加できた予約の本体を取り直して、状態表示に切り替える。
-                var found = false
+                var created: Reservation?
                 if let list = try? await APIClient.shared.fetchReservations(),
-                   let created = list.reservations.first(where: { $0.program.id == self.program.id }) {
-                    self.reservation = created
-                    self.reservationID = created.id
-                    found = true
+                   let found = list.reservations.first(where: { $0.program.id == self.program.id }) {
+                    self.reservation = found
+                    self.reservationID = found.id
+                    created = found
                 }
                 self.isWorking = false
-                self.onChanged?()
-                if found {
+                if let created {
+                    self.onChanged?(.updated(created))
                     self.rebuildContent()
                     self.showAlert(title: "録画予約を追加しました", message: self.program.title)
                 } else {
                     // 追加はできたが取り直せなかった場合は、一覧側の
                     // 再読み込みに任せて画面を戻す。
+                    self.onChanged?(.needsReload)
                     self.navigationController?.popViewController(animated: true)
                 }
             } catch {
@@ -832,6 +845,9 @@ final class ReservationDetailViewController: UIViewController {
             self.rebuildContent()
             switch result {
             case .created(let keyword):
+                // 条件に合う番組へ予約が付くため、開いた側には
+                // 取り直しを頼む (どの番組に付くかは手元では分からない)。
+                self.onChanged?(.needsReload)
                 self.showAlert(
                     title: "シリーズ予約を作成しました",
                     message: "以後の「\(keyword)」は自動で予約されます。")
@@ -869,7 +885,7 @@ final class ReservationDetailViewController: UIViewController {
                     id: reservation.id, recordSettings: settings)
                 self.reservation = updated
                 self.isWorking = false
-                self.onChanged?()
+                self.onChanged?(.updated(updated))
                 self.rebuildContent()
             } catch {
                 self.isWorking = false
@@ -912,7 +928,7 @@ final class ReservationDetailViewController: UIViewController {
             do {
                 try await APIClient.shared.deleteReservation(id: reservation.id)
                 self.isWorking = false
-                self.onChanged?()
+                self.onChanged?(.removed(programID: self.program.id))
                 self.navigationController?.popViewController(animated: true)
             } catch {
                 self.isWorking = false
