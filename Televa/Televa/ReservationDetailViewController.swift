@@ -99,6 +99,11 @@ final class ReservationDetailViewController: UIViewController {
     private var seriesButton: RippleButton?
     /// シリーズ予約の作成中フラグ (二重実行の防止)。
     private var isCreatingSeries = false
+    /// この番組のシリーズ予約の条件 (特定できた場合だけ持つ)。
+    /// ある間は下のボタンを「シリーズ予約を削除」に出し分ける。
+    private var seriesCondition: ReservationCondition?
+    /// シリーズ予約の削除中フラグ (二重実行の防止)。
+    private var isDeletingSeries = false
 
     /// 予約一覧から開く場合。
     init(reservation: Reservation) {
@@ -262,6 +267,10 @@ final class ReservationDetailViewController: UIViewController {
             guard let self else { return }
             async let backend = APIClient.shared.fetchServerBackendResult()
             async let channels = APIClient.shared.fetchChannels()
+            async let creatingCondition = ReservationConditions.findCreatingCondition(
+                title: self.program.title, seriesTitle: nil,
+                networkID: self.program.network_id, serviceID: self.program.service_id,
+                transportStreamID: self.channel.transport_stream_id)
             if let reservationID = self.reservationID, self.reservation == nil {
                 if let fetched = try? await APIClient.shared.fetchReservation(id: reservationID) {
                     self.reservation = fetched
@@ -283,6 +292,10 @@ final class ReservationDetailViewController: UIViewController {
                     .flatMap { $0.channels }
                     .first { $0.id == self.program.channel_id }
             }
+            // シリーズ予約の条件の有無も、ボタンの出し分けのため
+            // ここで合わせて持っておく (特定できなければ無いものとして
+            // 「シリーズ予約」の表示に倒す)。
+            self.seriesCondition = await creatingCondition
             self.rebuildContent()
         }
     }
@@ -643,11 +656,16 @@ final class ReservationDetailViewController: UIViewController {
         // 以後は自動で予約される。拡張オプションのトグルからは
         // 外し、「予約を追加」と同じ条件 (土台が EDCB のときだけ
         // 押せる) に寄せた。
+        // この番組の条件が既にある場合は「シリーズ予約を削除」に
+        // 出し分け、その場で条件を消せるようにする。
+        let hasSeriesCondition = seriesCondition != nil
         let seriesActionButton = makeActionButton(
-            title: "シリーズ予約", systemImage: "calendar.badge.plus",
-            action: #selector(seriesTapped))
+            title: hasSeriesCondition ? "シリーズ予約を削除" : "シリーズ予約",
+            systemImage: hasSeriesCondition ? "calendar.badge.minus" : "calendar.badge.plus",
+            action: hasSeriesCondition ? #selector(seriesDeleteTapped) : #selector(seriesTapped))
         // 土台が EDCB でない間は押せない (Web 版と同じ)。
-        seriesActionButton.isEnabled = backendIsEDCB == true && !isWorking && !isCreatingSeries
+        seriesActionButton.isEnabled = backendIsEDCB == true && !isWorking
+            && !isCreatingSeries && !isDeletingSeries
         seriesActionButton.alpha = seriesActionButton.isEnabled ? 1 : 0.5
         seriesButton = seriesActionButton
         actionsStack.addArrangedSubview(seriesActionButton)
@@ -932,6 +950,7 @@ final class ReservationDetailViewController: UIViewController {
                 recordSettings: recordSettings)
             self.isCreatingSeries = false
             self.rebuildContent()
+            var needsConditionRefresh = false
             switch result {
             case .created(let keyword):
                 // 条件に合う番組へ予約が付くため、開いた側には
@@ -940,14 +959,75 @@ final class ReservationDetailViewController: UIViewController {
                 self.showAlert(
                     title: "シリーズ予約を作成しました",
                     message: "以後の「\(keyword)」は自動で予約されます。")
+                needsConditionRefresh = true
             case .duplicate:
                 self.showAlert(
                     title: "すでに作成されています",
                     message: "このシリーズの自動予約はすでに作成されています。")
+                needsConditionRefresh = true
             case .failed(let error):
                 self.showAlert(
                     title: "シリーズ予約を作成できませんでした",
                     message: Self.message(from: error, fallback: "キーワード自動予約条件の追加に失敗しました。"))
+            }
+            if needsConditionRefresh {
+                // 作成の結果に合わせて条件の有無を取り直し、
+                // ボタンの出し分けに反映する (条件があれば
+                // 「シリーズ予約を削除」になる)。
+                await self.refreshSeriesCondition()
+                self.rebuildContent()
+            }
+        }
+    }
+
+    /// この番組のシリーズ予約の条件を取り直し、ボタンの出し分けに
+    /// 反映できるよう持っておく。特定できなかった場合 (取得の失敗・
+    /// 一致なし・複数一致) は、条件が無いものとして
+    /// 「シリーズ予約」の表示に倒す。
+    private func refreshSeriesCondition() async {
+        seriesCondition = await ReservationConditions.findCreatingCondition(
+            title: program.title, seriesTitle: nil,
+            networkID: program.network_id, serviceID: program.service_id,
+            transportStreamID: channel.transport_stream_id)
+    }
+
+    /// 「シリーズ予約を削除」が押されたら、確認を挟んでから
+    /// この番組の条件を削除する。条件を消しても、その条件で
+    /// 作られた予約は残る (サーバー側の仕様)。
+    @objc private func seriesDeleteTapped() {
+        guard let condition = seriesCondition,
+              !isDeletingSeries, !isCreatingSeries, !isWorking else { return }
+        let alert = UIAlertController(
+            title: "シリーズ予約を削除しますか？",
+            message: "キーワード自動予約（\(conditionLabel(condition))）の条件を削除します。\nすでに作成された録画予約はそのまま残ります。",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
+        alert.addAction(UIAlertAction(title: "削除する", style: .destructive) { [weak self] _ in
+            self?.performSeriesDelete(condition: condition)
+        })
+        present(alert, animated: true)
+    }
+
+    private func performSeriesDelete(condition: ReservationCondition) {
+        guard !isDeletingSeries else { return }
+        isDeletingSeries = true
+        rebuildContent()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await APIClient.shared.deleteReservationCondition(id: condition.id)
+                self.isDeletingSeries = false
+                self.seriesCondition = nil
+                self.rebuildContent()
+                self.showAlert(
+                    title: "シリーズ予約を削除しました",
+                    message: "キーワード自動予約（\(self.conditionLabel(condition))）を削除しました。すでに作成された録画予約はそのまま残ります。")
+            } catch {
+                self.isDeletingSeries = false
+                self.rebuildContent()
+                self.showAlert(
+                    title: "自動予約の条件を削除できませんでした",
+                    message: Self.message(from: error, fallback: "キーワード自動予約条件の削除に失敗しました。"))
             }
         }
     }
