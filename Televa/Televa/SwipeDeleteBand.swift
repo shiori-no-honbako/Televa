@@ -248,6 +248,14 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         reset(animated: false)
         guard canDelete(target.index) else { return }
         let cell = target.cell
+        // 帯の範囲を読む前に、セルのレイアウトを確定させる。
+        // スクロールで画面に入った直後のセルはレイアウトがまだ
+        // 終わっておらず、中身 (カード) の frame が未確定の値
+        // (上の余白が付く前の位置や、セル全体の高さ) になっている
+        // ことがある。その値で帯を作ると、帯がカードの上下に
+        // はみ出して出る (予約一覧の実機で確認)。カードの上に
+        // 常時余白があるセルほど差が目立つため、読む前に確定させる。
+        cell.layoutIfNeeded()
         // 帯の範囲は、中身をずらす前にここで一度だけ読み取る。
         // 以後は Active の控えを使う (ずらした後の frame は
         // 外接矩形になり、位置の計算がずれていくため)。
