@@ -708,7 +708,7 @@ struct ProgramGenre: Codable {
 }
 
 /// 番組表の各番組に付く予約情報 (バックエンドが EDCB のときだけ付く)。
-struct TimeTableProgramReservation: Codable {
+struct TimeTableProgramReservation: Codable, Equatable {
     let id: Int
     /// "Reserved" (予約済み) / "Recording" (録画中) / "Disabled" (無効)。
     let status: String
@@ -749,6 +749,25 @@ struct TimeTableProgram: Codable {
     var startDate: Date? { DateParser.parse(start_time) }
     var endDate: Date? { DateParser.parse(end_time) }
 
+    /// 予約の要約だけを差し替えた写し。番組表が、予約の変更を
+    /// 取り直しなしに手元のデータへ反映するために使う。
+    func withReservation(_ reservation: TimeTableProgramReservation?) -> TimeTableProgram {
+        TimeTableProgram(
+            id: id, channel_id: channel_id, title: title,
+            description: description, start_time: start_time,
+            end_time: end_time, duration: duration, genres: genres,
+            reservation: reservation, detail: detail,
+            video_codec: video_codec, video_resolution: video_resolution,
+            primary_audio_type: primary_audio_type,
+            primary_audio_language: primary_audio_language,
+            primary_audio_sampling_rate: primary_audio_sampling_rate,
+            secondary_audio_type: secondary_audio_type,
+            secondary_audio_language: secondary_audio_language,
+            secondary_audio_sampling_rate: secondary_audio_sampling_rate,
+            is_free: is_free, network_id: network_id,
+            service_id: service_id, event_id: event_id)
+    }
+
     /// ジャンル大分類 (先頭のジャンル)。色分けの元。
     var genreMajor: String? { genres?.first?.major }
 
@@ -773,6 +792,12 @@ struct TimeTableSubchannel: Codable {
         // 1番組の形違いで列全体を落とさないよう、読めなかった番組だけ飛ばす。
         programs = try container.decodeLossyArray(TimeTableProgram.self, forKey: .programs)
     }
+
+    /// 予約の要約の書き換えなどで、デコード以外で組み立て直すための初期化。
+    init(channel: ChannelInfo, programs: [TimeTableProgram]) {
+        self.channel = channel
+        self.programs = programs
+    }
 }
 
 /// 番組表のチャンネル1列分。
@@ -791,6 +816,14 @@ struct TimeTableChannelEntry: Codable {
         programs = try container.decodeLossyArray(TimeTableProgram.self, forKey: .programs)
         subchannels = try container.decodeLossyArray(
             TimeTableSubchannel.self, forKey: .subchannels)
+    }
+
+    /// 予約の要約の書き換えなどで、デコード以外で組み立て直すための初期化。
+    init(channel: ChannelInfo, programs: [TimeTableProgram],
+         subchannels: [TimeTableSubchannel]?) {
+        self.channel = channel
+        self.programs = programs
+        self.subchannels = subchannels
     }
 }
 
