@@ -95,23 +95,11 @@ enum ReservationConditions {
             networkID: networkID, serviceID: serviceID,
             transportStreamID: transportStreamID)
         if let existing = try? await APIClient.shared.fetchReservationConditions() {
-            let newRange = condition.service_ranges?.first
             let isDuplicate = existing.reservation_conditions.contains { existingCondition in
-                let existingSearch = existingCondition.program_search_condition
-                // 無効化された条件は自動予約されないため、重複とはしない
-                // (無効な同名条件が残っていても新しく作れるようにする)。
-                guard existingSearch.is_enabled else { return false }
-                guard existingSearch.keyword == condition.keyword else { return false }
-                let existingRange = existingSearch.service_ranges?.first
-                switch (existingRange, newRange) {
-                case (nil, nil):
-                    return true
-                case let (existingRange?, newRange?):
-                    return existingRange.network_id == newRange.network_id
-                        && existingRange.service_id == newRange.service_id
-                default:
-                    return false
-                }
+                matches(
+                    search: existingCondition.program_search_condition,
+                    keyword: condition.keyword,
+                    serviceRange: condition.service_ranges?.first)
             }
             if isDuplicate {
                 return .duplicate
@@ -124,5 +112,54 @@ enum ReservationConditions {
         } catch {
             return .failed(error)
         }
+    }
+
+    /// 既存の条件が、キーワードとチャンネルの組み合わせとして
+    /// 対象の検索条件と一致するかどうか。作成時の重複の判定と、
+    /// 予約を作った条件の特定とで、同じ物差しを使うために切り出した。
+    /// 無効化された条件は自動予約されないため、一致とはしない
+    /// (無効な同名条件が残っていても新しく作れるようにするため)。
+    /// チャンネルは先頭の指定同士をネットワーク ID とサービス ID で
+    /// 比べ、どちらも指定なしの場合も一致として扱う。
+    private static func matches(
+        search: ProgramSearchCondition, keyword: String,
+        serviceRange: ProgramSearchServiceRange?
+    ) -> Bool {
+        guard search.is_enabled else { return false }
+        guard search.keyword == keyword else { return false }
+        let existingRange = search.service_ranges?.first
+        switch (existingRange, serviceRange) {
+        case (nil, nil):
+            return true
+        case let (existingRange?, serviceRange?):
+            return existingRange.network_id == serviceRange.network_id
+                && existingRange.service_id == serviceRange.service_id
+        default:
+            return false
+        }
+    }
+
+    /// その番組の予約を作ったキーワード自動予約の条件を特定する。
+    /// 作成時と同じ組み立てで検索条件を作り、重複の判定と同じ考え方で
+    /// 条件の一覧と照合する。ちょうど1件だけ一致したときだけその条件を
+    /// 返し、一覧の取得に失敗した場合・一致が無い場合・複数ある場合は
+    /// 特定できないものとして nil を返す。
+    static func findCreatingCondition(
+        title: String, seriesTitle: String?,
+        networkID: Int?, serviceID: Int?, transportStreamID: Int?
+    ) async -> ReservationCondition? {
+        guard let response = try? await APIClient.shared.fetchReservationConditions()
+        else { return nil }
+        let target = buildSeriesSearchCondition(
+            title: title, seriesTitle: seriesTitle,
+            networkID: networkID, serviceID: serviceID,
+            transportStreamID: transportStreamID)
+        let found = response.reservation_conditions.filter {
+            matches(
+                search: $0.program_search_condition,
+                keyword: target.keyword,
+                serviceRange: target.service_ranges?.first)
+        }
+        return found.count == 1 ? found[0] : nil
     }
 }
