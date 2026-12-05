@@ -987,8 +987,35 @@ final class ReservationDetailViewController: UIViewController {
 
     @objc private func deleteTapped() {
         guard let reservation, !isWorking else { return }
+        guard reservation.isKeywordAutoReservation else {
+            showDeleteConfirmation(reservation: reservation, condition: nil)
+            return
+        }
+        // キーワード自動予約で作られた予約は、作った条件が特定できれば
+        // 条件も一緒に消せるようにする。条件の一覧を取って特定する間は
+        // 操作を受け付けない (取得に失敗した場合は特定できなかった
+        // ものとして、従来の確認に倒す)。
+        isWorking = true
+        let source = program
+        let channelInfo = channel
+        Task { [weak self] in
+            guard let self else { return }
+            let condition = await ReservationConditions.findCreatingCondition(
+                title: source.title, seriesTitle: nil,
+                networkID: source.network_id, serviceID: source.service_id,
+                transportStreamID: channelInfo.transport_stream_id)
+            self.isWorking = false
+            self.showDeleteConfirmation(reservation: reservation, condition: condition)
+        }
+    }
+
+    /// 削除の確認を出す。キーワード自動予約で作られた予約で、作った
+    /// 条件が特定できた場合は「条件も一緒に削除」の選択肢を足す。
+    /// 特定できなかった場合は、従来の注意書きのままにする。
+    private func showDeleteConfirmation(
+        reservation: Reservation, condition: ReservationCondition?
+    ) {
         let isRecording = reservation.is_recording_in_progress
-        let isKeywordAuto = reservation.comment.contains("EPG自動予約")
         var message = program.title + "\n"
             + TimeFormat.recordingTimeText(
                 start: program.startDate, end: program.endDate, durationSeconds: program.duration)
@@ -998,7 +1025,9 @@ final class ReservationDetailViewController: UIViewController {
         } else {
             message += "録画予約を削除すると、番組開始時刻までに再度予約を追加しない限り、この番組は録画されません。"
         }
-        if isKeywordAuto {
+        if let condition {
+            message += "\n\nこの予約はキーワード自動予約（\(conditionLabel(condition))）で追加されました。「条件も一緒に削除」を選ぶと、この条件による自動予約も止まります。"
+        } else if reservation.isKeywordAutoReservation {
             message += "\n\nこの予約はキーワード自動予約で追加されました。削除してもすぐに再追加される可能性があります。録画が不要な場合は削除ではなく「無効」にすることをおすすめします。"
         }
         let alert = UIAlertController(
@@ -1007,7 +1036,23 @@ final class ReservationDetailViewController: UIViewController {
         alert.addAction(UIAlertAction(title: "予約を削除", style: .destructive) { [weak self] _ in
             self?.performDelete(reservation: reservation)
         })
+        if let condition {
+            alert.addAction(UIAlertAction(title: "条件も一緒に削除", style: .destructive) { [weak self] _ in
+                self?.performDeleteWithCondition(reservation: reservation, condition: condition)
+            })
+        }
         present(alert, animated: true)
+    }
+
+    /// 条件の表示名 (キーワードとチャンネル名)。確認の文に使う。
+    /// チャンネル指定のある条件は、この予約のチャンネルと一致している
+    /// ことが特定の条件なので、この画面のチャンネル名をそのまま使う。
+    private func conditionLabel(_ condition: ReservationCondition) -> String {
+        let search = condition.program_search_condition
+        let keywordText = search.keyword.isEmpty
+            ? "キーワード指定なし" : "「\(search.keyword)」"
+        let hasChannel = !(search.service_ranges?.isEmpty ?? true)
+        return "\(keywordText)・\(hasChannel ? channel.name : "全チャンネル")"
     }
 
     private func performDelete(reservation: Reservation) {
@@ -1024,6 +1069,43 @@ final class ReservationDetailViewController: UIViewController {
                 self.showAlert(title: "録画予約を削除できませんでした",
                                message: Self.message(from: error, fallback: "録画予約の削除に失敗しました。"))
             }
+        }
+    }
+
+    /// 条件と予約を続けて削除する。再作成が起きないよう、条件を先に消す
+    /// (予約を先に消すと、条件が残っている間に番組表が更新されて、
+    /// 予約が作り直される可能性があるため)。
+    /// 片方だけ失敗した場合は、済んだ分と失敗した分が分かるように伝える。
+    private func performDeleteWithCondition(
+        reservation: Reservation, condition: ReservationCondition
+    ) {
+        isWorking = true
+        let label = conditionLabel(condition)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await APIClient.shared.deleteReservationCondition(id: condition.id)
+            } catch {
+                self.isWorking = false
+                self.showAlert(
+                    title: "自動予約の条件を削除できませんでした",
+                    message: Self.message(from: error, fallback: "キーワード自動予約条件の削除に失敗しました。")
+                        + "\n録画予約は削除していません。")
+                return
+            }
+            do {
+                try await APIClient.shared.deleteReservation(id: reservation.id)
+            } catch {
+                self.isWorking = false
+                self.showAlert(
+                    title: "録画予約を削除できませんでした",
+                    message: "自動予約の条件（\(label)）は削除しましたが、録画予約の削除に失敗しました。\n"
+                        + Self.message(from: error, fallback: "録画予約の削除に失敗しました。"))
+                return
+            }
+            self.isWorking = false
+            self.onChanged?(.removed(programID: self.program.id))
+            self.navigationController?.popViewController(animated: true)
         }
     }
 
