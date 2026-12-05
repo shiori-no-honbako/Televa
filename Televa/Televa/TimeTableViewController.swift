@@ -550,6 +550,11 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
         let current = SettingsStore.shared.baseURL?.absoluteString
         if channels.isEmpty || current != loadedBaseURLString {
             loadInitial()
+        } else if hasCompletedInitialLoad, timetableHasReservationSummaries, !isLoading {
+            // 予約の状態は、他の画面 (予約一覧など) や他の端末・Web 版でも
+            // 変わる。戻ってきたときは番組表そのものは取り直さず、
+            // 予約の要約だけを予約一覧から取り直して反映する。
+            refreshReservationSummaries()
         }
         // 表に出ていない間に起きた再読み込みの失敗は、戻ったときに知らせる。
         if pendingReloadFailureNotice {
@@ -1114,9 +1119,9 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             // 要約が付かない土台では、手元に要約を持たない作りのままにし、
             // 取り直しに任せる (取り直しても要約は付かないため、見た目は
             // 従来どおり変わらない)。
-            guard timetableHasReservationSummaries
-                    || currentReservationSummary(programID: reservation.program.id) != nil
-            else {
+            let canApplyLocally = timetableHasReservationSummaries
+                || currentReservationSummary(programID: reservation.program.id) != nil
+            guard canApplyLocally else {
                 load(scrollToNowAfter: false)
                 return
             }
@@ -1203,6 +1208,42 @@ final class TimeTableViewController: UIViewController, UIScrollViewDelegate {
             channels = newChannels
         }
         return changed
+    }
+
+    /// 予約の要約だけを、予約一覧から取り直して手元の番組データへ
+    /// 反映する。番組表そのものの取り直しはしないため、通信は
+    /// 予約一覧の取得だけ。失敗したときは今の表示のままにする
+    /// (裏での取り直しのため、知らせは出さない)。
+    /// あわせて、録画中への移行など、時間の経過で変わる状態も
+    /// ここで新しくなる。
+    private func refreshReservationSummaries() {
+        Task { [weak self] in
+            guard let self else { return }
+            guard let response = try? await APIClient.shared.fetchReservations() else { return }
+            // 取得の間に番組表の読み直しが始まっていたら、そちらに任せる。
+            guard !self.isLoading, self.timetableHasReservationSummaries else { return }
+            var byProgramID: [String: TimeTableProgramReservation] = [:]
+            for reservation in response.reservations
+            where byProgramID[reservation.program.id] == nil {
+                byProgramID[reservation.program.id] = Self.reservationSummary(from: reservation)
+            }
+            let now = Date()
+            let changed = self.updateReservationSummaries { program in
+                if let summary = byProgramID[program.id] {
+                    return summary
+                }
+                // 予約一覧に無い番組は、終わっていない番組だけ要約を外す。
+                // 終わった番組の予約は録画の完了などで一覧から消えるが、
+                // サーバーの番組表が付けた要約はそのまま残す。
+                if let end = program.endDate, end <= now {
+                    return program.reservation
+                }
+                return nil
+            }
+            if changed {
+                self.buildGrid()
+            }
+        }
     }
 
     /// 検索の入り口が押されたら、読み込んだ範囲 (表示中の種別・
