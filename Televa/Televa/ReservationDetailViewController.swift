@@ -778,17 +778,23 @@ final class ReservationDetailViewController: UIViewController {
                     programID: self.program.id, recordSettings: settings)
                 // 追加できた予約の本体を取り直して、状態表示に切り替える。
                 var created: Reservation?
-                if let list = try? await APIClient.shared.fetchReservations(),
-                   let found = list.reservations.first(where: { $0.program.id == self.program.id }) {
-                    self.reservation = found
-                    self.reservationID = found.id
-                    created = found
+                var fetchedReservations: [Reservation] = []
+                if let list = try? await APIClient.shared.fetchReservations() {
+                    fetchedReservations = list.reservations
+                    if let found = list.reservations.first(where: { $0.program.id == self.program.id }) {
+                        self.reservation = found
+                        self.reservationID = found.id
+                        created = found
+                    }
                 }
                 self.isWorking = false
                 if let created {
                     self.onChanged?(.updated(created))
                     self.rebuildContent()
-                    self.showAlert(title: "録画予約を追加しました", message: self.program.title)
+                    self.showAlert(title: "録画予約を追加しました",
+                                   message: Self.addedMessage(
+                                       program: self.program, created: created,
+                                       reservations: fetchedReservations))
                 } else {
                     // 追加はできたが取り直せなかった場合は、一覧側の
                     // 再読み込みに任せて画面を戻す。
@@ -798,10 +804,93 @@ final class ReservationDetailViewController: UIViewController {
             } catch {
                 self.isWorking = false
                 self.rebuildContent()
+                // 追加が失敗し、サーバーから具体的な理由が返らなかった
+                // 場合だけ、他の予約と重なっていないかを手元で確かめ、
+                // 重なりがあれば相手を添える。具体的な理由がある失敗と
+                // 通信エラーなどは、従来の表示のままにする。
+                // (文が入った失敗は、追加の送信への応答からだけ生じる。
+                // 既定の設定の取得は別の失敗の形で返るため、ここでは
+                // 混ざらない。)
+                if let apiError = error as? APIError, case .message(let text) = apiError,
+                   text == Self.genericAddFailureMessage {
+                    let overlaps = await Self.fetchOverlaps(for: self.program)
+                    if !overlaps.isEmpty {
+                        self.showAlert(title: "録画予約を追加できませんでした",
+                                       message: text + "\n\n" + Self.overlapNote(overlaps))
+                        return
+                    }
+                }
                 self.showAlert(title: "録画予約を追加できませんでした",
-                               message: Self.message(from: error, fallback: "録画予約の追加に失敗しました。"))
+                               message: Self.message(from: error, fallback: Self.genericAddFailureMessage))
             }
         }
+    }
+
+    /// サーバーから具体的な理由が返らなかったときの追加失敗の文
+    /// (APIClient の予約追加の既定文と同じ文)。
+    private static let genericAddFailureMessage = "録画予約の追加に失敗しました。"
+
+    /// 追加成功のアラートの文。作られた予約が、他の予約との重なりに
+    /// よるチューナー不足で録画できない・一部しか録画できない状態なら、
+    /// その旨と、重なっている予約を添える。
+    private static func addedMessage(
+        program: TimeTableProgram, created: Reservation, reservations: [Reservation]
+    ) -> String {
+        var message = program.title
+        switch created.recording_availability {
+        case "Unavailable":
+            message += "\n\nただし、チューナー不足のため、このままでは録画できません。"
+        case "Partial":
+            message += "\n\nただし、チューナー不足のため、このままでは一部のみ録画されます。"
+        default:
+            return message
+        }
+        let overlaps = overlappingReservations(
+            for: program, in: reservations, excludingID: created.id)
+        if !overlaps.isEmpty {
+            message += "\n" + overlapNote(overlaps)
+        }
+        return message
+    }
+
+    /// 予約一覧を取り直して、対象の番組と時刻が重なる有効な予約を返す。
+    /// 一覧が取れなければ空を返す (呼び出し側は従来の表示に倒す)。
+    private static func fetchOverlaps(for program: TimeTableProgram) async -> [Reservation] {
+        guard let list = try? await APIClient.shared.fetchReservations() else { return [] }
+        return overlappingReservations(for: program, in: list.reservations, excludingID: nil)
+    }
+
+    /// 対象の番組と時刻が重なる予約を探す。無効な予約はチューナーを
+    /// 使わないため除き、開始時刻の早い順に並べる。
+    private static func overlappingReservations(
+        for program: TimeTableProgram, in reservations: [Reservation], excludingID: Int?
+    ) -> [Reservation] {
+        guard let start = program.startDate, let end = program.endDate else { return [] }
+        return reservations
+            .filter { reservation in
+                if let excludingID, reservation.id == excludingID { return false }
+                guard reservation.record_settings.is_enabled,
+                      let otherStart = reservation.program.startDate,
+                      let otherEnd = reservation.program.endDate else { return false }
+                return start < otherEnd && otherStart < end
+            }
+            .sorted { ($0.program.startDate ?? .distantFuture) < ($1.program.startDate ?? .distantFuture) }
+    }
+
+    /// 重なっている予約の一覧の文 (番組名・チャンネル・時刻)。
+    private static func overlapNote(_ overlaps: [Reservation]) -> String {
+        var lines = ["重なっている予約:"]
+        for reservation in overlaps {
+            let program = reservation.program
+            var line = "・\(program.title)（\(reservation.channel.name)）"
+            if let start = program.startDate, let end = program.endDate {
+                let startText = BroadcastTime.formatter(dateFormat: "M/d (E) H:mm").string(from: start)
+                let endText = BroadcastTime.formatter(dateFormat: "H:mm").string(from: end)
+                line += " " + TimeFormat.apply28HourClock("\(startText) ～ \(endText)")
+            }
+            lines.append(line)
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// 「シリーズ予約」が押されたら、この番組の名前から作った
