@@ -79,6 +79,11 @@ final class OfflineDownloadManager: NSObject {
     /// 別の接続先では使わない。
     private var resumeDataServers: [Int: String] = [:]
     private var didRestore = false
+    /// 取り直し (resumeConversionWatchIfNeeded) が進んでいる録画 ID。
+    /// 起動時の取り直し・取り消しの受け口・オフライン画面の
+    /// 3か所から呼ばれるため、同じ録画の取り直しが重ならない
+    /// ようにここで押さえる。
+    private var reconcilingVideoIDs: Set<Int> = []
 
     /// 背景ダウンロードのセッション。認証の求めへの応答は、
     /// 通常の通信と同じ受け手 (ServerAuthChallengeResponder) へ回す。
@@ -667,6 +672,31 @@ final class OfflineDownloadManager: NSObject {
             for case let task as URLSessionDownloadTask in tasks {
                 guard let description = task.taskDescription,
                       let videoID = Int(description) else { continue }
+                // 終わった (終わりかけの) タスクは、生きている
+                // ダウンロードとして取り込まない。利用者がアプリを
+                // 強制終了すると、裏側のタスクはシステムに
+                // 取り消されるが、再接続したセッションでは
+                // 「取り消しのエラーを付けた終わったタスク」として
+                // ここへ返ってくることがある。これを取り込むと、
+                // 実タスクが無いのに「ダウンロード中」の表示だけが
+                // 残り、終わりも失敗にもならず止まってしまう。
+                if task.state == .completed || task.state == .canceling {
+                    let taskError = task.error as NSError?
+                    if taskError?.domain == NSURLErrorDomain,
+                       taskError?.code == NSURLErrorCancelled {
+                        // 取り消された分は実タスクが無いので、
+                        // 取り込まず、材料からの取り直しに回す
+                        // (取り直しの対象から外すため、
+                        // restoredDownloadIDs へは入れない)。
+                    } else {
+                        // 正常に終わって仕上げ待ちの分と、エラーで
+                        // 終わった分は、受け手側の完了処理が
+                        // 仕上げ・失敗の確定を行うので、ここでは
+                        // 触らず、取り直しの対象からも外す。
+                        restoredDownloadIDs.insert(videoID)
+                    }
+                    continue
+                }
                 restoredDownloadIDs.insert(videoID)
                 self.lock.lock()
                 self.downloadTasks[videoID] = task
@@ -693,28 +723,67 @@ final class OfflineDownloadManager: NSObject {
         }
     }
 
-    /// 再起動後の、変換の見張りの再開。状態を取り直し、出来て
-    /// いればダウンロードを始め、変換中なら見張りを再開し、
-    /// 失敗していれば失敗の表示にする。サーバー側に状態が
-    /// 残っていなければ、変換の要求からやり直す。
+    /// 材料 (番組情報) だけが残っていて実タスクが無い録画の
+    /// 取り直しをかける。起動時の取り直しで状態を取り直せなかった
+    /// 分 (通信が無い状態で開き直した場合など) を、オフライン画面を
+    /// 開いたときに改めて取り直すために使う。取り直し自体の
+    /// 重なり防止と、進んでいるものに触らない判断は、
+    /// resumeConversionWatchIfNeeded 側で行う。
+    func reconcilePendingDownloads() {
+        lock.lock()
+        let pendingIDs = Array(pendingPrograms.keys)
+        lock.unlock()
+        for videoID in pendingIDs {
+            resumeConversionWatchIfNeeded(videoID: videoID)
+        }
+    }
+
+    /// 再起動後の取り直し。変換の状態を取り直し、出来ていれば
+    /// ダウンロードを始め、変換中なら見張りを再開し、失敗して
+    /// いれば失敗の表示にする。サーバー側に状態が残っていなければ、
+    /// 変換の要求からやり直す。ダウンロード中だった分は、変換が
+    /// 出来ている状態で返ってくるため、そのままダウンロードの
+    /// 始め直しになる (続きの材料が残っていれば途中から取る)。
     private func resumeConversionWatchIfNeeded(videoID: Int) {
+        // 取り直しが既に進んでいる録画は、重ねて始めない
+        // (呼ばれる場所が複数あるため)。
+        lock.lock()
+        if reconcilingVideoIDs.contains(videoID) {
+            lock.unlock()
+            return
+        }
+        reconcilingVideoIDs.insert(videoID)
+        lock.unlock()
+        // 同期の範囲で抜けるときは、取り直し中の一覧から外して戻る。
+        func bail() {
+            lock.lock()
+            reconcilingVideoIDs.remove(videoID)
+            lock.unlock()
+        }
         // 既に何か進んでいる場合は触らない。
-        if phase(for: videoID) != nil { return }
+        if phase(for: videoID) != nil { bail(); return }
         // 別の接続先で用意した材料は、今の接続先では取り直さない
         // (同じ録画 ID が別の番組を指すため)。材料はそのまま残し、
         // 接続先を戻したときに改めて扱う。
         if pendingServerIdentifier(for: videoID)
             != SettingsStore.shared.currentServerIdentifier {
+            bail()
             return
         }
         // ダウンロード済みになっていたら、残っていた材料は片付ける。
         if OfflineVideoLibrary.shared.contains(videoID: videoID) {
             clearPendingProgram(videoID: videoID)
+            bail()
             return
         }
-        guard let program = pendingProgram(for: videoID) else { return }
+        guard let program = pendingProgram(for: videoID) else { bail(); return }
         Task { [weak self] in
             guard let self else { return }
+            defer {
+                self.lock.lock()
+                self.reconcilingVideoIDs.remove(videoID)
+                self.lock.unlock()
+            }
             let status: ConversionStatus
             do {
                 status = try await APIClient.shared.fetchConversionStatus(videoID: videoID)
