@@ -2875,6 +2875,14 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                 guard let self, self.programs.indices.contains(row) else { return }
                 self.performMoveToTrash(program: self.programs[row], fromSwipe: true)
             }
+            // 横滑りでも、実行前に「⋮」メニューと同じ確認を出す。
+            controller.confirmBeforeDelete = { [weak self] row, respond in
+                guard let self, self.programs.indices.contains(row) else {
+                    respond(false)
+                    return
+                }
+                self.confirmMoveToTrash(program: self.programs[row], respond: respond)
+            }
         }
         tableSwipeDelete.targetProvider = { [weak self] point in
             guard let self,
@@ -2899,6 +2907,18 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
     }
 
     private func moveToTrash(program: RecordedProgram) {
+        confirmMoveToTrash(program: program) { [weak self] confirmed in
+            guard confirmed else { return }
+            self?.performMoveToTrash(program: program)
+        }
+    }
+
+    /// ゴミ箱への移動の確認を出す。選んだ結果は respond で返す
+    /// (横滑り削除の確認の受け口とつなぐため、出すところと
+    /// 実行するところを分けている)。
+    private func confirmMoveToTrash(
+        program: RecordedProgram, respond: @escaping (Bool) -> Void
+    ) {
         let alert = UIAlertController(
             title: "ゴミ箱に移動しますか？",
             message: "\(program.title)\n\n"
@@ -2906,16 +2926,18 @@ final class VideoListViewController: UIViewController, UITableViewDataSource, UI
                 + "期間を過ぎると自動的に完全に削除されます。",
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel))
-        alert.addAction(UIAlertAction(title: "ゴミ箱に移動", style: .default) { [weak self] _ in
-            self?.performMoveToTrash(program: program)
+        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { _ in
+            respond(false)
+        })
+        alert.addAction(UIAlertAction(title: "ゴミ箱に移動", style: .default) { _ in
+            respond(true)
         })
         present(alert, animated: true)
     }
 
     /// ゴミ箱への移動の実行。中身は従来どおり (API を呼んで一覧を
-    /// 読み直す)。横滑りから呼ばれたとき (fromSwipe) は、確認の窓を
-    /// 経由していないため、代わりに下端へ知らせを出す。
+    /// 読み直す)。横滑りから呼ばれたとき (fromSwipe) は、完了を
+    /// 伝えるため、下端へ知らせも出す。
     private func performMoveToTrash(program: RecordedProgram, fromSwipe: Bool = false) {
         Task { [weak self] in
             guard let self else { return }
