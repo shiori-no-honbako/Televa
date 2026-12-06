@@ -11,10 +11,12 @@ import UIKit
 ///   (録画一覧と同じ)。
 /// - 行を押すと再生画面へ移る。続きの位置は再生画面側が履歴から取る
 ///   ため、この画面では位置を渡さない。
-/// - 行の「⋮」ボタンのメニューに「視聴履歴から削除」を置く
-///   (Web 版ではカード右端のゴミ箱ボタン。アプリでは録画一覧と同じ
-///   「⋮」ボタンのメニューに寄せた)。録画一覧と同じ「録画ファイル情報を
-///   表示」「視聴済みにする」「保護する／外す」(拡張版だけ) も一緒に出す。
+/// - 行の「⋮」ボタンのメニューに、録画一覧と同じ「録画ファイル情報を
+///   表示」「視聴済みにする」「保護する／外す」(拡張版だけ) を出す。
+/// - 履歴から外す操作は、行の横滑り削除 (確認あり) だけにする。
+///   Web 版ではカード右端にゴミ箱ボタンがあるが、アプリでは出さない
+///   (以前はカード上に削除の絵のボタンを出していたが、確認なしで
+///   消えてしまうため外した)。「⋮」メニューにも出さない。
 ///
 /// 履歴は、ログイン中かつ「設定をデバイス間で同期する」がオンのときだけ
 /// 記録・共有される (再生画面の書き戻しと同じ条件)。その条件を満たさない
@@ -557,11 +559,11 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
         cell.configureCardMenu { [weak self] in
             self?.cardMenu(for: program)
         }
-        // カード上のボタンは、Web 版の視聴履歴画面と同じく
-        // 削除の絵で視聴履歴から外す働きにする。
-        cell.configureMylistButton(
-            style: .remove(accessibilityLabel: "視聴履歴から削除する"),
-            onTap: { [weak self] in self?.removeFromHistory(program: program) })
+        // カード上のボタンは出さない。以前は Web 版の視聴履歴画面に
+        // 合わせて削除の絵のボタンを出し、押すと確認なしで履歴から
+        // 外していたが、誤って押すとそのまま消えてしまうため外した。
+        // 履歴から外す操作は、行の横滑り削除 (確認あり) だけにする。
+        cell.configureMylistButton(style: nil)
         loadThumbnail(for: program, into: cell)
         if let channelID = program.channel?.id {
             if let cached = logoCache.object(forKey: channelID as NSString) {
@@ -689,7 +691,7 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
 
     /// カードの「⋮」ボタンのメニュー。並びは録画一覧と同じ
     /// (Web 版のカードのメニューに寄せた並び)。視聴履歴から
-    /// 外す操作は、Web 版と同じくカード上のボタンの方へ一本化し、
+    /// 外す操作は、行の横滑り削除の方へ一本化し、
     /// このメニューには出さない。
     /// 中身はボタンが押されるたびに作り直す。
     private func cardMenu(for program: RecordedProgram) -> UIMenu {
@@ -812,8 +814,7 @@ final class WatchedHistoryViewController: UIViewController, UITableViewDataSourc
     /// 左へ滑らせると右端から赤い削除の帯 (ゴミ箱の印) が出て、
     /// 最後まで滑らせるか、出た帯を押すと、まず確認を出す。
     /// 了承された場合だけ外し、外し終えたら下端に短い知らせを
-    /// 出す。外す処理自体は、カード上のボタンと同じ手順
-    /// (removeFromHistory) を使う。
+    /// 出す。外す処理は removeFromHistory を使う。
     /// 帯の形は共用部品 (SwipeDeleteController) で、行の高さいっぱいに
     /// 広がる四角い形にそろえる。
     private func setupSwipeDelete() {
