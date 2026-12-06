@@ -12,9 +12,13 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
     private let noticeView = BottomNoticeView()
     /// 横滑り削除の部品 (帯はカードの高さいっぱいに広がる形)。
     private let swipeDelete = SwipeDeleteController()
-    /// 横滑り削除を実行中の予約の ID。削除の応答が返るまでの間に
-    /// 同じ予約をもう一度滑らせても、二重に削除を送らないため。
+    /// 横滑り削除の確認・実行中の予約の ID。確認を出してから
+    /// 削除の応答が返るまでの間に同じ予約をもう一度滑らせても、
+    /// 確認や削除が二重にならないため。
     private var swipeDeletingReservationIDs: Set<Int> = []
+    /// 横滑り削除の確認で「条件も一緒に削除」が選ばれた場合に、
+    /// 実行側へ条件を引き渡すための控え (予約の番号 → 条件)。
+    private var swipeDeleteWithCondition: [Int: ReservationCondition] = [:]
     private let headerView = SPHeaderView()
     private let listHeaderView = UIView()
     private let countLabel = UILabel()
@@ -521,8 +525,10 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
 
     /// 行の横滑りで、予約を削除する。
     /// 左へ滑らせると右端から赤い削除の帯 (ゴミ箱の印) が出て、
-    /// 最後まで滑らせるか、出た帯を押すと、その場で削除する
-    /// (確認の窓は出さない。YouTube の再生リストと同じ形)。
+    /// 最後まで滑らせるか、出た帯を押すと、まず確認を出す。
+    /// 確認の文面と出し分けは番組詳細の削除とそろえてあり、
+    /// キーワード自動予約で作られた予約で、作った条件が特定
+    /// できた場合は「条件も一緒に削除」も選べる。
     /// 横滑り削除の用意。帯の形は共用部品 (SwipeDeleteController) で
     /// カードの高さいっぱいに広がる四角い形にそろえる (標準の横滑りは
     /// 背の高い行で帯が浮いたカプセル形になるため)。
@@ -535,37 +541,128 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
             else { return nil }
             return (indexPath.row, cell)
         }
+        swipeDelete.confirmBeforeDelete = { [weak self] row, respond in
+            guard let self, self.reservations.indices.contains(row) else {
+                respond(false)
+                return
+            }
+            self.confirmSwipeDeleteReservation(self.reservations[row], respond: respond)
+        }
         swipeDelete.onDelete = { [weak self] row in
             guard let self, self.reservations.indices.contains(row) else { return }
-            self.swipeDeleteReservation(self.reservations[row])
+            self.executeSwipeDeleteReservation(self.reservations[row])
         }
         swipeDelete.install(on: tableView)
     }
 
-    /// 横滑りからの予約の削除 (確認の窓は出さない)。
-    /// 削除できたら行を取り除いて、下端に短い知らせを出す。
-    /// 削除の口は詳細画面と同じ deleteReservation を使う。
-    /// 詳細画面の削除 (確認の窓つき) はそのまま残してある。
-    private func swipeDeleteReservation(_ reservation: Reservation) {
-        // 削除の実行中は、同じ予約への操作を受け付けない
-        // (2回続けて滑らせたときに、削除を二重に送ったり、
-        // 行の取り除きが重なったりしないように)。
-        guard swipeDeletingReservationIDs.insert(reservation.id).inserted else { return }
+    /// 横滑り削除の確認。番組詳細の削除と同じ流れで、キーワード
+    /// 自動予約で作られた予約は、先に作った条件を特定してから
+    /// 確認を出す (特定できなかった場合は、従来の確認に倒す)。
+    /// 確認を出してから実行が終わるまでは、その予約の番号を
+    /// 実行中の控えへ入れておき、同じ予約への操作を重ねない。
+    /// 「条件も一緒に削除」が選ばれた場合は、条件を実行側へ
+    /// 引き渡す控えへ入れてから、続ける旨を返す。
+    private func confirmSwipeDeleteReservation(
+        _ reservation: Reservation, respond: @escaping (Bool) -> Void
+    ) {
+        guard swipeDeletingReservationIDs.insert(reservation.id).inserted else {
+            respond(false)
+            return
+        }
+        guard reservation.isKeywordAutoReservation else {
+            showSwipeDeleteConfirmation(
+                reservation: reservation, condition: nil, respond: respond)
+            return
+        }
+        let program = reservation.program
+        Task { [weak self] in
+            guard let self else {
+                respond(false)
+                return
+            }
+            let condition = await ReservationConditions.findCreatingCondition(
+                title: program.title, seriesTitle: nil,
+                networkID: program.network_id, serviceID: program.service_id,
+                transportStreamID: reservation.channel.transport_stream_id)
+            self.showSwipeDeleteConfirmation(
+                reservation: reservation, condition: condition, respond: respond)
+        }
+    }
+
+    /// 削除の確認を出す。文面と出し分けは、番組詳細の
+    /// showDeleteConfirmation と同じ。
+    private func showSwipeDeleteConfirmation(
+        reservation: Reservation, condition: ReservationCondition?,
+        respond: @escaping (Bool) -> Void
+    ) {
+        let program = reservation.program
+        var message = program.title + "\n"
+            + TimeFormat.recordingTimeText(
+                start: program.startDate, end: program.endDate,
+                durationSeconds: program.duration)
+            + "\n\n"
+        if reservation.is_recording_in_progress {
+            message += "この番組は現在録画中です。\n予約を削除すると、現在までの録画ファイルは残りますが、残りの期間の録画は中断されます。"
+        } else {
+            message += "録画予約を削除すると、番組開始時刻までに再度予約を追加しない限り、この番組は録画されません。"
+        }
+        if let condition {
+            message += "\n\nこの予約はキーワード自動予約（\(swipeConditionLabel(condition, channelName: reservation.channel.name))）で追加されました。「条件も一緒に削除」を選ぶと、この条件による自動予約も止まります。"
+        } else if reservation.isKeywordAutoReservation {
+            message += "\n\nこの予約はキーワード自動予約で追加されました。削除してもすぐに再追加される可能性があります。録画が不要な場合は削除ではなく「無効」にすることをおすすめします。"
+        }
+        let alert = UIAlertController(
+            title: "録画予約を削除しますか？", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { [weak self] _ in
+            self?.swipeDeletingReservationIDs.remove(reservation.id)
+            respond(false)
+        })
+        alert.addAction(UIAlertAction(title: "予約を削除", style: .destructive) { _ in
+            respond(true)
+        })
+        if let condition {
+            alert.addAction(UIAlertAction(title: "条件も一緒に削除", style: .destructive) { [weak self] _ in
+                self?.swipeDeleteWithCondition[reservation.id] = condition
+                respond(true)
+            })
+        }
+        present(alert, animated: true)
+    }
+
+    /// 条件の表示名 (キーワードとチャンネル名)。確認の文に使う
+    /// (番組詳細の conditionLabel と同じ作り)。
+    private func swipeConditionLabel(
+        _ condition: ReservationCondition, channelName: String
+    ) -> String {
+        let search = condition.program_search_condition
+        let keywordText = search.keyword.isEmpty
+            ? "キーワード指定なし" : "「\(search.keyword)」"
+        let hasChannel = !(search.service_ranges?.isEmpty ?? true)
+        return "\(keywordText)・\(hasChannel ? channelName : "全チャンネル")"
+    }
+
+    /// 横滑り削除の実行。確認で「条件も一緒に削除」が選ばれて
+    /// いた場合は、条件も続けて消す。削除できたら行を取り除いて、
+    /// 下端に短い知らせを出す。
+    private func executeSwipeDeleteReservation(_ reservation: Reservation) {
+        if let condition = swipeDeleteWithCondition.removeValue(forKey: reservation.id) {
+            performSwipeDeleteWithCondition(reservation: reservation, condition: condition)
+        } else {
+            performSwipeDeleteReservation(reservation)
+        }
+    }
+
+    /// 予約だけの削除。サーバー側に予約が既に無い場合は、削除
+    /// できたものとして扱う (番組詳細の削除と同じ)。
+    private func performSwipeDeleteReservation(_ reservation: Reservation) {
         Task { [weak self] in
             guard let self else { return }
             defer { self.swipeDeletingReservationIDs.remove(reservation.id) }
             do {
                 try await APIClient.shared.deleteReservation(id: reservation.id)
-                if let row = self.reservations.firstIndex(where: { $0.id == reservation.id }) {
-                    self.reservations.remove(at: row)
-                    self.tableView.deleteRows(
-                        at: [IndexPath(row: row, section: 0)], with: .automatic)
-                    self.countLabel.text = "\(self.reservations.count)件"
-                    if self.reservations.isEmpty {
-                        self.showStatus("まだ録画予約がありません。\n番組表から録画予約を追加できます。")
-                    }
-                }
-                self.noticeView.show("予約を削除しました")
+            } catch APIError.reservationNotFound {
+                // サーバー側に予約が既に無い = 消す目的は果たせて
+                // いるため、失敗として扱わず、下の後処理へ進む。
             } catch {
                 let alert = UIAlertController(
                     title: "削除できませんでした",
@@ -573,8 +670,76 @@ final class ReservationListViewController: UIViewController, UITableViewDataSour
                     preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "OK", style: .default))
                 self.present(alert, animated: true)
+                return
+            }
+            self.removeReservationRow(reservation)
+        }
+    }
+
+    /// 条件と予約を続けて削除する。再作成が起きないよう、条件を
+    /// 先に消す (番組詳細の performDeleteWithCondition と同じ
+    /// 順序・同じ扱い)。片方だけ失敗した場合は、済んだ分と
+    /// 失敗した分が分かるように伝える。
+    private func performSwipeDeleteWithCondition(
+        reservation: Reservation, condition: ReservationCondition
+    ) {
+        let label = swipeConditionLabel(condition, channelName: reservation.channel.name)
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.swipeDeletingReservationIDs.remove(reservation.id) }
+            do {
+                try await APIClient.shared.deleteReservationCondition(id: condition.id)
+            } catch {
+                self.showSwipeDeleteFailure(
+                    title: "自動予約の条件を削除できませんでした",
+                    message: Self.message(from: error, fallback: "キーワード自動予約条件の削除に失敗しました。")
+                        + "\n録画予約は削除していません。")
+                return
+            }
+            do {
+                try await APIClient.shared.deleteReservation(id: reservation.id)
+            } catch APIError.reservationNotFound {
+                // 条件を消したときに、その条件で作られた予約も
+                // サーバー側で一緒に消える動きがある (実機で確認)。
+                // 予約は実際に消えているため、削除完了として扱う。
+            } catch {
+                self.showSwipeDeleteFailure(
+                    title: "録画予約を削除できませんでした",
+                    message: "自動予約の条件（\(label)）は削除しましたが、録画予約の削除に失敗しました。\n"
+                        + Self.message(from: error, fallback: "録画予約の削除に失敗しました。"))
+                return
+            }
+            self.removeReservationRow(reservation)
+        }
+    }
+
+    /// 削除できた予約の行を取り除き、件数を合わせる。
+    private func removeReservationRow(_ reservation: Reservation) {
+        if let row = reservations.firstIndex(where: { $0.id == reservation.id }) {
+            reservations.remove(at: row)
+            tableView.deleteRows(
+                at: [IndexPath(row: row, section: 0)], with: .automatic)
+            countLabel.text = "\(reservations.count)件"
+            if reservations.isEmpty {
+                showStatus("まだ録画予約がありません。\n番組表から録画予約を追加できます。")
             }
         }
+        noticeView.show("予約を削除しました")
+    }
+
+    private func showSwipeDeleteFailure(title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
+    }
+
+    /// サーバーからの文が入っている失敗はその文を、それ以外は
+    /// 予備の文を返す (番組詳細と同じ)。
+    private static func message(from error: Error, fallback: String) -> String {
+        if let apiError = error as? APIError, case .message(let text) = apiError {
+            return text
+        }
+        return fallback
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
