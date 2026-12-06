@@ -241,9 +241,8 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
 
     /// ダウンロード済みの行の横滑りで削除する。
     /// 左へ滑らせると右端から赤い削除の帯 (ゴミ箱の印) が出て、
-    /// 最後まで滑らせるか、出た帯を押すと、その場で削除する
-    /// (確認の窓は出さない。YouTube の再生リストと同じ形)。
-    /// 削除したら、下端に短い知らせを出す。
+    /// 最後まで滑らせるか、出た帯を押すと、まず確認を出す。
+    /// 了承された場合だけ削除し、削除したら下端に短い知らせを出す。
     /// 帯の形は共用部品 (SwipeDeleteController) で、行の高さいっぱいに
     /// 広がる四角い形にそろえる。
     private func setupSwipeDelete() {
@@ -263,7 +262,32 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
             self.reload()
             self.noticeView.show("削除しました")
         }
+        swipeDelete.confirmBeforeDelete = { [weak self] row, respond in
+            guard let self, self.records.indices.contains(row) else {
+                respond(false)
+                return
+            }
+            self.confirmDeleteRecord(self.records[row], respond: respond)
+        }
         swipeDelete.install(on: tableView)
+    }
+
+    /// 横滑り削除の確認。端末内のファイルを消す前に確認を出す
+    /// (すべて削除の確認と同じ考え方)。選んだ結果は respond で返す。
+    private func confirmDeleteRecord(
+        _ record: OfflineVideoRecord, respond: @escaping (Bool) -> Void
+    ) {
+        let alert = UIAlertController(
+            title: "削除しますか？",
+            message: "「\(record.title)」を端末から削除します。サーバーの録画は消えません。",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { _ in
+            respond(false)
+        })
+        alert.addAction(UIAlertAction(title: "削除", style: .destructive) { _ in
+            respond(true)
+        })
+        present(alert, animated: true)
     }
 
     /// スクロールが始まったら、開いたままの帯は閉じる。
