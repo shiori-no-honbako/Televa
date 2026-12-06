@@ -791,6 +791,8 @@ final class OfflineDownloadManager: NSObject {
             } catch {
                 // 取り直せなかった場合は、材料だけ残して今回は
                 // 見張らない (変換の口の有無の判定も変えない)。
+                // 起動時やオフライン画面を開いたときに、改めて
+                // 取り直しがかかる。
                 return
             }
             // 待っている間に別の経路で進み始めていたら触らない。
@@ -1054,6 +1056,40 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
               let videoID = Int(description) else { return }
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled {
+            // 取り消しで終わった分。利用者自身の取り消し
+            // (cancel(videoID:)) では、材料は先に片付けられて
+            // いる。材料が残っている取り消しは、利用者がアプリを
+            // 強制終了したときなどに、システム側から止められた
+            // 分なので、そのまま放置せず取り直しにかける
+            // (放置すると、実タスクが無いのに「ダウンロード中」
+            // のまま止まってしまう)。
+            lock.lock()
+            let trackedTask = downloadTasks[videoID]
+            lock.unlock()
+            if let trackedTask, trackedTask !== task {
+                // 取り直し済みの新しいタスクが進んでいるので、
+                // 古いタスクの取り消しでは触らない。
+                return
+            }
+            if trackedTask != nil {
+                // 止まったのが今持っているタスク自身なら、
+                // 控えを片付けてから取り直す。
+                lock.lock()
+                downloadTasks[videoID] = nil
+                downloadBytes[videoID] = nil
+                lock.unlock()
+            }
+            guard pendingProgram(for: videoID) != nil else {
+                // 材料が無い = 利用者の取り消し (または片付け
+                // 済み)。今までどおり何もしない。
+                return
+            }
+            // 続きの材料がエラーに付いていれば控える
+            // (取り直しのときに途中から取るために使う)。
+            if let resumeData = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
+                storeResumeData(resumeData, for: videoID)
+            }
+            resumeConversionWatchIfNeeded(videoID: videoID)
             return
         }
         lock.lock()
