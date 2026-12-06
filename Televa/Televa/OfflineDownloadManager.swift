@@ -402,6 +402,9 @@ final class OfflineDownloadManager: NSObject {
     /// 始める (相談の結果を捨てると、ダウンロードの失敗では
     /// 再試行しても何も始まらなくなってしまうため)。
     func retry(videoID: Int) {
+        // やり直しもダウンロードを始める操作なので、この時点で
+        // 通知の許可を (まだ決まっていなければ) 求める。
+        DownloadCompletionNotifier.shared.requestAuthorizationIfNeeded()
         guard let program = pendingProgram(for: videoID) else { return }
         // 別の接続先で用意した材料は、今の接続先ではやり直せない
         // (同じ録画 ID が別の番組を指すため)。材料は片付ける。
@@ -851,7 +854,20 @@ final class OfflineDownloadManager: NSObject {
             self.downloadBytes[videoID] = nil
             self.lock.unlock()
             self.setPhase(nil, for: videoID)
+            // 控えが作れた時点でダウンロードの完了とし、端末の
+            // 通知でも知らせる (アプリが裏に回っている間に終わった
+            // 場合に、画面を開かなくても分かるように)。
+            DownloadCompletionNotifier.shared.notifyDownloadCompleted(
+                videoID: videoID, title: record.title)
         }
+    }
+
+    /// ダウンロードの失敗を、端末の通知でも知らせる (画面側の
+    /// 失敗の表示と併せて出す)。番組名は材料の控えから取る。
+    private func notifyDownloadFailed(videoID: Int) {
+        let title = pendingProgram(for: videoID)?.title ?? "録画 \(videoID)"
+        DownloadCompletionNotifier.shared.notifyDownloadFailed(
+            videoID: videoID, title: title)
     }
 }
 
@@ -875,6 +891,7 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
             clearFinishedDownloadBookkeeping(videoID: videoID)
             storeResumeData(nil, for: videoID)
             setPhase(.failed(message: "サーバーからエラーの応答が返りました。"), for: videoID)
+            notifyDownloadFailed(videoID: videoID)
             return
         }
         // 届いたファイルは、この呼び出しが終わると消されるため、
@@ -889,6 +906,7 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
         guard let destination = library.fileURL(fileName: destinationName) else {
             clearFinishedDownloadBookkeeping(videoID: videoID)
             setPhase(.failed(message: "保存先を用意できませんでした。"), for: videoID)
+            notifyDownloadFailed(videoID: videoID)
             return
         }
         do {
@@ -896,6 +914,7 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
         } catch {
             clearFinishedDownloadBookkeeping(videoID: videoID)
             setPhase(.failed(message: "ダウンロードしたファイルを保存できませんでした。"), for: videoID)
+            notifyDownloadFailed(videoID: videoID)
             return
         }
         let fileSize = (try? FileManager.default.attributesOfItem(
@@ -982,6 +1001,7 @@ extension OfflineDownloadManager: URLSessionDownloadDelegate {
             storeResumeData(nil, for: videoID)
         }
         setPhase(.failed(message: "ダウンロードに失敗しました。"), for: videoID)
+        notifyDownloadFailed(videoID: videoID)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
@@ -1062,6 +1082,10 @@ enum OfflineDownloadUI {
     /// なら、変換を要求して見張りを始めた旨を知らせる (変換が
     /// 終われば自動でダウンロードが始まる)。
     static func startDownloadFlow(program: RecordedProgram, presenter: UIViewController) {
+        // ダウンロードを始める操作なので、この時点で通知の許可を
+        // (まだ決まっていなければ) 求める。許可が得られなくても、
+        // ダウンロード自体は今までどおり進める。
+        DownloadCompletionNotifier.shared.requestAuthorizationIfNeeded()
         Task { @MainActor in
             let result = await OfflineDownloadManager.shared.prepareDownload(program: program)
             switch result {
