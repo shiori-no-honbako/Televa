@@ -592,10 +592,10 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
 
     /// 行の横滑りで、マイリストから外す。
     /// 左へ滑らせると右端から赤い削除の帯 (ゴミ箱の印) が出て、
-    /// 最後まで滑らせるか、出た帯を押すと、その場で外す
-    /// (確認の窓は出さない。YouTube の再生リストと同じ形)。
-    /// 外したら、下端に短い知らせを出す。外す処理自体は、
-    /// カード上のボタンと同じ手順 (removeFromMylist) を使う。
+    /// 最後まで滑らせるか、出た帯を押すと、まず確認を出す。
+    /// 了承された場合だけ外し、外したら下端に短い知らせを出す。
+    /// 外す処理自体は、カード上のボタンと同じ手順
+    /// (removeFromMylist) を使う。
     /// 帯の形は共用部品 (SwipeDeleteController) で、行の高さいっぱいに
     /// 広がる四角い形にそろえる。
     private func setupSwipeDelete() {
@@ -613,7 +613,32 @@ final class MylistViewController: UIViewController, UITableViewDataSource, UITab
             self.removeFromMylist(program: program)
             self.noticeView.show("マイリストから削除しました")
         }
+        swipeDelete.confirmBeforeDelete = { [weak self] row, respond in
+            guard let self, self.programs.indices.contains(row) else {
+                respond(false)
+                return
+            }
+            self.confirmRemoveFromMylist(program: self.programs[row], respond: respond)
+        }
         swipeDelete.install(on: tableView)
+    }
+
+    /// 横滑り削除の確認。マイリストから外す前に確認を出す。
+    /// 選んだ結果は respond で返す。
+    private func confirmRemoveFromMylist(
+        program: RecordedProgram, respond: @escaping (Bool) -> Void
+    ) {
+        let alert = UIAlertController(
+            title: "マイリストから削除しますか？",
+            message: "\(program.title)\n\nマイリストから外します。録画自体は削除されません。",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "キャンセル", style: .cancel) { _ in
+            respond(false)
+        })
+        alert.addAction(UIAlertAction(title: "削除", style: .destructive) { _ in
+            respond(true)
+        })
+        present(alert, animated: true)
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
