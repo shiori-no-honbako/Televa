@@ -19,6 +19,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         // いれば掃除する (本体を置いた直後にアプリが止められた
         // 場合の実物や、一時ファイルの残り)。
         OfflineVideoLibrary.shared.removeOrphanedFiles()
+        // ダウンロードの完了・失敗を端末の通知で知らせる部品を
+        // 登録しておく (許可の要求はここでは行わず、ダウンロードを
+        // 始めるときに行う)。
+        DownloadCompletionNotifier.shared.install()
         // オフライン動画の背景ダウンロードが残っていれば、進み具合の
         // 表示へ戻す (完了は背景セッションの受け手が処理する)。
         OfflineDownloadManager.shared.restoreInProgressTasksIfNeeded()
