@@ -695,8 +695,10 @@ final class VideoHomeViewController: UIViewController, UITableViewDataSource, UI
     // MARK: - カードのメニューと番組への操作
 
     /// カード上のマイリストのボタンの出方を、区切りごとに決める。
-    /// 新着は追加・削除の切り替え、マイリストと視聴履歴の区切りは
-    /// それぞれの一覧から外す削除の絵 (Web 版の各画面と同じ)。
+    /// 新着は追加・削除の切り替え、マイリストの区切りはマイリスト
+    /// から外す削除の絵 (Web 版の各画面と同じ)。視聴履歴の区切り
+    /// ではボタンは出さない (履歴から外す操作は、視聴履歴の画面の
+    /// 横滑り削除だけに統一しているため)。
     private func configureMylistButton(
         for cell: VideoCell, program: RecordedProgram, kind: SectionKind
     ) {
@@ -711,9 +713,11 @@ final class VideoHomeViewController: UIViewController, UITableViewDataSource, UI
                 style: .remove(accessibilityLabel: "マイリストから削除する"),
                 onTap: { [weak self] in self?.removeFromMylist(program: program) })
         case .history:
-            cell.configureMylistButton(
-                style: .remove(accessibilityLabel: "視聴履歴から削除する"),
-                onTap: { [weak self] in self?.removeFromHistory(program: program) })
+            // カード上のボタンは出さない。以前は削除の絵のボタンを
+            // 出し、押すと確認なしで履歴から外していたが、履歴から
+            // 外す操作は視聴履歴の画面の横滑り削除 (確認あり) だけに
+            // 統一したため、この画面のカードからは消せない。
+            cell.configureMylistButton(style: nil)
         case .series:
             // シリーズの区切りの行は録画カードではないため、ここには来ない。
             break
@@ -722,9 +726,10 @@ final class VideoHomeViewController: UIViewController, UITableViewDataSource, UI
 
     /// カードの「⋮」ボタンのメニュー。区切りに対応する一覧と
     /// 同じ中身を出す (並びは Web 版のカードのメニューに寄せた
-    /// 録画一覧と同じ)。マイリストへの追加・削除と、各一覧から
+    /// 録画一覧と同じ)。マイリストへの追加・削除とマイリストから
     /// 外す操作は、Web 版と同じくカード上のボタンの方へ一本化し、
-    /// このメニューには出さない。
+    /// このメニューには出さない。視聴履歴から外す操作はこの画面
+    /// には置かず、視聴履歴の画面の横滑り削除だけにする。
     /// 中身はボタンが押されるたびに作り直す。
     private func cardMenu(for program: RecordedProgram, kind: SectionKind) -> UIMenu {
         var actions: [UIMenuElement] = []
@@ -905,18 +910,6 @@ final class VideoHomeViewController: UIViewController, UITableViewDataSource, UI
                 self.showAlert(title: error.moveToTrashFailureMessage, message: nil)
             } catch {
                 self.showAlert(title: "ゴミ箱に移動できませんでした", message: nil)
-            }
-        }
-    }
-
-    /// 視聴履歴から1件を外す (視聴履歴の画面と同じ手順)。
-    private func removeFromHistory(program: RecordedProgram) {
-        Task { [weak self] in
-            guard let self else { return }
-            if await WatchedHistorySync.removeEntry(videoID: program.id) {
-                self.reload()
-            } else {
-                self.showAlert(title: "視聴履歴から削除できませんでした", message: nil)
             }
         }
     }
