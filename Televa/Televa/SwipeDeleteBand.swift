@@ -48,8 +48,10 @@ extension SwipeDeleteBandCell {
 ///
 /// 動き (YouTube 式):
 /// - 行を左へ滑らせると、右端から赤い帯 (ゴミ箱の印) が指について広がる。
-/// - 行の幅の半分以上滑らせるか、開いた帯を押すと、その場で削除する
-///   (確認の窓は出さない)。
+/// - 行の幅の半分以上滑らせるか、開いた帯を押すと、削除が確定する。
+///   confirmBeforeDelete が設定されている場合は、実行前にその確認を
+///   挟み、了承された場合だけ削除する (やめた場合は帯を閉じて
+///   元に戻す)。未設定の場合は、その場で削除する。
 /// - 少しだけ滑らせて離すと、帯は少し開いたまま残る。帯以外を
 ///   押すと閉じる。
 /// - 縦スクロールとは、指の動きが横向きのときだけ横滑りが勝つ形で
@@ -70,6 +72,11 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
     var canDelete: (Int) -> Bool = { _ in true }
     /// 削除の実行 (呼び出し側が中身の削除と知らせを行う)。
     var onDelete: (Int) -> Void = { _ in }
+    /// 削除の実行前に確認を挟む場合の受け口。対象の番号と、続けるか
+    /// どうかの返事の口を渡す。返事が true のときだけ削除を実行し、
+    /// false のときは帯を閉じてカードを元の位置に戻す。
+    /// nil の場合は、確認なしでその場で削除する。
+    var confirmBeforeDelete: ((Int, @escaping (Bool) -> Void) -> Void)?
 
     private weak var scrollView: UIScrollView?
     private var panGesture: UIPanGestureRecognizer?
@@ -92,6 +99,10 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         var baseReveal: CGFloat
     }
     private var active: Active?
+
+    /// 確認の返事待ちかどうか。返事が来るまでは、次の削除の確定や
+    /// 新しい横滑りを受け付けない (確認が二重に出ないように)。
+    private var isAwaitingConfirmation = false
 
     /// 開いたままの帯の幅。
     private let openReveal: CGFloat = 76
@@ -174,6 +185,8 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         guard gestureRecognizer === panGesture,
               let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
         guard isEnabled() else { return false }
+        // 確認の返事待ちの間は、新しい横滑りを始めない。
+        guard !isAwaitingConfirmation else { return false }
         let velocity = pan.velocity(in: scrollView)
         // 横向き (左方向) の動きだけを横滑りとする。縦向きは即座に
         // 失敗して、スクロールに譲る。
@@ -320,7 +333,38 @@ final class SwipeDeleteController: NSObject, UIGestureRecognizerDelegate {
         tapGesture?.isEnabled = true
     }
 
+    /// 削除の確定。確認の受け口が設定されている場合は、まず確認を
+    /// 挟む。帯は開いたままにして返事を待ち、了承された場合だけ
+    /// 削除を実行する。やめた場合は帯を閉じて元に戻す。
     private func commitDelete(_ active: Active) {
+        guard let confirmBeforeDelete else {
+            executeDelete(active)
+            return
+        }
+        // 確認の返事待ちの間に、別の削除が確定しても重ねない。
+        guard !isAwaitingConfirmation else { return }
+        isAwaitingConfirmation = true
+        let index = active.index
+        confirmBeforeDelete(index) { [weak self] confirmed in
+            guard let self else { return }
+            self.isAwaitingConfirmation = false
+            if confirmed {
+                // 確認の間に帯が片付けられていた (スクロールで
+                // 閉じられた等) 場合は、削除だけを実行する。
+                if let current = self.active,
+                   current.index == index, current.cell === active.cell {
+                    self.executeDelete(current)
+                } else {
+                    self.onDelete(index)
+                }
+            } else {
+                self.reset(animated: true)
+            }
+        }
+    }
+
+    /// 削除の実行本体。帯を最後まで広げてから、呼び出し側の削除を呼ぶ。
+    private func executeDelete(_ active: Active) {
         let index = active.index
         guard let cell = active.cell else {
             self.active = nil
