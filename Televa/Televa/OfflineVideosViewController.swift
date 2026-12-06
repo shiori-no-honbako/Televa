@@ -90,6 +90,11 @@ final class OfflineVideosViewController: UIViewController, UITableViewDataSource
         // (ゴミ箱・マイリスト・視聴履歴と同じ扱い)。これを忘れると、
         // 題名がナビゲーションバーと見出し帯で二重に出る。
         navigationController?.setNavigationBarHidden(true, animated: animated)
+        // 実タスクが無いのに材料だけ残っている分があれば、
+        // 取り直しをかける (起動時に通信が無くて取り直せなかった
+        // 分を、ここで改めて取り直すため)。進んでいるものには
+        // 触らない。
+        OfflineDownloadManager.shared.reconcilePendingDownloads()
         reload()
     }
 
